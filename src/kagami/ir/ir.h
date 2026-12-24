@@ -1,0 +1,212 @@
+// KAGAMI — TU-IR v0 (Phase 0)
+//
+// The frontend (libclang) lowers C/C++ translation units into this IR.
+// The IR is the isolation boundary between frontend backends and the
+// mid-end / checkers (spec: 02-architecture §2–3, ADR D1/D2).
+//
+// Ownership: all Nodes and Types live in an Arena; pointers are stable.
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace kagami::ir {
+
+// ---------------------------------------------------------------------------
+// Source locations
+// ---------------------------------------------------------------------------
+
+struct SourceLocation {
+  std::string file;
+  unsigned line = 0;
+  unsigned col = 0;
+  unsigned offset = 0;
+
+  bool valid() const { return line != 0; }
+  std::string str() const; // "file:line:col" ("" when invalid)
+};
+
+// ---------------------------------------------------------------------------
+// Types (interned in the Arena)
+// ---------------------------------------------------------------------------
+
+struct Type {
+  enum class Kind {
+    Void,
+    Bool,
+    Char,
+    SChar,
+    UChar,
+    Short,
+    UShort,
+    Int,
+    UInt,
+    Long,
+    ULong,
+    LongLong,
+    ULongLong,
+    Int128,
+    UInt128,
+    Float,
+    Double,
+    LongDouble,
+    WChar,
+    Char16,
+    Char32,
+    Pointer,
+    Array,
+    ConstantArray,
+    IncompleteArray,
+    Function,
+    Record,
+    Enum,
+    Typedef,
+    Elaborated,
+    Unresolved,
+    Dependent,
+  };
+
+  Kind kind = Kind::Unresolved;
+  std::string name;     ///< record/enum/typedef name (when known)
+  std::string spelling; ///< clang type spelling (fidelity)
+
+  Type* pointee = nullptr;           ///< Pointer
+  Type* elementType = nullptr;       ///< Array family
+  std::optional<uint64_t> arraySize; ///< Array family (nullopt: incomplete)
+
+  Type* returnType = nullptr;    ///< Function
+  std::vector<Type*> paramTypes; ///< Function
+
+  Type* base = nullptr; ///< Typedef/Elaborated underlying (best effort)
+
+  unsigned sizeBytes = 0;  ///< clang Type_getSizeOf (0 = unknown)
+  unsigned alignBytes = 0; ///< clang Type_getAlignOf (0 = unknown)
+
+  const char* kindName() const;
+};
+
+// ---------------------------------------------------------------------------
+// Nodes (statements / expressions / declarations / TU)
+// ---------------------------------------------------------------------------
+
+struct Node {
+  enum class Kind {
+    TranslationUnit,
+    // Declarations
+    Function,
+    ParmVar,
+    Var,
+    Field,
+    Record,
+    Enum,
+    EnumConstant,
+    Typedef,
+    Namespace,
+    LinkageSpec,
+    // Statements
+    Compound,
+    If,
+    While,
+    DoWhile,
+    For,
+    Switch,
+    Case,
+    Default,
+    Return,
+    Break,
+    Continue,
+    Goto,
+    Label,
+    DeclStmt,
+    ExprStmt,
+    NullStmt,
+    Attributed,
+    // Expressions
+    Binary,
+    Unary,
+    SizeOf,
+    Call,
+    MemberRef,
+    ArraySubscript,
+    DeclRef,
+    IntegerLiteral,
+    FloatingLiteral,
+    CharacterLiteral,
+    StringLiteral,
+    BoolLiteral,
+    ImplicitValueInit,
+    Cast,
+    Construct,
+    InitList,
+    ParenExpr,
+    Unexposed,
+  };
+
+  Kind kind = Kind::Unexposed;
+  int id = -1; ///< Sequential id within the arena (dump / references)
+  SourceLocation loc;
+  std::vector<Node*> kids; ///< Owned by the arena, source order
+
+  std::string name;                  ///< Decl/label/enum name; Unexposed: cursor kind
+  std::string opSpelling;            ///< Binary/Unary operator text ("+", "!"), SizeOf
+  Type* type = nullptr;              ///< Type of var/field/param/call/declref/literal/cast
+  std::optional<long long> intValue; ///< IntegerLiteral / EnumConstant / Case
+  std::optional<double> floatValue;  ///< FloatingLiteral
+  std::string stringValue;           ///< String/character literal contents
+  int refId = -1;                    ///< DeclRef target node id (-1 = unresolved)
+  bool isImplicit = false;           ///< Implicit cast, etc.
+
+  const char* kindName() const;
+  bool isDecl() const;
+  bool isStmt() const;
+};
+
+// ---------------------------------------------------------------------------
+// Diagnostics
+// ---------------------------------------------------------------------------
+
+struct Diagnostic {
+  enum class Severity { Ignored, Note, Warning, Error, Fatal };
+  Severity severity = Severity::Note;
+  std::string message; ///< Formatted (with caret) message text
+  SourceLocation loc;
+};
+
+// ---------------------------------------------------------------------------
+// Arena
+// ---------------------------------------------------------------------------
+
+class Arena {
+ public:
+  Node* makeNode(Node::Kind kind, SourceLocation loc = {});
+  Type* makeType(Type::Kind kind);
+
+  int nodeCount() const { return static_cast<int>(nodes_.size()); }
+
+  Node* node(int id) {
+    return (id >= 0 && id < static_cast<int>(nodes_.size())) ? nodes_[id].get() : nullptr;
+  }
+
+ private:
+  std::vector<std::unique_ptr<Node>> nodes_;
+  std::vector<std::unique_ptr<Type>> types_;
+};
+
+// ---------------------------------------------------------------------------
+// Translation unit
+// ---------------------------------------------------------------------------
+
+struct TranslationUnit {
+  std::string file;
+  std::string lang; ///< "c" | "c++" | other
+  std::string std;
+  Node* root = nullptr; ///< Node of Kind::TranslationUnit
+  std::vector<Diagnostic> diagnostics;
+  std::unique_ptr<Arena> arena; ///< Owns all nodes and types
+};
+
+} // namespace kagami::ir

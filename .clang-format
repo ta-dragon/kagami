@@ -1,0 +1,10 @@
+---
+Language: Cpp
+BasedOnStyle: LLVM
+ColumnLimit: 100
+IndentWidth: 2
+AccessModifierOffset: -1
+PointerAlignment: Left
+DerivePointerAlignment: false
+SortIncludes: CaseInsensitive
+IncludeBlocks: Preserve

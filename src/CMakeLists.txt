@@ -1,0 +1,32 @@
+add_library(kagami_core STATIC
+  kagami/ir/ir.cpp
+  kagami/ir/ir_dump.cpp
+  kagami/midend/cfg.cpp)
+
+target_include_directories(kagami_core PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/kagami
+  ${CMAKE_CURRENT_BINARY_DIR}/kagami)
+
+configure_file(
+  ${CMAKE_CURRENT_SOURCE_DIR}/kagami/core/version.h.in
+  ${CMAKE_CURRENT_BINARY_DIR}/kagami/core/version.h)
+
+if(KAGAMI_CLANG_C_INCLUDE_DIR AND KAGAMI_LIBCLANG_LIBRARY AND KAGAMI_LIBCLANG_DLL)
+  target_sources(kagami_core PRIVATE kagami/frontend/clang_frontend.cpp)
+  target_include_directories(kagami_core PUBLIC ${KAGAMI_CLANG_C_INCLUDE_DIR})
+  target_link_libraries(kagami_core PUBLIC ${KAGAMI_LIBCLANG_LIBRARY})
+  target_compile_definitions(kagami_core PUBLIC KAGAMI_HAVE_CLANG=1)
+endif()
+
+add_executable(kagami kagami/cli/main.cpp)
+target_link_libraries(kagami PRIVATE kagami_core)
+if(WIN32)
+  target_link_libraries(kagami PRIVATE dbghelp)
+endif()
+
+# libclang.dll must sit next to the executables.
+if(KAGAMI_LIBCLANG_DLL)
+  add_custom_command(TARGET kagami POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${KAGAMI_LIBCLANG_DLL} $<TARGET_FILE_DIR:kagami>)
+endif()

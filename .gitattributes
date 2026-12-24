@@ -1,0 +1,12 @@
+* text=auto
+*.c text
+*.cpp text
+*.h text
+*.hpp text
+*.md text
+*.yml text
+*.yaml text
+*.cmake text
+*.in text
+*.json text
+CMakeLists.txt text

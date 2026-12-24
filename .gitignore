@@ -1,0 +1,11 @@
+build/
+build-*/
+out/
+.cache/
+.vs/
+CMakeUserPresets.json
+*.user
+compile_commands.json
+trace_*.txt
+asan_*.txt
+out_cpp17*.txt

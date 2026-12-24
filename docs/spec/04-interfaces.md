@@ -1,0 +1,420 @@
+# 鏡 (KAGAMI) 仕様書 — 04. インターフェース
+
+CLI・設定ファイル・suppression・レポート形式・SARIF・ダッシュボード API・quality gate・保存レイアウトを定義する。
+
+---
+
+## 1. CLI
+
+実行名: `kagami`。全コマンドで共通オプション:
+
+| オプション | 説明 |
+|---|---|
+| `--project <PATH>` | プロジェクトルート(既定: カレント、`.kagami/` を探す) |
+| `--db <PATH>` | ストア/DB の上書き場所 |
+| `--jobs <N>` | 並列数(既定: コア数、メモリバジェットで自動調整) |
+| `--json` | 機械可読出力(全コマンド) |
+| `--verbose` / `-v` | 段階ログ |
+| `--no-color` | 色分け無効 |
+
+### 1.1 `kagami build` — ビルド傍受
+
+```
+kagami build [--snapshot <ID>] -- <ビルドコマンド…>
+  --snapshot <ID>       スナップショット ID(既定: 自動採番 + タイムスタンプ)
+  --keep-failed         失敗 TU もマニフェストに含める(既定: 除外+警告)
+```
+
+```console
+$ kagami build -- cmake --build build -j 16
+[capture] toolchain: clang 19.1.0 (x86_64-pc-windows-msvc)
+[capture] 142 TUs captured (4 excluded: tests, generator)
+[capture] snapshot: snap-20261224-1830-a1b2
+```
+
+### 1.2 `kagami capture` — 直接取り込み
+
+```
+kagami capture --compile-db <PATH> [--snapshot <ID>]     # compile_commands.json
+kagami capture --scan <DIR> [--languages c,c++] [--snapshot <ID>]
+```
+
+### 1.3 `kagami analyze` — 解析
+
+```
+kagami analyze [snapshot-id]
+  --config <PATH>          kagami.yaml(既定: プロジェクト設定)
+  --only <ID…>             対象 checker のみ(例: KGM-NUL-001,forward_null)
+  --exclude <ID…>          除外
+  --min-integrity <1-4>    報告する integrity 下限
+  --diff <REF>             差分解析(前 snapshot/ git ref)
+  --baseline <ID>          baseline 比較(差分レポート)
+  --no-interproc           関数内解析のみ(高速)
+  --budget <GB>            メモリバジェット
+  --timeout <SEC>          checker 1 関数の時間上限
+  --check-level <L>        fast | normal | exhaustive(予算プロファイル)
+  --enable <groups>        enable groups(style,modernize,performance,security,…)
+  --diff-aware <REF>       diff hunk 内のイベントのみ報告(行レベル)
+  --diff-aware-func        diff で触れた関数内の全 defect を報告
+  --header-filter <REGEX>  触发 TU 一致でヘッダ報告を filter
+  --warnings-as-errors     指定 glob の checker を error 化(gate 反映)
+```
+
+```console
+$ kagami analyze snap-20261224-1830-a1b2 --jobs 16
+[parse]    142/142 TUs (3.2s)
+[midend]   index, CFG, callgraph (2.1s)
+[analyze]  11,842 functions, 412,000 paths explored (8.4s)
+[store]    1,204 defects (H:87 M:511 L:606), 214 new vs baseline
+→ report: kagami report --format html
+```
+
+### 1.4 `kagami report` — レポート生成
+
+```
+kagami report [snapshot-id]
+  --format html|json|sarif|csv|junit   (既定: html)
+  --out <DIR>                           (既定: .kagami/reports/<id>)
+  --baseline <ID>                       差分レポート
+  --pack <pack>                         特定 Pack のみ
+```
+
+### 1.5 `kagami serve` — ダッシュボード
+
+```
+kagami serve [snapshot-id]
+  --port <N>        (既定: 8710)
+  --open            ブラウザ起動
+```
+
+### 1.6 `kagami snapshot` — スナップショット管理
+
+```
+kagami snapshot list [--limit N]
+kagami snapshot show <ID>          # stats・TU 数・defect 内訳・checksum
+kagami snapshot delete <ID…>
+kagami snapshot export <ID> <OUT>  # バンドル(JSON/zip)
+```
+
+### 1.7 `kagami diff` — 差分
+
+```
+kagami diff <BASE…SNAP> [--format table|json|sarif]
+  # 新規 / 解決 / 状態変化 / 再出現 を一覧化
+```
+
+### 1.8 `kagami baseline` — ベースライン
+
+```
+kagami baseline create <SNAP> --name <NAME>
+kagami baseline apply <NAME|ID>      # プロジェクトの基準に設定
+kagami baseline list
+```
+
+### 1.9 `kagami triage` — 状態操作
+
+```
+kagami triage list [--state new|confirmed|fp|fixed|deferred] [--checker <ID>] [--impact High]
+kagami triage set <DEFECT-ID|fingerprint> --state <STATE> [--comment "..."] [--expires <DATE>]
+kagami triage log <DEFECT-ID>
+```
+
+### 1.10 `kagami rules` — ルール管理
+
+```
+kagami rules list [--pack MISRA-C:2012] [--kind rule|defect|metric] [--enabled]
+kagami rules show <ID|NAME>          # 説明・CWE・標準対応・設定(手動レビュー含む)
+kagami rules set <ID> --enabled=false | --impact Low | --integrity 3
+kagami rules pack list|show <PACK>
+kagami rules load <PLUGIN-DYNLIB>    # プラグイン取り込み
+```
+
+### 1.11 `kagami config` / `kagami metrics`
+
+```
+kagami config init [--template minimal|coverity|misra]
+kagami config validate
+kagami metrics [--format table|json] [--top N] [--by complexity|defects|npath]
+```
+
+---
+
+### 1.12 `kagami fix` — 自動修正
+
+```
+kagami fix [snapshot-id]
+  --only <ID…>             対象 checker(既定: fixable checker、MOD 系が有効)
+  --dry-run                patch 预览(既定: 未指定時も dry-run 表示)
+  --out <DIR|->            in-place 適用(DIR)または patch 出力(-)
+  --verify                 適用後に再パースし検証
+  --export-fixes <YAML>    clang-tidy --export-fixes 互換エクスポート
+  --diff-aware <REF>       変更行内の defect のみ対象
+```
+
+```console
+$ kagami fix --only MOD-001,MOD-006 --dry-run
+src/core/parser.c:130: NULL → nullptr            [MOD-001] apply
+src/core/parser.c:142: loop → range-for          [MOD-006] apply
+src/legacy/codec.c:88: (衝突: MOD-001 と重複)   skip
+2 fixes applied, 1 skipped
+```
+
+### 1.13 `kagami libs` — Library 挙動モデル
+
+```
+kagami libs list [--builtin]        # 定義済みモデル一覧
+kagami libs show <name>             # 内容表示
+kagami libs import <file.cfg>       # cppcheck .cfg import(P3)
+kagami libs validate [dir]          # モデル検証
+```
+
+---
+
+## 2. 設定ファイル `kagami.yaml`
+
+```yaml
+# ===== プロジェクト =====
+project:
+  name: myfw
+  root: .
+  include: ["src/**/*.{c,cpp,h,hpp}"]
+  exclude:
+    - "third_party/**"
+    - "tests/**"
+    - "**/*_generated.*"
+
+# ===== Capture =====
+capture:
+  mode: build            # build | compile-db | scan
+  compileDb: build/compile_commands.json
+  toolchain:
+    id: clang            # clang | gcc | msvc (自動検出も可)
+    std: [c11, c++17]
+    defines: { NDEBUG: "1" }
+
+# ===== 解析 =====
+analysis:
+  jobs: auto
+  budgetGB: 24
+  interproc: true
+  pathLimit: 100000
+  funcTimeoutSec: 10
+  checkLevel: normal          # fast | normal | exhaustive(06-oss-parity §9)
+  diffAware: null             # git ref(行レベル filter、06-oss-parity §10)
+
+# ===== チェッカー設定 =====
+checkers:
+  packs:
+    - defect-core          # 既定 defect checker 群
+    - misra-c:2012
+  exclude: [KGM-LOG-010]  # 全体的に無効
+  overrides:
+    KGM-NUL-001: { impact: High, minIntegrity: 3 }
+    KGM-MEM-001: { enabled: true }
+    MISRA-C-11-4: { enabled: true, deviationRequired: true }
+
+# ===== Baseline / Gate =====
+baseline: snap-20261224-1830-a1b2
+gates:
+  - name: new-high
+    when: { newDefects: { impact: High } }
+    limit: 0
+  - name: misra-compliance
+    when: { pack: "MISRA-C:2012", mode: autoOnly }
+    minCompliance: 95.0
+  - name: no-new-style-in-changed-lines
+    when: { diffAware: "origin/main", newDefects: { group: style } }
+    limit: 0
+
+# ===== スタイル/モダナイズ(OSS parity)=====
+style:
+  groups: [style, modernize]   # 既定 enable groups(06-oss-parity §12)
+  naming:
+    functions: snake_case
+    members: "m_[A-Za-z0-9]*"
+    macros: "^[A-Z][A-Z0-9_]*$"
+  magicNumbers: { allow: [0, 1, -1] }
+warningsAsErrors: ["KGM-MOD-*", "KGM-STY-001"]
+libraries:
+  dirs: [.kagami/libraries]
+  platform: win64              # Platform Profile
+pathFilters:
+  - path: "src/legacy/**"
+    exclude: ["KGM-STY-*", "KGM-MOD-*"]
+report:
+  headerFilter: "src/.*"       # 触发 TU 一致時のみヘッダ報告
+
+# ===== Suppression =====
+suppressions: .kagami/suppressions.yaml
+
+# ===== Dashboard =====
+dashboard:
+  port: 8710
+```
+
+---
+
+## 3. Suppression `.kagami/suppressions.yaml`
+
+```yaml
+suppressions:
+  - scope: file                       # project | file | function | range | checker | expr
+    path: src/legacy/codec.c
+    checker: [KGM-MEM-001]            # 省略時: 全 checker
+    reason: "third-party 由来。更新は 2027 年まで freeze"
+    approver: "taro"
+    expires: 2027-12-31
+
+  - scope: function
+    function: "parse_header"
+    checker: [KGM-NUL-001]
+    reason: "呼び出し側で必ず検証(文書化済み)"
+    expires: 2027-06-30
+
+  - scope: expr                       # 正規表現で fingerprint 抑止
+    checker: [KGM-LOG-002]
+    pattern: "parse_.*_field"
+    reason: "検査マクロの既知パターン"
+```
+
+インライン指定(ソース):
+
+```c
+// kagami: suppress KGM-NUL-001 reason="呼び出し側で保証"
+p = find_node(key);
+```
+
+ブロック指定(cppcheck の `cppcheck-suppress-begin/end` 相当):
+
+```c
+/* kagami: suppress-begin KGM-STY-001 reason="コードジェネレータ産出" */
+...
+/* kagami: suppress-end KGM-STY-001 */
+```
+
+---
+
+## 4. Defect データモデル(JSON/DB 共通)
+
+```json
+{
+  "id": "df-018f3c",
+  "fingerprint": "9f2ac4…",
+  "checker": { "id": "KGM-NUL-001", "name": "FORWARD_NULL" },
+  "taxonomy": { "cwe": [476], "standards": {} },
+  "integrity": 4,
+  "impact": "High",
+  "state": "new",
+  "firstSnapshot": "snap-20261201-…",
+  "lastSnapshot": "snap-20261224-…",
+  "occurrenceCount": 3,
+  "location": { "file": "src/core/parser.c", "line": 142, "column": 9 },
+  "function": "parse_header",
+  "events": [
+    { "seq": 1, "kind": "assign", "symbol": "p", "value": "NULL", "loc": "parser.c:130" },
+    { "seq": 2, "kind": "branch", "symbol": "p", "condition": "p != NULL", "taken": false, "loc": "parser.c:138" },
+    { "seq": 3, "kind": "branch", "symbol": "p", "condition": "p != NULL", "taken": true,  "loc": "parser.c:140" },
+    { "seq": 4, "kind": "deref",  "symbol": "p", "loc": "parser.c:142" }
+  ],
+  "notes": ["分岐検査は else 側でのみ失敗する経路"]
+}
+```
+
+---
+
+## 5. SARIF 2.1.0 マッピング
+
+| KAGAMI | SARIF |
+|---|---|
+| rule | `tool.driver.rules[]`: `id`, `name`, `shortDescription`, `properties.{cwe, integrity, impact, standards, pack, kind}` |
+| defect | `results[]`: `ruleId`, `level`(impact→error/warning/note), `message`, `locations[0]`, `relatedLocations[]`(根拠パス) |
+| events | `results[].codeFlows[].threadFlows[].locations[]` |
+| fingerprint | `results[].partialFingerprints.kagami/v1` |
+| state/triage | `results[].suppressions[]`(suppressed 時)、`properties.state` |
+| fix 候補 | `results[].fixes[]`(artifactChanges、テキスト編集) |
+| fixable rule | `rules[].properties.fixable` |
+| snapshot | `runs[].automationDetails.id` |
+
+- GitHub Code Scanning / Advanced Security にそのままアップロード可能。
+- `kagami fix --export-fixes <YAML>` は clang-tidy の `--export-fixes` 互換形式で修正を出力。
+
+---
+
+## 6. Web ダッシュボード
+
+### 6.1 ページ構成
+
+| ページ | 内容 |
+|---|---|
+| Overview | defect 内訳(影響/状態)、新規・解決トレンド、top リスクファイル、Pack 進捗 |
+| Defects | フィルタ(影響、integrity、状態、checker、pack、ファイル、CWE)、根源パス・コードハイライト、トリアージ操作 |
+| Defect 詳細 | イベント列(ソース付き)、履歴(triage_log)、suppression/deviation、同一 fingerprint の occurrence、**fix preview + 適用**(fixable checker) |
+| Rules | ルール一覧、Pack 別、自動/補助/手動の種別、deviation 一覧・承認 |
+| Snapshots | 一覧・stats・snapshot 間比較 |
+| Metrics | 複雑度分布、ヒートマップ、top-N リスク |
+| Baselines | baseline 管理・drift |
+
+### 6.2 REST API(ローカル、`kagami serve`)
+
+| メソッド | パス | 説明 |
+|---|---|---|
+| GET | `/api/snapshots` | 一覧 |
+| GET | `/api/snapshots/{id}` | 詳細+stats |
+| GET | `/api/defects?impact=&state=&checker=&pack=&file=&cwe=&q=` | 一覧(ページング) |
+| GET | `/api/defects/{id}` | 詳細(events 付) |
+| PATCH | `/api/defects/{id}` | triage 操作 `{state, comment, expires}` |
+| GET | `/api/rules` / `/api/rules/{id}` | ルール一覧/詳細 |
+| GET | `/api/packs` | Pack 一覧・進捗 |
+| GET | `/api/suppressions` / POST | suppression 一覧/追加 |
+| GET | `/api/baselines` / POST | baseline |
+| GET | `/api/diff?base=&snap=` | 差分 |
+| GET | `/api/metrics` | メトリクス集計 |
+| GET | `/api/events` (SSE) | triage 操作のライブ反映 |
+
+---
+
+## 7. Quality Gate ポリシー
+
+```yaml
+gates:
+  - name: new-high
+    when: { newDefects: { impact: High } }     # baseline からの新規
+    limit: 0
+  - name: integrity-3-plus
+    when: { newDefects: { minIntegrity: 3 } }
+    limit: 0
+  - name: misra-core
+    when: { pack: "MISRA-C:2012", mode: autoOnly }
+    minCompliance: 95.0
+  - name: no-new-format-string
+    when: { newDefects: { checker: KGM-TNT-001 } }
+    limit: 0
+```
+
+- gate 評価は `kagami analyze --baseline <id>` または `kagami gate`(report 時に評価)で実行。
+- 失敗時: 終了コード 1 + gate 違反一覧の出力。
+
+---
+
+## 8. 終了コード
+
+| コード | 意味 |
+|---|---|
+| 0 | 成功(gate 通過、または gate 未設定) |
+| 1 | 解析成功・gate 失敗 |
+| 2 | 解析エラー(TU 失敗を含む) |
+| 3 | 使用方法/設定エラー |
+
+---
+
+## 9. 保存レイアウト(再掲・要約)
+
+```
+<project>/.kagami/
+ ├── kagami.yaml
+ ├── suppressions.yaml
+ ├── baselines/
+ ├── store/            # コンテンツアドレスストア
+ ├── snapshots/<id>/   # manifest.json, db.sqlite, ir/, summaries/, stats.json
+ └── reports/<id>/     # index.html 等
+```

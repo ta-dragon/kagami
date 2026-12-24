@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows-msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure LLVM (libclang)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files\LLVM\lib\libclang.lib')) {
+            choco install llvm -y --no-progress
+          }
+          if (-not (Test-Path 'C:\Program Files\LLVM\lib\libclang.lib')) {
+            Write-Error "LLVM (libclang) not found"
+          }
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -G "Visual Studio 17 2022" -A x64
+          -DKAGAMI_LLVM_ROOT="C:/Program Files/LLVM"
+
+      - name: Build
+        run: cmake --build build --config Debug --parallel
+
+      - name: Test
+        working-directory: build
+        run: ctest -C Debug --output-on-failure
+
+      - name: Format check
+        shell: pwsh
+        run: |
+          $cf = 'C:\Program Files\LLVM\bin\clang-format.exe'
+          $files = git ls-files -- 'src/*.cpp' 'src/*.h' 'src/*.in' 'tests/*.cpp'
+          & $cf --dry-run -Werror $files
