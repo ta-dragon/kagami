@@ -95,7 +95,9 @@ kagami_fuzz --once <file>     child: 単一ファイル(crash 再現・デバッ
   libclang 呼び出し数 × ノード実数(2 千万級)の線形乘** — アルゴリズムではなく
   定数・実数の問題。残 backlog: Release build(5–10x 期待)、spelling/presumed-location
   キャッシュ、implicit ラッパーのスキップ(ノード数削減)。
-- CTest: samples の TIMEOUT は 3600s(sqlite 単一 pass ~13–20 分の余裕)。
+- CTest: samples の TIMEOUT は 3600s。**sqlite は `KAGAMI_FULL_SAMPLES=1` で
+  ゲート**(単一 pass ~25–35 分 / ~7.6GB — CI・通常 ctest は高速セット:
+  自作 3 + fuzz seeds 8 + zlib 10 + cJSON 2 = 23 ケース + Fuzz.Smoke)。
 
 ## Consequences
 

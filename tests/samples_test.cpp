@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -73,9 +74,11 @@ std::vector<SampleCase> collectSamples() {
     }
   }
 
-  // sqlite amalgamation.
+  // sqlite amalgamation — gated: a single Debug parse of the 250k-line TU
+  // takes ~25-35 min / ~7.5 GB. Set KAGAMI_FULL_SAMPLES=1 to include it
+  // (manual/staged runs; CI keeps the fast set).
   fs::path sqlDir = fs::path(samplesDir()) / "external" / "sqlite";
-  if (fs::exists(sqlDir / "sqlite3.c"))
+  if (fs::exists(sqlDir / "sqlite3.c") && std::getenv("KAGAMI_FULL_SAMPLES"))
     out.push_back({(sqlDir / "sqlite3.c").string(), {"-I" + sqlDir.string()}});
 
   std::sort(out.begin(), out.end(),
