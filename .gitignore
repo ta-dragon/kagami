@@ -1,6 +1,8 @@
 build/
 build-*/
 out/
+fuzz-out/
+samples/external/
 .cache/
 .vs/
 CMakeUserPresets.json

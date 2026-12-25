@@ -1,7 +1,8 @@
 add_executable(kagami_tests
   frontend_test.cpp
   ir_test.cpp
-  cfg_test.cpp)
+  cfg_test.cpp
+  samples_test.cpp)
 
 target_link_libraries(kagami_tests PRIVATE
   kagami_core
@@ -16,4 +17,18 @@ if(KAGAMI_LIBCLANG_DLL)
             ${KAGAMI_LIBCLANG_DLL} $<TARGET_FILE_DIR:kagami_tests>)
 endif()
 
-gtest_discover_tests(kagami_tests)
+gtest_discover_tests(kagami_tests
+  DISCOVERY_TIMEOUT 120
+  PROPERTIES TIMEOUT 3600) # sqlite3.c: 250k-line TU, Debug parse is minutes
+
+# Fuzz harness smoke: a short seeded run must stay crash-free.
+if(TARGET kagami_fuzz)
+  add_test(NAME Fuzz.Smoke
+    COMMAND kagami_fuzz --fuzz
+            --corpus ${CMAKE_SOURCE_DIR}/samples/fuzz
+            --out ${CMAKE_CURRENT_BINARY_DIR}/fuzz-smoke
+            --batch-size 25 --time-limit-sec 20 --seed 20261225 --stats-every 1)
+  set_tests_properties(Fuzz.Smoke PROPERTIES
+    TIMEOUT 600
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()

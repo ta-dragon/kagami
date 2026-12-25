@@ -29,13 +29,25 @@ jobs:
       - name: Build
         run: cmake --build build --config Debug --parallel
 
+      - name: Fetch samples (zlib / cJSON / sqlite)
+        shell: pwsh
+        run: ./tools/fetch-samples.ps1
+
       - name: Test
         working-directory: build
         run: ctest -C Debug --output-on-failure
+
+      - name: Fuzz smoke (60s)
+        shell: pwsh
+        run: |
+          & build/tools/fuzz/Debug/kagami_fuzz.exe --fuzz `
+            --corpus samples/fuzz --out build/fuzz-ci `
+            --batch-size 50 --time-limit-sec 60 --seed 7 --stats-every 8
+          if ($LASTEXITCODE -ne 0) { Write-Error "kagami_fuzz: crashes found" }
 
       - name: Format check
         shell: pwsh
         run: |
           $cf = 'C:\Program Files\LLVM\bin\clang-format.exe'
-          $files = git ls-files -- 'src/*.cpp' 'src/*.h' 'src/*.in' 'tests/*.cpp'
+          $files = git ls-files -- 'src/*.cpp' 'src/*.h' 'src/*.in' 'tests/*.cpp' 'tools/fuzz/*.cpp' 'tools/fuzz/*.h'
           & $cf --dry-run -Werror $files

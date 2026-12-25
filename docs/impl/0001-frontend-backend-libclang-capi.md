@@ -42,6 +42,9 @@
 | visitor | `clang_visitChildren` の visitor は **`enum CXChildVisitResult` を返す**関数ポインタ |
 | **bound member function type** | `obj.method`(MemberRefExpr)の `clang_getCursorType` は **CXType_Unexposed + spelling `<bound member function type>`** を返す。この型への **`clang_Type_getSizeOf` はクラッシュ**(0xC000001D)する → size/align クエリを Unexposed ではスキップ |
 | **DeclRefExpr/MemberRefExpr に children なし** | LLVM 23 では参照先 decl が子 cursor として露出しない(旧版と異なる)→ **`clang_getCursorDefinition`** で解決(未 lowering の forward 参照はその場で lowering) |
+| **SizeOf/AlignOf が error 型でクラッシュ** | 未宣言 identifier 由来のエラー型(=`clang_getCanonicalType` も Unexposed)で `clang_Type_getSizeOf` が 0xC0000005。fuzz 発見 → size/align クエリは **canonical kind のホワイトリスト**( scalar/Pointer/Record/Enum/Array 系/reference のみ)でガード |
+| **`clang_tokenize` の range は end 込み** | `[s, e)` の e に乗るトークンも返される(実測)。演算子テキストは「子 cursor 隣接 range + e 位置のトークンで break」で抽出(`opTextAdjacent`)。併せて **operator cursor の `clang_getCursorSpelling` は extent 全体を tokenize するため入れ子式で O(n²)**(sqlite3.c で 37 分→数分) |
+| **深い AST でスタックオーバーフロー** | sqlite3.c(25 万行)の lowering 再帰で 0xC00000FD。MSVC 既定 1MB スタックでは不足 → 全 exe に `/STACK:16777216` |
 
 ### デバッグ facility
 

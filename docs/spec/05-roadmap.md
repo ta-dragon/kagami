@@ -27,9 +27,9 @@ Phase 0–4 の提供順・受入基準・ベンチマーク・リスクを定�
 | リポジトリ雛形 | CMake、C++20、依存.pin(LLVM 19.x、SQLite)、CI(GTest + lint) |
 | Clang 埋め込み spike | `kagami parse <file>` で AST→TU-IR 最低限 lowering、CFG 出力 |
 | IR 定義 v0 | 式/文/型/宣言、SourcePos 逆参照 |
-| 解析 spike | libFuzzer で TU 解析を 1 時間 fuzz(クラッシュ 0 目標) |
+| 解析 spike | `kagami_fuzz`(supervisor/child + coverage feedback、ADR 0002)で TU 解析を 1 時間 fuzz(クラッシュ 0 目標) |
 
-**受入基準**: サンプル 5 プロジェクト(zlib、sqlite 部分、cJSON、自作、壊しコード)で TU 解析が完走。`kagami parse` が IR/CFG をダンプできる。
+**受入基準**: サンプル 5 プロジェクト(zlib、sqlite 部分、cJSON、自作、壊しコード)で TU 解析が完走。`kagami parse` が IR/CFG をダンプできる。→ **充足**(`tools/fetch-samples.ps1` + `tests/samples_test.cpp`、fuzz 5 分セッション 14,450 入力 crash 0)。
 
 ### Phase 1 — MVP(4–6 か月)
 

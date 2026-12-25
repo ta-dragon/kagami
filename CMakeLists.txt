@@ -16,6 +16,9 @@ endif()
 # Source files are UTF-8 (with Japanese comments in docs/specs).
 if(MSVC)
   add_compile_options(/utf-8)
+  # Deep AST recursion (frontend lowering) overflows the 1 MB default stack
+  # on large TUs (sqlite3.c amalgamation). Give executables a 16 MB stack.
+  add_link_options("/STACK:16777216")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -67,4 +70,5 @@ include(GoogleTest)
 enable_testing()
 
 add_subdirectory(src)
+add_subdirectory(tools/fuzz) # before tests: Fuzz.Smoke checks TARGET kagami_fuzz
 add_subdirectory(tests)

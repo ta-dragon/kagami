@@ -9,6 +9,8 @@
 #include "ir/ir_dump.h"
 #include "midend/cfg.h"
 
+#include <cctype>
+#include <chrono>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -72,6 +74,7 @@ void printUsage() {
                "  --json        JSON IR dump\n"
                "  --cfg         dump CFG for every function\n"
                "  --diag        list diagnostics\n"
+               "  --bench [n]   parse n times (default 5), report avg ms\n"
                "  --help, -h    this message\n"
                "\n"
                "Clang args (after options) are forwarded to the frontend, e.g.:\n"
@@ -131,6 +134,8 @@ int cmdParse(int argc, char** argv) {
   bool json = false;
   bool cfg = false;
   bool diag = false;
+  bool bench = false;
+  int benchN = 0;
 
   for (int i = 2; i < argc; ++i) {
     std::string a = argv[i];
@@ -142,6 +147,10 @@ int cmdParse(int argc, char** argv) {
       cfg = true;
     } else if (a == "--diag") {
       diag = true;
+    } else if (a == "--bench") {
+      bench = true;
+      if (i + 1 < argc && std::isdigit(static_cast<unsigned char>(argv[i + 1][0])))
+        benchN = std::atoi(argv[++i]);
     } else if (a == "--help" || a == "-h") {
       printUsage();
       return 0;
@@ -172,6 +181,26 @@ int cmdParse(int argc, char** argv) {
   if (!res.ok) {
     std::cerr << "error: " << res.error << "\n";
     return 2;
+  }
+
+  if (bench) {
+    const int iters = benchN > 0 ? benchN : 5;
+    auto t0 = std::chrono::steady_clock::now();
+    int nodes = 0;
+    for (int i = 0; i < iters; ++i) {
+      auto r = fe.parse(file, opts);
+      if (!r.ok) {
+        std::cerr << "bench: parse failed: " << r.error << "\n";
+        return 2;
+      }
+      nodes = r.tu.arena ? r.tu.arena->nodeCount() : 0;
+    }
+    auto ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+            .count();
+    std::cout << "bench: " << file << " — " << iters << " iters, avg "
+              << (static_cast<double>(ms) / iters) << " ms, nodes: " << nodes << "\n";
+    return 0;
   }
 
   const ir::TranslationUnit& tu = res.tu;

@@ -58,15 +58,33 @@ ctest --test-dir build -C Debug
 ```console
 kagami parse samples\c_basic.c --cfg     # IR + CFG ダンプ
 kagami parse samples\cpp17.cpp --json    # JSON ダンプ
+kagami parse samples\external\zlib\deflate.c -Isamples\external\zlib --bench 5
 ```
+
+### サンプルプロジェクト(外部)
+
+```console
+pwsh tools/fetch-samples.ps1   # zlib + cJSON + sqlite amalgamation → samples/external/
+```
+
+### Fuzz ハーネス(Phase 0)
+
+```console
+# 60 秒セッション(corpus 蓄積 + crash 検出、supervisor/child 方式)
+build\tools\fuzz\Debug\kagami_fuzz.exe --fuzz --corpus samples\fuzz --out fuzz-out --time-limit-sec 60
+# crash 再現
+build\tools\fuzz\Debug\kagami_fuzz.exe --once fuzz-out\crashes\crash-1.cpp
+```
+
+詳細は [docs/impl/0002](docs/impl/0002-phase0-fuzz-harness.md)。
 
 ## ステータス
 
 - [x] 仕様(Draft 1.0)
-- [~] Phase 0: Clang 埋め込み spike — `kagami parse`(libclang C API backend、LLVM 23.1.5)で IR/CFG ダンプ稼働中
+- [x] Phase 0: Clang 埋め込み spike — `kagami parse`(libclang C API backend、LLVM 23.1.5)IR/CFG ダンプ、fuzz ハーネス(5 分 14,450 入力 crash 0)、サンプル 5 種(zlib/cJSON/sqlite/自作/壊しコード)完走
 - [ ] Phase 1: MVP
 - [ ] Phase 2: 関数間・テイント・標準準拠
 - [ ] Phase 3: 深掘り
 - [ ] Phase 4: 監査・エンタープライズ
 
-詳細は [docs/spec/05-roadmap.md](docs/spec/05-roadmap.md)、frontend 方式の決定は [docs/impl/0001](docs/impl/0001-frontend-backend-libclang-capi.md) を参照。
+詳細は [docs/spec/05-roadmap.md](docs/spec/05-roadmap.md)、frontend 方式の決定は [docs/impl/0001](docs/impl/0001-frontend-backend-libclang-capi.md)、fuzz 設計は [docs/impl/0002](docs/impl/0002-phase0-fuzz-harness.md) を参照。
