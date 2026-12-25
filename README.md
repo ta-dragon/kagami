@@ -87,4 +87,4 @@ build\tools\fuzz\Debug\kagami_fuzz.exe --once fuzz-out\crashes\crash-1.cpp
 - [ ] Phase 3: 深掘り
 - [ ] Phase 4: 監査・エンタープライズ
 
-詳細は [docs/spec/05-roadmap.md](docs/spec/05-roadmap.md)、frontend 方式の決定は [docs/impl/0001](docs/impl/0001-frontend-backend-libclang-capi.md)、fuzz 設計は [docs/impl/0002](docs/impl/0002-phase0-fuzz-harness.md) を参照。
+詳細は [docs/spec/05-roadmap.md](docs/spec/05-roadmap.md)、frontend 方式の決定は [docs/impl/0001](docs/impl/0001-frontend-backend-libclang-capi.md)、fuzz 設計は [docs/impl/0002](docs/impl/0002-phase0-fuzz-harness.md)、Phase 1 のタスク分割(56 小タスク・テスト先行)は [docs/impl/0003](docs/impl/0003-phase1-task-breakdown.md) を参照。

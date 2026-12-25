@@ -35,6 +35,9 @@ Phase 0–4 の提供順・受入基準・ベンチマーク・リスクを定�
 
 **目的**: 「鏡を映す」初回公開。Coverity 型欠陥検出 + 実用的な運用基盤。
 
+> **作業分割**: 56 小タスク(テスト先行・1 タスク = 1 コミット、S/M サイズ規約、
+> fixture 規約、マイルストーン M1–M5)→ [docs/impl/0003](../impl/0003-phase1-task-breakdown.md)
+
 | Deliverable | 内容 |
 |---|---|
 | Capture | `kagami build`(ラッパ+フック)、compile-db、scan、TU マニフェスト |
