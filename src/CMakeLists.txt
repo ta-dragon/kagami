@@ -4,6 +4,7 @@ add_library(kagami_core STATIC
   kagami/analysis/defect.cpp
   kagami/analysis/driver.cpp
   kagami/capture/capture.cpp
+  kagami/capture/config.cpp
   kagami/checkers/div_by_zero.cpp
   kagami/checkers/deref_after_null.cpp
   kagami/checkers/double_free.cpp
