@@ -1,5 +1,6 @@
 add_executable(kagami_tests
   analysis_test.cpp
+  capture_test.cpp
   backward_buffer_overflow_test.cpp
   frontend_test.cpp
   ir_test.cpp
