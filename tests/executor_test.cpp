@@ -615,3 +615,50 @@ TEST(SymExec, InterprocDisabledFallsBack) {
   EXPECT_FALSE(it->second.isConst());
   EXPECT_EQ(it->second.expr, "(plus a)");
 }
+
+// ---------------------------------------------------------------------------
+// T-19: range propagation through the engine (kgm_013.c)
+// ---------------------------------------------------------------------------
+
+TEST(SymExec, RangePropagatesThroughConsts) {
+  auto res = parseFixture("kgm_008.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "straightConst");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "straightConst");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  // d = c + 2 with c = 40 → range [42, 42].
+  auto d = r.finalState.find("d");
+  ASSERT_TRUE(d != r.finalState.end());
+  ASSERT_TRUE(d->second.range.has_value());
+  EXPECT_EQ(*d->second.range, midend::rangeOf(42));
+  auto c = r.finalState.find("c");
+  ASSERT_TRUE(c != r.finalState.end());
+  ASSERT_TRUE(c->second.range.has_value());
+  EXPECT_EQ(*c->second.range, midend::rangeOf(40));
+}
+
+TEST(SymExec, IncDecConstWithRange) {
+  auto res = parseFixture("kgm_013.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "incConst");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "incConst");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  ASSERT_EQ(r.paths.size(), 1u);
+  // c = 41; c++ → 42; d = c-- → d = 42, c = 41.
+  auto c = r.paths[0].vars.find("c");
+  ASSERT_TRUE(c != r.paths[0].vars.end());
+  EXPECT_TRUE(c->second.isConst());
+  EXPECT_EQ(c->second.constVal, 41);
+  auto d = r.paths[0].vars.find("d");
+  ASSERT_TRUE(d != r.paths[0].vars.end());
+  EXPECT_TRUE(d->second.isConst());
+  EXPECT_EQ(d->second.constVal, 42);
+  ASSERT_TRUE(d->second.range.has_value());
+  EXPECT_EQ(*d->second.range, midend::rangeOf(42));
+}

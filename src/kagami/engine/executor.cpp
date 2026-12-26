@@ -7,6 +7,7 @@
 #include "midend/value.h"
 
 #include <algorithm>
+#include <climits>
 
 namespace kagami::engine {
 
@@ -301,6 +302,28 @@ class Executor {
     }
     case ir::Node::Kind::Binary:
     case ir::Node::Kind::Unary: {
+      // Inc/Dec (T-19): x++ / x-- with overflow-aware range.
+      if ((n.opSpelling == "++" || n.opSpelling == "--") && !n.kids.empty()) {
+        const ir::Node* lhs = unwrap(n.kids.front());
+        if (lhs && lhs->kind == ir::Node::Kind::DeclRef && !lhs->name.empty()) {
+          auto it = vars.find(lhs->name);
+          if (it != vars.end() && it->second.isConst()) {
+            long long step = n.opSpelling == "++" ? 1 : -1;
+            SymValue nv;
+            nv.kind = SymValue::Kind::Const;
+            nv.constVal = it->second.constVal + step;
+            nv.expr = std::to_string(nv.constVal);
+            nv.range = midend::rangeOf(nv.constVal);
+            // Overflow: saturated endpoint crossed by the step.
+            if (step > 0 && it->second.constVal == LLONG_MAX)
+              nv.range = midend::rangeFull();
+            if (step < 0 && it->second.constVal == LLONG_MIN)
+              nv.range = midend::rangeFull();
+            vars[lhs->name] = nv;
+          }
+        }
+        break; // no further descent needed
+      }
       if (isAssignOp(n.opSpelling) && !n.kids.empty()) {
         const ir::Node* lhs = unwrap(n.kids[0]);
         if (lhs && lhs->kind == ir::Node::Kind::DeclRef && !lhs->name.empty()) {
@@ -509,6 +532,7 @@ class Executor {
         out.kind = SymValue::Kind::Const;
         out.constVal = iv;
         out.expr = v.text;
+        out.range = midend::rangeOf(iv); // T-19
         return out;
       }
       out.kind = SymValue::Kind::Symbolic;
@@ -524,38 +548,62 @@ class Executor {
       return out;
     }
     case midend::Value::Kind::Op: {
+      SymValue a, b;
+      bool haveAB = false, haveA = false;
       if (v.ops.size() == 2) {
-        SymValue a = evalValue(v.ops[0], vars);
-        SymValue b = evalValue(v.ops[1], vars);
+        a = evalValue(v.ops[0], vars);
+        b = evalValue(v.ops[1], vars);
+        haveAB = true;
+      } else if (v.ops.size() == 1) {
+        a = evalValue(v.ops[0], vars);
+        haveA = true;
+      }
+      if (haveAB) {
         long long r = 0;
         if (a.isConst() && b.isConst() && fold(v.text, a.constVal, b.constVal, r)) {
           out.kind = SymValue::Kind::Const;
           out.constVal = r;
           out.expr = std::to_string(r);
+          out.range = midend::rangeOf(r); // T-19
           return out;
         }
       }
       // Unary folding (T-15): - ! ~
-      if (v.ops.size() == 1) {
-        SymValue a = evalValue(v.ops[0], vars);
-        if (a.isConst()) {
-          bool ok = false;
-          if (v.text == "-") {
-            out.constVal = -a.constVal;
-            ok = true;
-          } else if (v.text == "!") {
-            out.constVal = a.constVal == 0 ? 1 : 0;
-            ok = true;
-          } else if (v.text == "~") {
-            out.constVal = ~a.constVal;
-            ok = true;
-          }
-          if (ok) {
-            out.kind = SymValue::Kind::Const;
-            out.expr = std::to_string(out.constVal);
-            return out;
-          }
+      if (haveA && a.isConst()) {
+        bool ok = false;
+        if (v.text == "-") {
+          out.constVal = -a.constVal;
+          ok = true;
+        } else if (v.text == "!") {
+          out.constVal = a.constVal == 0 ? 1 : 0;
+          ok = true;
+        } else if (v.text == "~") {
+          out.constVal = ~a.constVal;
+          ok = true;
         }
+        if (ok) {
+          out.kind = SymValue::Kind::Const;
+          out.expr = std::to_string(out.constVal);
+          out.range = midend::rangeOf(out.constVal); // T-19
+          return out;
+        }
+      }
+      // Inc/Dec as expression (T-19): the postfix value is the operand
+      // value; execStmt's descent applies the side effect. (v0: prefix
+      // treated the same — a documented limitation.)
+      if (haveA && (v.text == "++" || v.text == "--")) {
+        out.kind = a.kind;
+        out.constVal = a.constVal;
+        out.expr = a.expr;
+        out.range = a.range;
+        return out;
+      }
+      // Range propagation (T-19): precise for + - * / %, sound-full
+      // elsewhere; overflow saturates the interval.
+      if (haveAB && a.range && b.range) {
+        out.range = midend::rangeBinaryOp(v.text, *a.range, *b.range).range;
+      } else if (haveA && a.range) {
+        out.range = midend::rangeUnary(v.text, *a.range).range;
       }
       out.kind = SymValue::Kind::Symbolic;
       out.expr = midend::valueToString(v);

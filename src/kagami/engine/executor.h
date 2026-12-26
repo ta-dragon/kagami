@@ -16,22 +16,26 @@
 #include "analysis/budget.h"
 #include "ir/ir.h"
 #include "midend/cfg.h"
+#include "midend/range.h"
 
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace kagami::engine {
 
 /// A symbolic value: either a constant or an unevaluated expression
-/// (rendered s-expression via midend::valueToString).
+/// (rendered s-expression via midend::valueToString). Carries an
+/// optional known value range (T-19).
 struct SymValue {
   enum class Kind { Const, Symbolic };
 
   Kind kind = Kind::Symbolic;
   long long constVal = 0;
-  std::string expr; ///< symbolic rendering (e.g. "(a + 1)")
+  std::string expr;                      ///< symbolic rendering (e.g. "(a + 1)")
+  std::optional<midend::IntRange> range; ///< known range (T-19)
 
   bool isConst() const { return kind == Kind::Const; }
 };

@@ -174,3 +174,83 @@ TEST(Range, LatticeLaws) {
     }
   }
 }
+// ---------------------------------------------------------------------------
+// T-19: interval arithmetic (Range.Propagate)
+// ---------------------------------------------------------------------------
+
+TEST(Range, AddTable) {
+  struct Case {
+    IntRange a, b;
+    IntRange want;
+    bool ovf;
+  };
+  const std::vector<Case> cases = {
+      {iv(true, 0, 10), iv(true, 1, 5), iv(true, 1, 15), false},
+      {iv(true, -5, -1), iv(true, 3, 3), iv(true, -2, 2), false},
+      {iv(true, 1, 2), iv(true, 8, 9), iv(true, 9, 11), false},
+      {rangeEmpty(), iv(true, 1, 2), rangeEmpty(), false},
+      {iv(true, 1, 2), rangeEmpty(), rangeEmpty(), false},
+      // Overflow at the top: [kMax-2, kMax] + [1, 5].
+      {iv(true, kMax - 2, kMax), iv(true, 1, 5), iv(true, kMax - 1, kMax), true},
+      // Overflow at the bottom.
+      {iv(true, kMin, kMin + 2), iv(true, -5, -1), iv(true, kMin, kMin + 1), true},
+  };
+  for (size_t i = 0; i < cases.size(); ++i) {
+    RangeArith r = rangeAdd(cases[i].a, cases[i].b);
+    EXPECT_EQ(r.range, cases[i].want) << "case " << i;
+    EXPECT_EQ(r.overflow, cases[i].ovf) << "case " << i;
+  }
+}
+
+TEST(Range, SubMulTable) {
+  // Subtraction.
+  EXPECT_EQ(rangeSub(iv(true, 1, 10), iv(true, 2, 4)).range, iv(true, -3, 8));
+  EXPECT_FALSE(rangeSub(iv(true, 1, 10), iv(true, 2, 4)).overflow);
+  RangeArith sv = rangeSub(iv(true, kMin, 0), iv(true, 0, 1));
+  EXPECT_TRUE(sv.overflow); // kMin - 1
+
+  // Multiplication.
+  EXPECT_EQ(rangeMul(iv(true, 2, 6), iv(true, 3, 4)).range, iv(true, 6, 24));
+  EXPECT_FALSE(rangeMul(iv(true, 2, 6), iv(true, 3, 4)).overflow);
+  // Mixed signs: corners matter.
+  EXPECT_EQ(rangeMul(iv(true, -3, 3), iv(true, -2, 2)).range, iv(true, -6, 6));
+  // Overflow: 2^40 * 2^40 = 2^80.
+  RangeArith mv = rangeMul(iv(true, 1LL << 40, 1LL << 40), iv(true, 1LL << 40, 1LL << 40));
+  EXPECT_TRUE(mv.overflow);
+  EXPECT_EQ(mv.range.hi, kMax);
+  // Bottom propagation.
+  EXPECT_TRUE(rangeMul(rangeEmpty(), iv(true, 2, 3)).range.isEmpty());
+}
+
+TEST(Range, DivModTable) {
+  // Exact divisor.
+  EXPECT_EQ(rangeDiv(iv(true, 6, 10), iv(true, 2, 2)).range, iv(true, 3, 5));
+  // Mixed-sign dividend, positive divisor: corners.
+  EXPECT_EQ(rangeDiv(iv(true, -7, 7), iv(true, 2, 3)).range, iv(true, -3, 3));
+  // Divisor containing zero → sound full.
+  EXPECT_TRUE(rangeDiv(iv(true, 6, 10), iv(true, -2, 2)).range.isFull());
+  // Modulus: sound bound |a % b| ≤ min(|b|-1, |a|).
+  EXPECT_EQ(rangeMod(iv(true, 7, 7), iv(true, 2, 2)).range, iv(true, 0, 1));
+  EXPECT_EQ(rangeMod(iv(true, 0, 10), iv(true, 3, 3)).range, iv(true, 0, 2));
+  EXPECT_EQ(rangeMod(iv(true, -10, 10), iv(true, 3, 3)).range, iv(true, -2, 2));
+  // Divisor with zero → full.
+  EXPECT_TRUE(rangeMod(iv(true, 0, 10), iv(true, 0, 3)).range.isFull());
+}
+
+TEST(Range, UnaryAndDispatch) {
+  // Negation.
+  RangeArith r = rangeUnary("-", iv(true, 1, 10));
+  EXPECT_EQ(r.range, iv(true, -10, -1));
+  EXPECT_FALSE(r.overflow);
+  EXPECT_TRUE(rangeUnary("-", iv(true, kMin, 0)).overflow);
+  // ~ and ! → full.
+  EXPECT_TRUE(rangeUnary("~", iv(true, 1, 10)).range.isFull());
+  EXPECT_TRUE(rangeUnary("!", iv(true, 1, 10)).range.isFull());
+
+  // Dispatch.
+  EXPECT_EQ(rangeBinaryOp("+", iv(true, 1, 2), iv(true, 3, 3)).range, iv(true, 4, 5));
+  EXPECT_EQ(rangeBinaryOp("-", iv(true, 1, 2), iv(true, 3, 3)).range, iv(true, -2, -1));
+  EXPECT_TRUE(rangeBinaryOp("&", iv(true, 1, 15), iv(true, 8, 12)).range.isFull());
+  EXPECT_TRUE(rangeBinaryOp("<<", iv(true, 1, 2), iv(true, 3, 3)).range.isFull());
+  EXPECT_TRUE(rangeBinaryOp("+", rangeEmpty(), iv(true, 1, 2)).range.isEmpty());
+}

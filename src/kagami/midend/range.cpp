@@ -1,4 +1,4 @@
-// src/kagami/midend/range.cpp — interval lattice implementation.
+// src/kagami/midend/range.cpp  Einterval lattice implementation.
 
 #include "midend/range.h"
 
@@ -77,9 +77,9 @@ IntRange widenRange(const IntRange& prev, const IntRange& cur) {
     return prev;
   IntRange r;
   r.valid = true;
-  // Lower bound: keep prev.lo unless cur drops below → -∞.
+  // Lower bound: keep prev.lo unless cur drops below ↁE-∁E
   r.lo = (cur.lo < prev.lo) ? kMin : prev.lo;
-  // Upper bound: keep prev.hi unless cur rises above → +∞.
+  // Upper bound: keep prev.hi unless cur rises above ↁE+∁E
   r.hi = (cur.hi > prev.hi) ? kMax : prev.hi;
   // A bound that was never finite stays where widen put it.
   if (prev.lo == kMin)
@@ -87,6 +87,196 @@ IntRange widenRange(const IntRange& prev, const IntRange& cur) {
   if (prev.hi == kMax)
     r.hi = kMax;
   return r;
+}
+
+// --- Arithmetic (T-19) -------------------------------------------------------
+//
+// Signed long long with overflow-checked endpoint arithmetic (portable:
+// check-then-compute, no __int128 ? MSVC x86 lacks it). Overflow
+// saturates the endpoint and raises the flag. Precise for + - * / %;
+// bitwise, shifts and everything else return full (sound).
+
+namespace {
+
+IntRange iv(bool valid, long long lo, long long hi) {
+  IntRange r;
+  r.valid = valid;
+  r.lo = lo;
+  r.hi = hi;
+  return r;
+}
+
+/// Overflow-checked sum (saturating).
+std::pair<long long, bool> addSat(long long x, long long y) {
+  if (y > 0 && x > kMax - y)
+    return {kMax, true};
+  if (y < 0 && x < kMin - y)
+    return {kMin, true};
+  return {x + y, false};
+}
+
+/// Overflow-checked difference (saturating).
+std::pair<long long, bool> subSat(long long x, long long y) {
+  if (y < 0 && x > kMax + y)
+    return {kMax, true};
+  if (y >= 0 && x < kMin + y)
+    return {kMin, true};
+  return {x - y, false};
+}
+
+/// Overflow-checked product (saturating).
+std::pair<long long, bool> mulSat(long long x, long long y) {
+  if (x == 0 || y == 0)
+    return {0, false};
+  bool neg = (x < 0) != (y < 0);
+  if (x == kMin || y == kMin) {
+    long long other = (x == kMin) ? y : x;
+    if (other == 0)
+      return {0, false};
+    if (other == 1)
+      return {kMin, false};
+    if (other == -1)
+      return {kMax, true}; // kMin * -1 = 2^63
+    return {neg ? kMin : kMax, true};
+  }
+  long long ax = x < 0 ? -x : x;
+  long long ay = y < 0 ? -y : y;
+  if (ax > kMax / ay)
+    return {neg ? kMin : kMax, true};
+  long long p = ax * ay; // safe: ax <= kMax / ay
+  return {neg ? -p : p, false};
+}
+
+/// Division corner with the kMin / -1 saturation guard.
+long long divCorner(long long x, long long y) {
+  if (x == kMin && y == -1)
+    return kMax;
+  return x / y;
+}
+
+/// |v| with the kMin saturation guard (llabs(kMin) is UB).
+long long absSafe(long long v) {
+  if (v >= 0)
+    return v;
+  return v == kMin ? kMax : -v;
+}
+
+RangeArith boxArith(long long lo, long long hi, bool ovf) {
+  RangeArith r;
+  r.range = iv(true, lo, hi);
+  r.overflow = ovf;
+  return r;
+}
+
+} // namespace
+
+RangeArith rangeAdd(const IntRange& a, const IntRange& b) {
+  if (a.isEmpty() || b.isEmpty())
+    return {rangeEmpty(), false};
+  auto [lo, o1] = addSat(a.lo, b.lo);
+  auto [hi, o2] = addSat(a.hi, b.hi);
+  return boxArith(lo, hi, o1 || o2);
+}
+
+RangeArith rangeSub(const IntRange& a, const IntRange& b) {
+  if (a.isEmpty() || b.isEmpty())
+    return {rangeEmpty(), false};
+  auto [lo, o1] = subSat(a.lo, b.hi);
+  auto [hi, o2] = subSat(a.hi, b.lo);
+  return boxArith(lo, hi, o1 || o2);
+}
+
+RangeArith rangeMul(const IntRange& a, const IntRange& b) {
+  if (a.isEmpty() || b.isEmpty())
+    return {rangeEmpty(), false};
+  long long corners[4];
+  bool ovf = false;
+  const long long xs[2] = {a.lo, a.hi};
+  const long long ys[2] = {b.lo, b.hi};
+  int ci = 0;
+  for (long long x : xs) {
+    for (long long y : ys) {
+      auto [p, o] = mulSat(x, y);
+      corners[ci++] = p;
+      ovf = ovf || o;
+    }
+  }
+  long long lo = corners[0], hi = corners[0];
+  for (long long c : corners) {
+    if (c < lo)
+      lo = c;
+    if (c > hi)
+      hi = c;
+  }
+  return boxArith(lo, hi, ovf);
+}
+
+RangeArith rangeDiv(const IntRange& a, const IntRange& b) {
+  if (a.isEmpty() || b.isEmpty())
+    return {rangeEmpty(), false};
+  if (b.lo <= 0 && b.hi >= 0)
+    return {rangeFull(), false}; // divisor may be 0 ↁEsound full
+  long long q[4] = {divCorner(a.lo, b.lo), divCorner(a.lo, b.hi), divCorner(a.hi, b.lo),
+                    divCorner(a.hi, b.hi)};
+  long long lo = q[0], hi = q[0];
+  for (long long x : q) {
+    if (x < lo)
+      lo = x;
+    if (x > hi)
+      hi = x;
+  }
+  RangeArith r;
+  r.range = iv(true, lo, hi);
+  return r;
+}
+
+RangeArith rangeMod(const IntRange& a, const IntRange& b) {
+  if (a.isEmpty() || b.isEmpty())
+    return {rangeEmpty(), false};
+  if (b.lo <= 0 && b.hi >= 0)
+    return {rangeFull(), false};
+  // |a % b| ≤ min(|b| - 1, |a|); sign follows a.
+  long long amax = std::max(absSafe(a.lo), absSafe(a.hi));
+  long long bmin = std::min(absSafe(b.lo), absSafe(b.hi));
+  long long mag = std::min(bmin - 1, amax);
+  RangeArith r;
+  if (a.lo >= 0) {
+    r.range = iv(true, 0, mag);
+  } else if (a.hi <= 0) {
+    r.range = iv(true, -mag, 0);
+  } else {
+    r.range = iv(true, -mag, mag);
+  }
+  return r;
+}
+
+RangeArith rangeUnary(const std::string& op, const IntRange& a) {
+  if (a.isEmpty())
+    return {rangeEmpty(), false};
+  if (op == "-") {
+    // -[lo, hi] = [-hi, -lo] with saturation (0 - kMin overflows).
+    auto [lo, o1] = subSat(0, a.hi);
+    auto [hi, o2] = subSat(0, a.lo);
+    return boxArith(lo, hi, o1 || o2);
+  }
+  return {rangeFull(), false}; // ~ ! ↁEsound full
+}
+
+RangeArith rangeBinaryOp(const std::string& op, const IntRange& a, const IntRange& b) {
+  if (op == "+")
+    return rangeAdd(a, b);
+  if (op == "-")
+    return rangeSub(a, b);
+  if (op == "*")
+    return rangeMul(a, b);
+  if (op == "/")
+    return rangeDiv(a, b);
+  if (op == "%")
+    return rangeMod(a, b);
+  // Bitwise / shifts / comparisons ↁEsound full.
+  if (a.isEmpty() || b.isEmpty())
+    return {rangeEmpty(), false};
+  return {rangeFull(), false};
 }
 
 } // namespace kagami::midend
