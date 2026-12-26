@@ -4,6 +4,7 @@ add_executable(kagami_tests
   ir_test.cpp
   cfg_test.cpp
   symtab_test.cpp
+  value_test.cpp
   samples_test.cpp)
 
 target_link_libraries(kagami_tests PRIVATE
