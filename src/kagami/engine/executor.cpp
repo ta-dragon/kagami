@@ -1,10 +1,12 @@
-// src/kagami/engine/executor.cpp  Eexecutor skeleton implementation.
+// src/kagami/engine/executor.cpp  Esymbolic executor implementation.
 //
-// Spec trace: 02-architecture §4; impl 0003 T-12.
+// Spec trace: 02-architecture §4, §4.2; impl 0003 T-12/T-13.
 
 #include "engine/executor.h"
 
 #include "midend/value.h"
+
+#include <algorithm>
 
 namespace kagami::engine {
 
@@ -65,68 +67,180 @@ bool fold(const std::string& op, long long a, long long b, long long& out) {
     out = (op == "<<") ? (a << b) : (a >> b);
     return true;
   }
+  // Comparisons / logical ops ↁE0/1 (branch conditions need these).
+  if (op == "<") {
+    out = a < b ? 1 : 0;
+    return true;
+  }
+  if (op == ">") {
+    out = a > b ? 1 : 0;
+    return true;
+  }
+  if (op == "<=") {
+    out = a <= b ? 1 : 0;
+    return true;
+  }
+  if (op == ">=") {
+    out = a >= b ? 1 : 0;
+    return true;
+  }
+  if (op == "==") {
+    out = a == b ? 1 : 0;
+    return true;
+  }
+  if (op == "!=") {
+    out = a != b ? 1 : 0;
+    return true;
+  }
+  if (op == "&&") {
+    out = (a && b) ? 1 : 0;
+    return true;
+  }
+  if (op == "||") {
+    out = (a || b) ? 1 : 0;
+    return true;
+  }
   return false;
 }
 
+struct WorkItem {
+  unsigned block = 0;
+  PathState path;
+};
+
 class Executor {
  public:
-  Executor(const midend::Cfg& cfg, const ir::Node& fn, analysis::AnalysisBudget& budget)
-      : cfg_(cfg), fn_(fn), budget_(budget) {}
+  Executor(const midend::Cfg& cfg, const ir::Node& fn, analysis::AnalysisBudget& budget,
+           const ExecutorOptions& options)
+      : cfg_(cfg), fn_(fn), budget_(budget), options_(options) {}
 
   ExecResult run() {
     ExecResult result;
     if (cfg_.blocks.empty() || fn_.kind != ir::Node::Kind::Function)
       return result;
 
-    // Initial state: params are opaque symbols.
+    // Initial path: params are opaque symbols.
+    PathState init;
     for (ir::Node* k : fn_.kids) {
       if (k && k->kind == ir::Node::Kind::ParmVar && !k->name.empty()) {
         SymValue v;
         v.kind = SymValue::Kind::Symbolic;
         v.expr = k->name;
-        state_[k->name] = v;
+        init.vars[k->name] = v;
       }
     }
 
-    // Worklist: block ids, visited once (v0: each block interpreted with
-    // one state; branch splitting arrives with T-13).
-    std::vector<bool> visited(cfg_.blocks.size(), false);
-    std::vector<unsigned> worklist{0};
-    while (!worklist.empty() && !budget_.exhausted()) {
-      unsigned b = worklist.back();
-      worklist.pop_back();
-      if (b >= cfg_.blocks.size() || visited[b])
+    std::vector<WorkItem> wl;
+    wl.push_back({0, std::move(init)});
+    bool sawSymbolicBranch = false;
+
+    while (!wl.empty()) {
+      if (result.pathsExplored >= options_.maxPaths) {
+        result.truncated = true;
+        break;
+      }
+      if (budget_.exhausted())
+        break; // checked again after the loop for the flag
+      WorkItem it = std::move(wl.back());
+      wl.pop_back();
+      ++result.pathsExplored;
+      execBlock(it.block, it.path);
+
+      const midend::CfgBlock& blk = cfg_.blocks[it.block];
+      if (blk.succs.empty()) {
+        result.paths.push_back(std::move(it.path));
         continue;
-      visited[b] = true;
-      execBlock(cfg_.blocks[b], result);
-      for (const midend::CfgEdge& e : cfg_.blocks[b].succs) {
-        if (e.target < cfg_.blocks.size() && !visited[e.target])
-          worklist.push_back(e.target);
+      }
+      for (const midend::CfgEdge& e : blk.succs) {
+        if (e.target >= cfg_.blocks.size())
+          continue;
+        PathState np = it.path;
+        // Loop cap: backward edge (target ≤ block) consumes one iteration.
+        if (e.target <= it.block) {
+          unsigned& cnt = np.loopCounts[e.target];
+          if (cnt >= options_.maxLoopIterations) {
+            result.truncated = true; // cap hit: back edge not followed
+            continue;
+          }
+          ++cnt;
+        }
+        // Branch fact: condition text + constant-known evaluation.
+        if (!e.cond.empty()) {
+          BranchFact f;
+          f.cond = e.cond;
+          f.block = it.block;
+          f.constKnown = constKnownAt(fn_, e, it.path.vars);
+          if (!f.constKnown)
+            sawSymbolicBranch = true;
+          np.branches.push_back(std::move(f));
+        }
+        wl.push_back({e.target, std::move(np)});
       }
     }
-    result.budgetExhausted = budget_.exhausted();
+
     result.steps = budget_.stepsUsed;
-    result.finalState = state_;
+    result.budgetExhausted = budget_.exhausted();
+
+    // v0 integrity (spec 02 §4.2 heuristic):
+    //   4 = no symbolic branches followed
+    //   3 = at least one symbolic branch followed
+    //   2 = path/loop cap truncation (partial exploration)
+    //   1 = budget exhausted mid-function
+    int integrity = 4;
+    if (sawSymbolicBranch)
+      integrity = 3;
+    if (result.truncated)
+      integrity = std::min<int>(integrity, 2);
+    if (result.budgetExhausted)
+      integrity = 1;
+    result.integrity = integrity;
+
+    if (!result.paths.empty())
+      result.finalState = result.paths.back().vars;
     return result;
   }
 
  private:
-  void execBlock(const midend::CfgBlock& block, ExecResult& result) {
-    for (ir::Node* s : block.stmts) {
+  /// Was the edge's condition node constant-evaluable? The cond node is
+  /// not stored in block stmts (buildIf consumes it), so search the whole
+  /// function subtree by location.
+  bool constKnownAt(const ir::Node& fn, const midend::CfgEdge& e, SymState& vars) {
+    SymValue v;
+    if (findCondNode(fn, e.condLoc, v, vars))
+      return v.isConst();
+    return false;
+  }
+
+  bool findCondNode(const ir::Node& n, const ir::SourceLocation& loc, SymValue& out,
+                    SymState& vars) {
+    if ((n.kind == ir::Node::Kind::Binary || n.kind == ir::Node::Kind::Unary) &&
+        n.loc.line == loc.line && n.loc.col == loc.col && n.loc.file == loc.file) {
+      out = evalValue(midend::extractValue(n), vars);
+      return true;
+    }
+    for (ir::Node* k : n.kids) {
+      if (k && findCondNode(*k, loc, out, vars))
+        return true;
+    }
+    return false;
+  }
+
+  void execBlock(unsigned block, PathState& path) {
+    for (ir::Node* s : cfg_.blocks[block].stmts) {
       if (budget_.exhausted())
         return;
       budget_.consume(); // 1 step per statement (v0 granularity)
-      execStmt(*s, result);
+      execStmt(*s, path.vars);
     }
   }
 
-  void execStmt(ir::Node& n, ExecResult& result) {
+  void execStmt(ir::Node& n, SymState& vars) {
     switch (n.kind) {
     case ir::Node::Kind::Var: {
       if (!n.name.empty() && !n.kids.empty()) {
         if (budget_.exhausted())
           return;
-        state_[n.name] = eval(*unwrap(n.kids.front()));
+        vars[n.name] = eval(*unwrap(n.kids.front()), vars);
       }
       break;
     }
@@ -136,7 +250,7 @@ class Executor {
         const ir::Node* lhs = unwrap(n.kids[0]);
         if (lhs && lhs->kind == ir::Node::Kind::DeclRef && !lhs->name.empty()) {
           if (!budget_.exhausted() && n.kids.size() >= 2) {
-            state_[lhs->name] = eval(*unwrap(n.kids[1]));
+            vars[lhs->name] = eval(*unwrap(n.kids[1]), vars);
           }
         }
       }
@@ -149,16 +263,15 @@ class Executor {
       if (budget_.exhausted())
         return;
       if (k)
-        execStmt(*k, result);
+        execStmt(*k, vars);
     }
   }
 
-  SymValue eval(const ir::Node& e) {
-    midend::Value v = midend::extractValue(e);
-    return evalValue(v);
+  SymValue eval(const ir::Node& e, SymState& vars) {
+    return evalValue(midend::extractValue(e), vars);
   }
 
-  SymValue evalValue(const midend::Value& v) {
+  SymValue evalValue(const midend::Value& v, SymState& vars) {
     SymValue out;
     switch (v.kind) {
     case midend::Value::Kind::Literal: {
@@ -185,8 +298,8 @@ class Executor {
       return out;
     }
     case midend::Value::Kind::Symbol: {
-      auto it = state_.find(v.text);
-      if (it != state_.end())
+      auto it = vars.find(v.text);
+      if (it != vars.end())
         return it->second;
       out.kind = SymValue::Kind::Symbolic;
       out.expr = v.text;
@@ -194,8 +307,8 @@ class Executor {
     }
     case midend::Value::Kind::Op: {
       if (v.ops.size() == 2) {
-        SymValue a = evalValue(v.ops[0]);
-        SymValue b = evalValue(v.ops[1]);
+        SymValue a = evalValue(v.ops[0], vars);
+        SymValue b = evalValue(v.ops[1], vars);
         long long r = 0;
         if (a.isConst() && b.isConst() && fold(v.text, a.constVal, b.constVal, r)) {
           out.kind = SymValue::Kind::Const;
@@ -222,14 +335,14 @@ class Executor {
   const midend::Cfg& cfg_;
   const ir::Node& fn_;
   analysis::AnalysisBudget& budget_;
-  SymState state_;
+  ExecutorOptions options_;
 };
 
 } // namespace
 
 ExecResult executeFunction(const midend::Cfg& cfg, const ir::Node& fn,
-                           analysis::AnalysisBudget& budget) {
-  Executor ex(cfg, fn, budget);
+                           analysis::AnalysisBudget& budget, const ExecutorOptions& options) {
+  Executor ex(cfg, fn, budget, options);
   return ex.run();
 }
 

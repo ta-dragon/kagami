@@ -145,3 +145,118 @@ TEST(SymExec, ErrorPathsAndDeterminism) {
     EXPECT_EQ(v1.expr, it->second.expr);
   }
 }
+
+// ---------------------------------------------------------------------------
+// T-13: branch modeling + integrity (kgm_009.c)
+// ---------------------------------------------------------------------------
+
+TEST(SymExec, BranchPaths) {
+  auto res = parseFixture("kgm_009.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "branchKnown");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "branchKnown");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+
+  // if/else: two final paths, r = 1 (then) and r = 2 (else).
+  ASSERT_EQ(r.paths.size(), 2u);
+  bool sawR1 = false, sawR2 = false;
+  for (const PathState& p : r.paths) {
+    auto it = p.vars.find("r");
+    ASSERT_TRUE(it != p.vars.end());
+    ASSERT_TRUE(it->second.isConst());
+    if (it->second.constVal == 1)
+      sawR1 = true;
+    if (it->second.constVal == 2)
+      sawR2 = true;
+  }
+  EXPECT_TRUE(sawR1);
+  EXPECT_TRUE(sawR2);
+  // Branch facts recorded on both paths.
+  for (const PathState& p : r.paths) {
+    ASSERT_FALSE(p.branches.empty());
+  }
+  // Symbolic condition (n > 0) → integrity 3.
+  EXPECT_EQ(r.integrity, 3);
+  EXPECT_GE(r.pathsExplored, 3u);
+}
+
+TEST(SymExec, ConstBranchIntegrity4) {
+  auto res = parseFixture("kgm_009.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "branchConst");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "branchConst");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+
+  // 40 > 2 is constant-known → integrity stays 4 (both arms explored).
+  ASSERT_EQ(r.paths.size(), 2u);
+  EXPECT_EQ(r.integrity, 4);
+  // The branch fact is marked const-known.
+  for (const PathState& p : r.paths) {
+    ASSERT_FALSE(p.branches.empty());
+    EXPECT_TRUE(p.branches[0].constKnown);
+  }
+}
+
+TEST(SymExec, LoopIterationCap) {
+  auto res = parseFixture("kgm_009.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "loopInt");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "loopInt");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+
+  // Symbolic n: loop runs until the iteration cap → truncation.
+  EXPECT_TRUE(r.truncated);
+  EXPECT_EQ(r.integrity, 2);       // symbolic branch + truncation
+  EXPECT_LE(r.pathsExplored, 64u); // path cap respected
+  EXPECT_FALSE(r.budgetExhausted);
+  // At least the zero-iteration and capped paths exist.
+  EXPECT_GE(r.paths.size(), 2u);
+}
+
+TEST(SymExec, BranchBudgetCutoff) {
+  auto res = parseFixture("kgm_009.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "branchKnown");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "branchKnown");
+
+  AnalysisBudget budget;
+  budget.steps = 1;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  EXPECT_TRUE(r.budgetExhausted);
+  EXPECT_EQ(r.integrity, 1); // budget cut wins over everything
+  EXPECT_EQ(r.steps, 1u);
+}
+
+TEST(SymExec, BranchDeterminism) {
+  auto res = parseFixture("kgm_009.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "branchKnown");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "branchKnown");
+
+  AnalysisBudget b1, b2;
+  ExecResult r1 = executeFunction(*cfg, *fn, b1);
+  ExecResult r2 = executeFunction(*cfg, *fn, b2);
+  EXPECT_EQ(r1.pathsExplored, r2.pathsExplored);
+  EXPECT_EQ(r1.integrity, r2.integrity);
+  ASSERT_EQ(r1.paths.size(), r2.paths.size());
+  for (size_t i = 0; i < r1.paths.size(); ++i) {
+    ASSERT_EQ(r1.paths[i].vars.size(), r2.paths[i].vars.size());
+    for (auto [name, v1] : r1.paths[i].vars) {
+      auto it = r2.paths[i].vars.find(name);
+      ASSERT_TRUE(it != r2.paths[i].vars.end());
+      EXPECT_EQ(v1.kind, it->second.kind);
+      EXPECT_EQ(v1.expr, it->second.expr);
+    }
+  }
+}
