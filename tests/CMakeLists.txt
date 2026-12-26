@@ -20,6 +20,7 @@ add_executable(kagami_tests
   null_forward_test.cpp
   null_returns_test.cpp
   range_test.cpp
+  resource_leak_test.cpp
   uninit_ptr_test.cpp
   uninit_scalar_test.cpp
   use_after_free_test.cpp

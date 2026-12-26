@@ -106,7 +106,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-34 | **KGM-LOG-002** DEAD_ERROR_CHECK | 常に真/偽のエラー検査 | T-13 | S | [x] |
 | T-35 | **KGM-NUL-005** COMPARE_BEFORE_ASSIGN(P2 前倒し) | 初期化前 NULL 比較 bad/good | T-11 | S | [x] |
 | T-36 | **KGM-NUL-006** NULL_ASSIGN_THEN_CHECK(P2 前倒し) | 代入直後検査(デッド検査) | T-13 | S | [x] |
-| T-37 | **KGM-MEM-002** RESOURCE_LEAK(P2 前倒し) | fd/FILE* 解放漏れ | T-16 | S | [ ] |
+| T-37 | **KGM-MEM-002** RESOURCE_LEAK(P2 前倒し) | fd/FILE* 解放漏れ | T-16 | S | [x] |
 | T-38 | **KGM-BUF-003** OFF_BY_ONE(P2 前倒し) | `<`/`<=`・len/len-1 の境界誤り | T-18,T-19 | M | [ ] |
 | T-39 | **KGM-INT-003** TRUNCATED_CONVERSION(P2 前倒し) | 窄化キャストの値域超過 | T-19 | S | [ ] |
 | T-40 | **KGM-INT-005** SHIFT_PROBLEM(P2 前倒し) | シフト量 ≥ 幅・負シフト | T-19 | S | [ ] |
