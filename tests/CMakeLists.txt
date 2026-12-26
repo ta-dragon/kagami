@@ -13,6 +13,7 @@ add_executable(kagami_tests
   null_forward_test.cpp
   null_returns_test.cpp
   range_test.cpp
+  use_after_free_test.cpp
   executor_test.cpp
   reach_test.cpp
   ssa_test.cpp

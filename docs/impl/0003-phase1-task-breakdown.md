@@ -96,7 +96,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-24 | **KGM-NUL-003** DEREF_AFTER_NULL | NULL 代入後(検査なし)deref | T-13 | S | [x] |
 | T-25 | **KGM-NUL-004** NULL_ARITH | NULL 可能性ポインタの演算 | T-13 | S | [x] |
 | T-26 | **KGM-MEM-001** LEAK | 全経路未解放 vs 解放経路あり(good) | T-16 | M | [x] |
-| T-27 | **KGM-MEM-003** USE_AFTER_FREE | free 後参照 | T-16 | S | [ ] |
+| T-27 | **KGM-MEM-003** USE_AFTER_FREE | free 後参照 | T-16 | S | [x] |
 | T-28 | **KGM-MEM-004** DOUBLE_FREE | 二度目解放 | T-16 | S | [ ] |
 | T-29 | **KGM-UNINIT-001** UNINIT_SCALAR | 未初期化ローカル読出 | T-11,T-14 | S | [ ] |
 | T-30 | **KGM-UNINIT-002** UNINIT_PTR | 未初期化ポインタ参照 | T-29 | S | [ ] |
