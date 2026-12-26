@@ -80,7 +80,7 @@ bad/good は `_bad` / `_good` 接尾辞)。チェッカー回帰は samples/fuzz
 
 | ID | タスク | テスト | 依存 | Size | Status |
 |---|---|---|---|---|---|
-| T-18 | 区間 lattice + join/meet/widen | `Range.Lattice`: table-driven(境界・非重複・widen 収束) | — | S | [ ] |
+| T-18 | 区間 lattice + join/meet/widen | `Range.Lattice`: table-driven(境界・非重複・widen 収束) | — | S | [x] |
 | T-19 | 値域の式伝播(+・*・++ の overflow 判定) | `Range.Propagate`: 既知区間 a,b に対する結果区間 | T-18,T-12 | M | [ ] |
 | T-20 | **KGM-INT-001** INTEGER_OVERFLOW | fixture bad/good: checker id + loc アサート | T-19 | S | [ ] |
 | T-21 | **KGM-INT-002** DIV_BY_ZERO | 定数 0 除算 + 変数(検査なし/あり)2 ペア | T-19 | S | [ ] |
