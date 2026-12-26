@@ -8,6 +8,7 @@ add_library(kagami_core STATIC
   kagami/analysis/checker.cpp
   kagami/analysis/defect.cpp
   kagami/analysis/driver.cpp
+  kagami/backend/fingerprint.cpp
   kagami/backend/store.cpp
   kagami/capture/build.cpp
   kagami/capture/cdb.cpp
