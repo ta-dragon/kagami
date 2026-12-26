@@ -40,6 +40,7 @@ add_executable(kagami_tests
   ssa_test.cpp
   symtab_test.cpp
   value_test.cpp
+  store_test.cpp
   samples_test.cpp)
 
 target_link_libraries(kagami_tests PRIVATE

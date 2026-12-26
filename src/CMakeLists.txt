@@ -1,8 +1,14 @@
+add_library(kagami_sqlite STATIC
+  ${CMAKE_SOURCE_DIR}/samples/external/sqlite/sqlite3.c)
+target_include_directories(kagami_sqlite PUBLIC
+  ${CMAKE_SOURCE_DIR}/samples/external/sqlite)
+
 add_library(kagami_core STATIC
   kagami/analysis/budget.cpp
   kagami/analysis/checker.cpp
   kagami/analysis/defect.cpp
   kagami/analysis/driver.cpp
+  kagami/backend/store.cpp
   kagami/capture/build.cpp
   kagami/capture/cdb.cpp
   kagami/capture/capture.cpp
@@ -46,7 +52,9 @@ add_library(kagami_core STATIC
 
 target_include_directories(kagami_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/kagami
-  ${CMAKE_CURRENT_BINARY_DIR}/kagami)
+  ${CMAKE_CURRENT_BINARY_DIR}/kagami
+  ${CMAKE_SOURCE_DIR}/samples/external/sqlite)
+target_link_libraries(kagami_core PUBLIC kagami_sqlite)
 
 configure_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/kagami/core/version.h.in

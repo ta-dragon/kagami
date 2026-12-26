@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.26)
 project(kagami
   VERSION 0.1.0
   DESCRIPTION "KAGAMI - C/C++ static analysis tool (Phase 0 spike)"
-  LANGUAGES CXX)
+  LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

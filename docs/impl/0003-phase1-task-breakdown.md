@@ -128,7 +128,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 
 | ID | タスク | テスト | 依存 | Size | Status |
 |---|---|---|---|---|---|
-| T-49 | SQLite スキーマ + store v0(defects/snapshots、§02 6.1) | `Backend.Store`: in-memory DB 挿入・一覧 | T-01 | M | [ ] |
+| T-49 | SQLite スキーマ + store v0(defects/snapshots、§02 6.1) | `Backend.Store`: in-memory DB 挿入・一覧 | T-01 | M | [x] |
 | T-50 | Fingerprint(安定 ID、§02 6.2) | `Backend.Fingerprint`: 再実行/並べ替え安定、loc 変化で変化 | T-49 | M | [ ] |
 | T-51 | Snapshot 管理(create/list/compare、§02 6.4) | `Backend.Snapshot`: added/fixed 集合 | T-49 | M | [ ] |
 | T-52 | Suppression(file/line/checker ルール、§04 §3) | `Backend.Suppress`: hit/miss ペア | T-49 | S | [ ] |
