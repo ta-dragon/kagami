@@ -103,7 +103,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-31 | **KGM-BUF-001** FORWARD_BUFFER_OVERFLOW | `i<n` vs `i<=n` ペア | T-18,T-19 | M | [x] |
 | T-32 | **KGM-BUF-002** BACKWARD_BUFFER_OVERFLOW | 負インデックス経路 | T-31 | S | [x] |
 | T-33 | **KGM-LOG-001** DEAD_CODE(CFG 到達のみ、記号実行不要) | return 後/goto 先外;block 単位 | T-09 | S | [x] |
-| T-34 | **KGM-LOG-002** DEAD_ERROR_CHECK | 常に真/偽のエラー検査 | T-13 | S | [ ] |
+| T-34 | **KGM-LOG-002** DEAD_ERROR_CHECK | 常に真/偽のエラー検査 | T-13 | S | [x] |
 | T-35 | **KGM-NUL-005** COMPARE_BEFORE_ASSIGN(P2 前倒し) | 初期化前 NULL 比較 bad/good | T-11 | S | [ ] |
 | T-36 | **KGM-NUL-006** NULL_ASSIGN_THEN_CHECK(P2 前倒し) | 代入直後検査(デッド検査) | T-13 | S | [ ] |
 | T-37 | **KGM-MEM-002** RESOURCE_LEAK(P2 前倒し) | fd/FILE* 解放漏れ | T-16 | S | [ ] |
