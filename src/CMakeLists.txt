@@ -11,6 +11,7 @@ add_library(kagami_core STATIC
   kagami/checkers/null_arith.cpp
   kagami/checkers/null_forward.cpp
   kagami/checkers/null_returns.cpp
+  kagami/checkers/uninit_scalar.cpp
   kagami/checkers/use_after_free.cpp
   kagami/engine/executor.cpp
   kagami/ir/ir.cpp
