@@ -8,6 +8,7 @@ add_executable(kagami_tests
   div_by_zero_test.cpp
   int_overflow_test.cpp
   null_forward_test.cpp
+  null_returns_test.cpp
   range_test.cpp
   executor_test.cpp
   reach_test.cpp

@@ -6,6 +6,7 @@ add_library(kagami_core STATIC
   kagami/checkers/div_by_zero.cpp
   kagami/checkers/int_overflow.cpp
   kagami/checkers/null_forward.cpp
+  kagami/checkers/null_returns.cpp
   kagami/engine/executor.cpp
   kagami/ir/ir.cpp
   kagami/ir/ir_dump.cpp
