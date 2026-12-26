@@ -24,6 +24,7 @@ add_executable(kagami_tests
   resource_leak_test.cpp
   shift_problem_test.cpp
   truncated_conversion_test.cpp
+  uninit_member_test.cpp
   uninit_ptr_test.cpp
   uninit_scalar_test.cpp
   use_after_free_test.cpp

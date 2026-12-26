@@ -110,7 +110,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-38 | **KGM-BUF-003** OFF_BY_ONE(P2 前倒し) | `<`/`<=`・len/len-1 の境界誤り | T-18,T-19 | M | [x] |
 | T-39 | **KGM-INT-003** TRUNCATED_CONVERSION(P2 前倒し) | 窄化キャストの値域超過 | T-19 | S | [x] |
 | T-40 | **KGM-INT-005** SHIFT_PROBLEM(P2 前倒し) | シフト量 ≥ 幅・負シフト | T-19 | S | [x] |
-| T-41 | **KGM-UNINIT-003** UNINIT_MEMBER(P2 前倒し) | 構造体メンバ未初期化 | T-11,T-16 | M | [ ] |
+| T-41 | **KGM-UNINIT-003** UNINIT_MEMBER(P2 前倒し) | 構造体メンバ未初期化 | T-11,T-16 | M | [x] |
 | T-42 | **KGM-LOG-005** SELF_ASSIGNMENT(P2 前倒し) | 自己代入 | T-06 | S | [ ] |
 
 ### E7 — Capture
