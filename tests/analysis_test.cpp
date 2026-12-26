@@ -1,16 +1,22 @@
-// tests/analysis_test.cpp — AnalysisResult/Defect model (T-01).
+// tests/analysis_test.cpp — AnalysisResult/Defect model + checker registry.
 //
 // Spec trace: docs/spec/04-interfaces.md §4 (Defect data model),
-// docs/impl/0003 T-01. Assertions: construction, field access, JSON shape
-// (keys/values/order/escaping), determinism, error paths.
+// docs/spec/03-checkers.md §1 (checker metadata schema),
+// docs/impl/0003 T-01/T-02.
 
+#include "analysis/checker.h"
 #include "analysis/defect.h"
+#include "frontend/clang_frontend.h"
+#include "ir/ir.h"
+#include "ir/ir_dump.h"
 
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
+using namespace kagami;
 using namespace kagami::analysis;
 
 namespace {
@@ -37,7 +43,56 @@ Defect makeSpecExample() {
   return d;
 }
 
+// ---------------------------------------------------------------------------
+// Stub checker used by the registry tests (T-03 replaces the invocation with
+// the real driver; here the test calls analyzeFunction itself).
+// ---------------------------------------------------------------------------
+
+class StubChecker : public Checker {
+ public:
+  explicit StubChecker(CheckerMeta m) : meta_(std::move(m)) {}
+
+  const CheckerMeta& meta() const override { return meta_; }
+
+  std::vector<Defect> analyzeFunction(const ir::Node& fn) override {
+    Defect d;
+    d.checker = {meta_.id, meta_.name};
+    d.integrity = meta_.integrity;
+    d.impact = meta_.impact;
+    d.location = {fn.loc.file, static_cast<int>(fn.loc.line), static_cast<int>(fn.loc.col)};
+    d.function = fn.name;
+    return {std::move(d)};
+  }
+
+ private:
+  CheckerMeta meta_;
+};
+
+std::unique_ptr<StubChecker> makeStub(const std::string& id, const std::string& name,
+                                      bool defaultEnabled = true) {
+  CheckerMeta m;
+  m.id = id;
+  m.name = name;
+  m.kind = CheckerKind::Defect;
+  m.category = "test";
+  m.engine = EngineKind::Symbolic;
+  m.integrity = 3;
+  m.impact = Impact::Low;
+  m.defaultEnabled = defaultEnabled;
+  return std::make_unique<StubChecker>(std::move(m));
+}
+
+// Parse the p1 fixture directory file.
+frontend::ParseResult parseFixture(const std::string& name) {
+  frontend::ClangFrontend fe;
+  return fe.parse(std::string(KAGAMI_P1_FIXTURES_DIR) + "/" + name);
+}
+
 } // namespace
+
+// ---------------------------------------------------------------------------
+// T-01: Defect model
+// ---------------------------------------------------------------------------
 
 TEST(AnalysisModel, FieldsRoundTrip) {
   Defect d = makeSpecExample();
@@ -184,4 +239,141 @@ TEST(AnalysisModel, AnalysisResultJson) {
   empty.file = "c_basic.c";
   EXPECT_NE(resultToJson(empty).find("\"defects\": []"), std::string::npos);
   EXPECT_EQ(resultToJson(empty), resultToJson(empty)); // determinism
+}
+
+// ---------------------------------------------------------------------------
+// T-02: Checker interface + registry (spec 03 §1 metadata)
+// ---------------------------------------------------------------------------
+
+TEST(AnalysisRegistry, MetaRoundTrip) {
+  CheckerMeta m;
+  m.id = "KGM-NUL-001";
+  m.name = "FORWARD_NULL";
+  m.kind = CheckerKind::Defect;
+  m.category = "null";
+  m.engine = EngineKind::Symbolic;
+  m.integrity = 4;
+  m.impact = Impact::High;
+  m.defaultEnabled = true;
+  EXPECT_EQ(m.id, "KGM-NUL-001");
+  EXPECT_EQ(kindToString(m.kind), "defect");
+  EXPECT_EQ(engineToString(m.engine), "symbolic");
+  EXPECT_EQ(impactToString(m.impact), "High");
+  EXPECT_EQ(kindToString(CheckerKind::Rule), "rule");
+  EXPECT_EQ(kindToString(CheckerKind::Metric), "metric");
+  EXPECT_EQ(engineToString(EngineKind::Dataflow), "dataflow");
+  EXPECT_EQ(engineToString(EngineKind::Taint), "taint");
+  EXPECT_EQ(engineToString(EngineKind::Lint), "lint");
+  EXPECT_EQ(engineToString(EngineKind::Concurrency), "concurrency");
+  EXPECT_EQ(engineToString(EngineKind::Metric), "metric");
+  EXPECT_TRUE(m.defaultEnabled);
+}
+
+TEST(AnalysisRegistry, RegisterFindOrder) {
+  CheckerRegistry reg;
+  reg.add(makeStub("KGM-TEST-001", "STUB_A"));
+  reg.add(makeStub("KGM-TEST-002", "STUB_B"));
+  reg.add(makeStub("KGM-TEST-003", "STUB_C", /*defaultEnabled=*/false));
+
+  // Registration order is preserved (determinism).
+  ASSERT_EQ(reg.all().size(), 3u);
+  EXPECT_EQ(reg.all()[0]->meta().id, "KGM-TEST-001");
+  EXPECT_EQ(reg.all()[1]->meta().id, "KGM-TEST-002");
+  EXPECT_EQ(reg.all()[2]->meta().id, "KGM-TEST-003");
+
+  EXPECT_EQ(reg.findById("KGM-TEST-001")->meta().name, "STUB_A");
+  EXPECT_EQ(reg.findById("KGM-TEST-002")->meta().name, "STUB_B");
+  EXPECT_EQ(reg.findById("KGM-TEST-003")->meta().name, "STUB_C");
+  EXPECT_EQ(reg.findById("KGM-TEST-999"), nullptr);
+  EXPECT_EQ(reg.size(), 3u);
+}
+
+TEST(AnalysisRegistry, DuplicateAndEmptyIdRejected) {
+  CheckerRegistry reg;
+  EXPECT_TRUE(reg.add(makeStub("KGM-TEST-001", "STUB_A")));
+  EXPECT_FALSE(reg.add(nullptr));                              // null
+  EXPECT_FALSE(reg.add(makeStub("KGM-TEST-001", "STUB_DUP"))); // duplicate id
+  EXPECT_FALSE(reg.add(makeStub("", "STUB_NOID")));            // empty id
+  EXPECT_EQ(reg.size(), 1u);
+  EXPECT_EQ(reg.findById("KGM-TEST-001")->meta().name, "STUB_A"); // not clobbered
+  EXPECT_EQ(reg.findById("KGM-TEST-002"), nullptr);
+}
+
+TEST(AnalysisRegistry, EnabledFilter) {
+  CheckerRegistry reg;
+  reg.add(makeStub("KGM-TEST-001", "STUB_A"));
+  reg.add(makeStub("KGM-TEST-002", "STUB_B", /*defaultEnabled=*/false));
+  reg.add(makeStub("KGM-TEST-003", "STUB_C"));
+
+  auto enabled = reg.enabled();
+  ASSERT_EQ(enabled.size(), 2u);
+  EXPECT_EQ(enabled[0]->meta().id, "KGM-TEST-001");
+  EXPECT_EQ(enabled[1]->meta().id, "KGM-TEST-003");
+
+  // Re-enable via setEnabled (rules override, spec 04 §1.10).
+  EXPECT_TRUE(reg.setEnabled("KGM-TEST-002", true));
+  EXPECT_EQ(reg.enabled().size(), 3u);
+  EXPECT_TRUE(reg.setEnabled("KGM-TEST-001", false));
+  auto after = reg.enabled();
+  ASSERT_EQ(after.size(), 2u);
+  EXPECT_EQ(after[0]->meta().id, "KGM-TEST-002"); // order preserved
+  EXPECT_EQ(after[1]->meta().id, "KGM-TEST-003");
+
+  // Unknown id → false; all() unaffected by enable state.
+  EXPECT_FALSE(reg.setEnabled("KGM-TEST-999", true));
+  EXPECT_EQ(reg.all().size(), 3u);
+}
+
+TEST(AnalysisRegistry, StubRunOnFixture) {
+  // Real parse: the stub must visit every function of the fixture in
+  // declaration order and emit one defect per function.
+  auto res = parseFixture("kgm_001.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto fns = ir::collectFunctions(res.tu);
+  ASSERT_EQ(fns.size(), 3u);
+
+  CheckerRegistry reg;
+  reg.add(makeStub("KGM-TEST-001", "STUB_A"));
+  reg.add(makeStub("KGM-TEST-002", "STUB_B", /*defaultEnabled=*/false));
+
+  std::vector<Defect> collected;
+  for (Checker* c : reg.enabled()) {
+    for (const ir::Node* fn : fns) {
+      for (Defect d : c->analyzeFunction(*fn))
+        collected.push_back(std::move(d));
+    }
+  }
+  ASSERT_EQ(collected.size(), 3u); // only the enabled checker runs
+  EXPECT_EQ(collected[0].function, "fact");
+  EXPECT_EQ(collected[1].function, "sum");
+  EXPECT_EQ(collected[2].function, "main");
+  for (const Defect& d : collected) {
+    EXPECT_EQ(d.checker.id, "KGM-TEST-001");
+    EXPECT_EQ(d.checker.name, "STUB_A");
+    EXPECT_EQ(d.integrity, 3);
+    EXPECT_EQ(impactToString(d.impact), "Low");
+    EXPECT_FALSE(d.location.file.empty());
+    EXPECT_GT(d.location.line, 0);
+  }
+
+  // Determinism: a second full run produces identical JSON.
+  std::vector<Defect> again;
+  for (Checker* c : reg.enabled()) {
+    for (const ir::Node* fn : fns) {
+      for (Defect d : c->analyzeFunction(*fn))
+        again.push_back(std::move(d));
+    }
+  }
+  ASSERT_EQ(again.size(), collected.size());
+  for (size_t i = 0; i < again.size(); ++i)
+    EXPECT_EQ(defectToJson(again[i]), defectToJson(collected[i]));
+}
+
+TEST(AnalysisRegistry, EmptyRegistry) {
+  CheckerRegistry reg;
+  EXPECT_EQ(reg.size(), 0u);
+  EXPECT_TRUE(reg.all().empty());
+  EXPECT_TRUE(reg.enabled().empty());
+  EXPECT_EQ(reg.findById("KGM-TEST-001"), nullptr);
+  EXPECT_FALSE(reg.setEnabled("KGM-TEST-001", true));
 }

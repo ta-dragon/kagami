@@ -10,7 +10,8 @@ target_link_libraries(kagami_tests PRIVATE
   GTest::gtest_main)
 
 target_compile_definitions(kagami_tests PRIVATE
-  KAGAMI_SAMPLES_DIR="${CMAKE_SOURCE_DIR}/samples")
+  KAGAMI_SAMPLES_DIR="${CMAKE_SOURCE_DIR}/samples"
+  KAGAMI_P1_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/p1")
 
 if(KAGAMI_LIBCLANG_DLL)
   add_custom_command(TARGET kagami_tests POST_BUILD
