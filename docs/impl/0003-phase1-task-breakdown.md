@@ -122,7 +122,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-45 | compile_commands.json 取り込み | `Capture.CDB`: fixture db → TU↔flags 対応 | — | S | [x] |
 | T-46 | `kagami build` ラッパ記録(偽 compiler スクリプト) | `Capture.Build`: 呼び記録 → compile-db 出力 | T-45 | M | [x] |
 | T-47 | TU マニフェスト(`snapshot/capture/manifest.json`) | `Capture.Manifest`: 往復 + 順序決定性 | T-43 | S | [x] |
-| T-48 | マクロ/条件分岐(-D が AST に効く、§02 2.3) | `Capture.Macros`: `#if` 分岐切替の AST 差分 | T-45 | M | [ ] |
+| T-48 | マクロ/条件分岐(-D が AST に効く、§02 2.3) | `Capture.Macros`: `#if` 分岐切替の AST 差分 | T-45 | M | [x] |
 
 ### E8 — Backend(永続化)
 
