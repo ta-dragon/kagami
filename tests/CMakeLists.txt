@@ -1,5 +1,6 @@
 add_executable(kagami_tests
   analysis_test.cpp
+  build_test.cpp
   cdb_test.cpp
   capture_test.cpp
   config_test.cpp
