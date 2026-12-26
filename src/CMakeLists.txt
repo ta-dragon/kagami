@@ -3,6 +3,7 @@ add_library(kagami_core STATIC
   kagami/analysis/checker.cpp
   kagami/analysis/defect.cpp
   kagami/analysis/driver.cpp
+  kagami/capture/cdb.cpp
   kagami/capture/capture.cpp
   kagami/capture/config.cpp
   kagami/checkers/div_by_zero.cpp
