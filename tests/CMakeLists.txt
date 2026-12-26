@@ -1,4 +1,5 @@
 add_executable(kagami_tests
+  analysis_test.cpp
   frontend_test.cpp
   ir_test.cpp
   cfg_test.cpp

@@ -1,4 +1,5 @@
 add_library(kagami_core STATIC
+  kagami/analysis/defect.cpp
   kagami/ir/ir.cpp
   kagami/ir/ir_dump.cpp
   kagami/midend/cfg.cpp)
