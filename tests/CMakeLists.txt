@@ -4,6 +4,7 @@ add_executable(kagami_tests
   frontend_test.cpp
   ir_test.cpp
   cfg_test.cpp
+  compare_before_assign_test.cpp
   da_test.cpp
   dead_code_test.cpp
   dead_error_check_test.cpp
