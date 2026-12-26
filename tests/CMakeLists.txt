@@ -5,6 +5,7 @@ add_executable(kagami_tests
   cfg_test.cpp
   da_test.cpp
   defuse_test.cpp
+  deref_after_null_test.cpp
   div_by_zero_test.cpp
   int_overflow_test.cpp
   null_forward_test.cpp

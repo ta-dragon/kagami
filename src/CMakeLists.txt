@@ -4,6 +4,7 @@ add_library(kagami_core STATIC
   kagami/analysis/defect.cpp
   kagami/analysis/driver.cpp
   kagami/checkers/div_by_zero.cpp
+  kagami/checkers/deref_after_null.cpp
   kagami/checkers/int_overflow.cpp
   kagami/checkers/null_forward.cpp
   kagami/checkers/null_returns.cpp

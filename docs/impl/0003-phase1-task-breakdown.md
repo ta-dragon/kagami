@@ -93,7 +93,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 |---|---|---|---|---|---|
 | T-22 | **KGM-NUL-001** FORWARD_NULL | 分岐検査あり/経路外 bad/good;1 検出 + deref 行 | T-13,T-16 | M | [x] |
 | T-23 | **KGM-NUL-002** NULL_RETURNS | 戻り値 NULL 検査なしの呼び出し側 | T-15 | S | [x] |
-| T-24 | **KGM-NUL-003** DEREF_AFTER_NULL | NULL 代入後(検査なし)deref | T-13 | S | [ ] |
+| T-24 | **KGM-NUL-003** DEREF_AFTER_NULL | NULL 代入後(検査なし)deref | T-13 | S | [x] |
 | T-25 | **KGM-NUL-004** NULL_ARITH | NULL 可能性ポインタの演算 | T-13 | S | [ ] |
 | T-26 | **KGM-MEM-001** LEAK | 全経路未解放 vs 解放経路あり(good) | T-16 | M | [ ] |
 | T-27 | **KGM-MEM-003** USE_AFTER_FREE | free 後参照 | T-16 | S | [ ] |
