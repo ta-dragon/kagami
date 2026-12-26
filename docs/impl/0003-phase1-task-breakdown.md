@@ -54,7 +54,7 @@ bad/good は `_bad` / `_good` 接尾辞)。チェッカー回帰は samples/fuzz
 |---|---|---|---|---|---|
 | T-05 | 記号表 v0(関数単位: local/param/global/field → storage・型、§02 3.2) | `Symtab.Basic`: c_basic の `fact/sum` のシンボル集合・型 | — | S | [x] |
 | T-06 | lvalue/rvalue モデル(式 → `Value`: literal/symbol/op/cast) | `Symtab.LValue`: Binary/Assign/Index/Member/Deref の抽出を table-driven | T-05 | S | [x] |
-| T-07 | グローバル/record インデックス(name → decl、T-05 の拡張) | `Symtab.Global`: cpp17.cpp の record/enum/typedef 参照 | T-05 | S | [ ] |
+| T-07 | グローバル/record インデックス(name → decl、T-05 の拡張) | `Symtab.Global`: cpp17.cpp の record/enum/typedef 参照 | T-05 | S | [x] |
 
 ### E3 — データフロー(関数内)
 

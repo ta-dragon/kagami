@@ -1,19 +1,22 @@
-// src/kagami/midend/symtab.h — symbol table v0 (function scope).
+// src/kagami/midend/symtab.h — symbol table v0 (function scope) +
+// TU-level declaration index.
 //
 // Spec trace: docs/spec/02-architecture.md §3.2 (symbol table),
-// docs/impl/0003 T-05.
+// docs/impl/0003 T-05/T-07.
 //
 // v0 scope: per-function table built from the IR — ParmVar children become
 // Param symbols, Var declarations inside the body become Local symbols
 // (first declaration wins on shadowing; nested function bodies, e.g.
-// lambdas, are not descended into). Globals/records index arrives with
-// T-07.
+// lambdas, are not descended into). DeclIndex (T-07) adds the TU-level
+// name → decl mapping (globals/records/enums/typedefs, namespaces
+// recursed) plus record field access.
 
 #pragma once
 
 #include "ir/ir.h"
 
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -50,6 +53,34 @@ class SymbolTable {
 
   std::vector<Symbol> syms_;
   std::unordered_map<std::string, size_t> index_;
+};
+
+/// TU-level declaration index (T-07, extends the symbol table to
+/// globals/records): name → decl node. Namespaces and linkage specs are
+/// recursed; enum constants are included (C semantics: they leak into the
+/// enclosing scope). Record fields are NOT hoisted — use fields() /
+/// findField() instead. Deterministic: first declaration wins.
+class DeclIndex {
+ public:
+  static DeclIndex build(const ir::TranslationUnit& tu);
+
+  /// Exact-name lookup over indexed decls; nullptr when absent.
+  const ir::Node* find(std::string_view name) const;
+
+  size_t size() const { return index_.size(); }
+
+  /// Field children of a record node, in declaration order.
+  /// Non-record / nullptr input → empty.
+  std::vector<const ir::Node*> fields(const ir::Node* record) const;
+
+  /// Named field of a record; nullptr when absent / not a record.
+  const ir::Node* findField(const ir::Node* record, std::string_view name) const;
+
+ private:
+  void addDecl(ir::Node& n);
+  void indexScope(ir::Node& n);
+
+  std::unordered_map<std::string, const ir::Node*> index_;
 };
 
 } // namespace kagami::midend

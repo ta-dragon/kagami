@@ -81,4 +81,93 @@ const Symbol* SymbolTable::find(const std::string& name) const {
   return &syms_[it->second];
 }
 
+// ---------------------------------------------------------------------------
+// DeclIndex (T-07)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+bool isIndexedDecl(ir::Node::Kind k) {
+  switch (k) {
+  case ir::Node::Kind::Function:
+  case ir::Node::Kind::Var:
+  case ir::Node::Kind::Record:
+  case ir::Node::Kind::Enum:
+  case ir::Node::Kind::EnumConstant:
+  case ir::Node::Kind::Typedef:
+  case ir::Node::Kind::Namespace:
+  case ir::Node::Kind::LinkageSpec:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool isScopable(ir::Node::Kind k) {
+  switch (k) {
+  case ir::Node::Kind::Namespace:
+  case ir::Node::Kind::LinkageSpec:
+  case ir::Node::Kind::Enum: // constants leak into the enclosing scope (C)
+    return true;
+  default:
+    return false;
+  }
+}
+
+} // namespace
+
+DeclIndex DeclIndex::build(const ir::TranslationUnit& tu) {
+  DeclIndex idx;
+  if (tu.root)
+    idx.indexScope(*tu.root);
+  return idx;
+}
+
+void DeclIndex::indexScope(ir::Node& n) {
+  for (ir::Node* k : n.kids) {
+    if (!k)
+      continue;
+    if (isIndexedDecl(k->kind))
+      addDecl(*k);
+    if (isScopable(k->kind))
+      indexScope(*k);
+  }
+}
+
+void DeclIndex::addDecl(ir::Node& n) {
+  if (n.name.empty())
+    return;
+  if (index_.count(n.name))
+    return; // first declaration wins
+  index_[n.name] = &n;
+}
+
+const ir::Node* DeclIndex::find(std::string_view name) const {
+  auto it = index_.find(std::string(name));
+  if (it == index_.end())
+    return nullptr;
+  return it->second;
+}
+
+std::vector<const ir::Node*> DeclIndex::fields(const ir::Node* record) const {
+  std::vector<const ir::Node*> out;
+  if (!record || record->kind != ir::Node::Kind::Record)
+    return out;
+  for (ir::Node* k : record->kids) {
+    if (k && k->kind == ir::Node::Kind::Field)
+      out.push_back(k);
+  }
+  return out;
+}
+
+const ir::Node* DeclIndex::findField(const ir::Node* record, std::string_view name) const {
+  if (!record || record->kind != ir::Node::Kind::Record)
+    return nullptr;
+  for (ir::Node* k : record->kids) {
+    if (k && k->kind == ir::Node::Kind::Field && k->name == name)
+      return k;
+  }
+  return nullptr;
+}
+
 } // namespace kagami::midend
