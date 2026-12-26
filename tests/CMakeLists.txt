@@ -3,6 +3,7 @@ add_executable(kagami_tests
   frontend_test.cpp
   ir_test.cpp
   cfg_test.cpp
+  da_test.cpp
   defuse_test.cpp
   reach_test.cpp
   ssa_test.cpp
