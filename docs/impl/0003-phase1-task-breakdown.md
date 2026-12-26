@@ -45,7 +45,7 @@ bad/good は `_bad` / `_good` 接尾辞)。チェッカー回帰は samples/fuzz
 |---|---|---|---|---|---|
 | T-01 | `Defect` / `AnalysisResult` モデル(**spec 04 §4 準拠**: id・fingerprint・checker・taxonomy(cwe/standards)・integrity・impact・state・location・function・events・notes)+ JSON 出力 | `Analysis.Model`: 構築・フィールド・JSON 形状(キー/値/エスケープ/順序) | — | S | [x] |
 | T-02 | Checker インタフェース v0 + registry(**spec 03 §1** メタデータ: id/name/kind/category/engine/integrity/impact/defaultEnabled) | `Analysis.Registry`: スタブ 2 件登録 → fixture 実行 → id/順序収集 | T-01 | S | [x] |
-| T-03 | per-function 解析ドライバ(TU-IR → `analyzeFunction` 呼び) | `Analysis.Driver`: c_basic の全関数をスタブチェッカーが訪問(呼び数アサート) | T-02 | S | [ ] |
+| T-03 | per-function 解析ドライバ(TU-IR → `analyzeFunction` 呼び) | `Analysis.Driver`: c_basic の全関数をスタブチェッカーが訪問(呼び数アサート) | T-02 | S | [x] |
 | T-04 | 予算配管(executor への budget 注入・枯渇计数 + **checkLevel** プロファイル受け、§02 7.5) | `Analysis.Budget`: 上限 2 → executor スタブが 2 回で打ち切り | T-03 | S | [ ] |
 
 ### E2 — 記号表 / 値ドメイン

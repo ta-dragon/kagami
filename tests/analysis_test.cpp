@@ -6,6 +6,7 @@
 
 #include "analysis/checker.h"
 #include "analysis/defect.h"
+#include "analysis/driver.h"
 #include "frontend/clang_frontend.h"
 #include "ir/ir.h"
 #include "ir/ir_dump.h"
@@ -55,6 +56,7 @@ class StubChecker : public Checker {
   const CheckerMeta& meta() const override { return meta_; }
 
   std::vector<Defect> analyzeFunction(const ir::Node& fn) override {
+    ++visits;
     Defect d;
     d.checker = {meta_.id, meta_.name};
     d.integrity = meta_.integrity;
@@ -63,6 +65,8 @@ class StubChecker : public Checker {
     d.function = fn.name;
     return {std::move(d)};
   }
+
+  int visits = 0;
 
  private:
   CheckerMeta meta_;
@@ -376,4 +380,105 @@ TEST(AnalysisRegistry, EmptyRegistry) {
   EXPECT_TRUE(reg.enabled().empty());
   EXPECT_EQ(reg.findById("KGM-TEST-001"), nullptr);
   EXPECT_FALSE(reg.setEnabled("KGM-TEST-001", true));
+}
+
+// ---------------------------------------------------------------------------
+// T-03: per-function analysis driver
+// ---------------------------------------------------------------------------
+
+TEST(AnalysisDriver, VisitsAllFunctions) {
+  // Real sample: c_basic.c has add/fact/classify/main (declaration order).
+  frontend::ClangFrontend fe;
+  auto res = fe.parse(std::string(KAGAMI_SAMPLES_DIR) + "/c_basic.c");
+  ASSERT_TRUE(res.ok) << res.error;
+
+  CheckerRegistry reg;
+  std::unique_ptr<StubChecker> a = makeStub("KGM-TEST-001", "STUB_A");
+  StubChecker* aPtr = a.get();
+  reg.add(std::move(a));
+  reg.add(makeStub("KGM-TEST-002", "STUB_B"));
+
+  DriverResult run = runAnalysis(res.tu, reg);
+  EXPECT_EQ(run.functionsAnalyzed, 4u);
+  EXPECT_EQ(aPtr->visits, 4); // every function visited by every checker
+  ASSERT_EQ(run.results.size(), 4u);
+  EXPECT_EQ(run.results[0].function, "add");
+  EXPECT_EQ(run.results[1].function, "fact");
+  EXPECT_EQ(run.results[2].function, "classify");
+  EXPECT_EQ(run.results[3].function, "main");
+  for (const AnalysisResult& r : run.results) {
+    EXPECT_FALSE(r.file.empty());
+    EXPECT_EQ(r.defects.size(), 2u); // one per checker
+    EXPECT_EQ(r.defects[0].checker.id, "KGM-TEST-001");
+    EXPECT_EQ(r.defects[1].checker.id, "KGM-TEST-002");
+    EXPECT_EQ(r.defects[0].function, r.function);
+  }
+}
+
+TEST(AnalysisDriver, DisabledCheckersSkipped) {
+  frontend::ClangFrontend fe;
+  auto res = fe.parse(std::string(KAGAMI_SAMPLES_DIR) + "/c_basic.c");
+  ASSERT_TRUE(res.ok) << res.error;
+
+  CheckerRegistry reg;
+  std::unique_ptr<StubChecker> a = makeStub("KGM-TEST-001", "STUB_A");
+  StubChecker* aPtr = a.get();
+  reg.add(std::move(a));
+  std::unique_ptr<StubChecker> b = makeStub("KGM-TEST-002", "STUB_B", /*defaultEnabled=*/false);
+  StubChecker* bPtr = b.get();
+  reg.add(std::move(b));
+
+  DriverResult run = runAnalysis(res.tu, reg);
+  EXPECT_EQ(aPtr->visits, 4);
+  EXPECT_EQ(bPtr->visits, 0); // disabled: never invoked
+  ASSERT_EQ(run.results.size(), 4u);
+  EXPECT_EQ(run.results[0].defects.size(), 1u);
+
+  // Enable B mid-flight → next run visits it.
+  EXPECT_TRUE(reg.setEnabled("KGM-TEST-002", true));
+  DriverResult run2 = runAnalysis(res.tu, reg);
+  EXPECT_EQ(bPtr->visits, 4);
+  EXPECT_EQ(run2.results[0].defects.size(), 2u);
+}
+
+TEST(AnalysisDriver, NoEnabledCheckers) {
+  frontend::ClangFrontend fe;
+  auto res = fe.parse(std::string(KAGAMI_SAMPLES_DIR) + "/c_basic.c");
+  ASSERT_TRUE(res.ok) << res.error;
+
+  CheckerRegistry reg;
+  reg.add(makeStub("KGM-TEST-001", "STUB_A", /*defaultEnabled=*/false));
+  DriverResult run = runAnalysis(res.tu, reg);
+  EXPECT_EQ(run.functionsAnalyzed, 0u);
+  EXPECT_TRUE(run.results.empty());
+}
+
+TEST(AnalysisDriver, EmptyTuNoFunctions) {
+  // kgm_002.c: typedef/enum/struct only → zero functions, no crash.
+  frontend::ClangFrontend fe;
+  auto res = fe.parse(std::string(KAGAMI_P1_FIXTURES_DIR) + "/kgm_002.c");
+  ASSERT_TRUE(res.ok) << res.error;
+
+  CheckerRegistry reg;
+  reg.add(makeStub("KGM-TEST-001", "STUB_A"));
+  DriverResult run = runAnalysis(res.tu, reg);
+  EXPECT_EQ(run.functionsAnalyzed, 0u);
+  EXPECT_TRUE(run.results.empty());
+}
+
+TEST(AnalysisDriver, Determinism) {
+  frontend::ClangFrontend fe;
+  auto res = fe.parse(std::string(KAGAMI_SAMPLES_DIR) + "/c_basic.c");
+  ASSERT_TRUE(res.ok) << res.error;
+
+  CheckerRegistry reg;
+  reg.add(makeStub("KGM-TEST-001", "STUB_A"));
+  reg.add(makeStub("KGM-TEST-002", "STUB_B"));
+
+  DriverResult r1 = runAnalysis(res.tu, reg);
+  DriverResult r2 = runAnalysis(res.tu, reg);
+  ASSERT_EQ(r1.results.size(), r2.results.size());
+  ASSERT_EQ(r1.results.size(), 4u);
+  for (size_t i = 0; i < r1.results.size(); ++i)
+    EXPECT_EQ(resultToJson(r1.results[i]), resultToJson(r2.results[i]));
 }
