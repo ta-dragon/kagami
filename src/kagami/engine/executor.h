@@ -66,9 +66,21 @@ struct ExecutorOptions {
   unsigned maxRejoins = 4;        ///< per-block join re-executions (T-14)
 };
 
+/// A heap object (T-16 v0): field store/load + freed flag. malloc
+/// returns a symbolic "heapN" token; pointers to it are those tokens.
+struct HeapObject {
+  std::map<std::string, SymValue> fields; ///< field name → value
+  bool freed = false;                     ///< free() observed
+};
+
+/// Heap model snapshot (T-16): token → object. Executor-global in v0
+/// (shared across paths; path-precise memory is a later refinement).
+using HeapModel = std::map<std::string, HeapObject>;
+
 struct ExecResult {
   std::vector<PathState> paths; ///< final states (blocks without succs)
   SymState finalState;          ///< last path's vars (T-12 compatibility)
+  HeapModel heap;               ///< heap snapshot (T-16)
   size_t steps = 0;
   size_t pathsExplored = 0;
   bool budgetExhausted = false;

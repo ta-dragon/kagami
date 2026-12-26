@@ -29,7 +29,6 @@ std::string kindName(Value::Kind k) {
   }
   return "unknown";
 }
-
 namespace {
 
 const ir::Node* unwrapParen(const ir::Node* n) {

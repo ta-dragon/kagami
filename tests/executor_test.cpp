@@ -390,3 +390,111 @@ TEST(SymExec, CallsDeterminism) {
   EXPECT_EQ(r1.paths[0].vars["p"].expr, r2.paths[0].vars["p"].expr);
   EXPECT_EQ(r1.paths[0].vars["p"].expr, "heap1");
 }
+
+// ---------------------------------------------------------------------------
+// T-16: memory model v0 (kgm_011.c)
+// ---------------------------------------------------------------------------
+
+TEST(SymExec, MemFieldStoreLoad) {
+  auto res = parseFixture("kgm_011.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "memFieldStoreLoad");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "memFieldStoreLoad");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  ASSERT_EQ(r.paths.size(), 1u);
+  // x = p->v after p->v = 42 → const 42.
+  auto it = r.paths[0].vars.find("x");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_TRUE(it->second.isConst());
+  EXPECT_EQ(it->second.constVal, 42);
+  // Heap snapshot: object heap1 with both fields.
+  ASSERT_EQ(r.heap.size(), 1u);
+  auto h = r.heap.find("heap1");
+  ASSERT_TRUE(h != r.heap.end());
+  ASSERT_EQ(h->second.fields.size(), 2u);
+  EXPECT_TRUE(h->second.fields["v"].isConst());
+  EXPECT_EQ(h->second.fields["v"].constVal, 42);
+  EXPECT_EQ(h->second.fields["w"].constVal, 7);
+  EXPECT_FALSE(h->second.freed);
+}
+
+TEST(SymExec, MemUninitFieldSymbolic) {
+  auto res = parseFixture("kgm_011.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "memUninitField");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "memUninitField");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  ASSERT_EQ(r.paths.size(), 1u);
+  // p->w never stored → symbolic "(heap1.w)".
+  auto it = r.paths[0].vars.find("x");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_FALSE(it->second.isConst());
+  EXPECT_EQ(it->second.expr, "(heap1.w)");
+}
+
+TEST(SymExec, MemFreeInvalidates) {
+  auto res = parseFixture("kgm_011.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "memFreeFn");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "memFreeFn");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  ASSERT_EQ(r.heap.size(), 1u);
+  auto h = r.heap.find("heap1");
+  ASSERT_TRUE(h != r.heap.end());
+  EXPECT_TRUE(h->second.freed); // free(p) observed
+}
+
+TEST(SymExec, MemFreeThenUseFieldsPersist) {
+  // v0: freed object's fields stay readable (the use-after-free report
+  // itself is a checker job, T-21+).
+  auto res = parseFixture("kgm_011.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "memFreeThenUse");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "memFreeThenUse");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  ASSERT_EQ(r.paths.size(), 1u);
+  auto it = r.paths[0].vars.find("x");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_TRUE(it->second.isConst());
+  EXPECT_EQ(it->second.constVal, 3);
+  auto h = r.heap.find("heap1");
+  ASSERT_TRUE(h != r.heap.end());
+  EXPECT_TRUE(h->second.freed);
+}
+
+TEST(SymExec, MemDeterminism) {
+  auto res = parseFixture("kgm_011.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "memFieldStoreLoad");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "memFieldStoreLoad");
+
+  AnalysisBudget b1, b2;
+  ExecResult r1 = executeFunction(*cfg, *fn, b1);
+  ExecResult r2 = executeFunction(*cfg, *fn, b2);
+  EXPECT_EQ(r1.heap.size(), r2.heap.size());
+  for (auto [tok, o1] : r1.heap) {
+    auto h = r2.heap.find(tok);
+    ASSERT_TRUE(h != r2.heap.end());
+    EXPECT_EQ(o1.freed, h->second.freed);
+    EXPECT_EQ(o1.fields.size(), h->second.fields.size());
+    for (auto [f, v1] : o1.fields) {
+      auto fv = h->second.fields.find(f);
+      ASSERT_TRUE(fv != h->second.fields.end());
+      EXPECT_EQ(v1.expr, fv->second.expr);
+      EXPECT_EQ(v1.constVal, fv->second.constVal);
+    }
+  }
+}

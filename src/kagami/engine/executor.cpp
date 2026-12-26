@@ -234,6 +234,7 @@ class Executor {
     result.steps = budget_.stepsUsed;
     result.budgetExhausted = budget_.exhausted();
     result.merged = merged;
+    result.heap = heap_; // snapshot (T-16)
 
     // v0 integrity (spec 02 §4.2 heuristic):
     //   4 = no symbolic branches followed
@@ -306,6 +307,34 @@ class Executor {
           if (!budget_.exhausted() && n.kids.size() >= 2) {
             vars[lhs->name] = eval(*unwrap(n.kids[1]), vars);
           }
+        } else if (lhs && lhs->kind == ir::Node::Kind::MemberRef && !lhs->name.empty() &&
+                   n.kids.size() >= 2) {
+          // Field store (T-16): p->f = v.
+          SymValue base = eval(*unwrap(lhs->kids.empty() ? nullptr : lhs->kids.front()), vars);
+          if (isHeapToken(base)) {
+            HeapObject& obj = heap_[base.expr];
+            obj.fields[lhs->name] = eval(*unwrap(n.kids[1]), vars);
+          }
+        }
+      }
+      break;
+    }
+    case ir::Node::Kind::Call: {
+      // free(p) statement (T-16): mark the heap object freed.
+      std::string callee;
+      for (ir::Node* k : n.kids) {
+        const ir::Node* u = unwrap(k);
+        if (u && u->kind == ir::Node::Kind::DeclRef) {
+          callee = u->name;
+          break;
+        }
+      }
+      if (callee == "free" && n.kids.size() >= 2) {
+        SymValue a = eval(*unwrap(n.kids[1]), vars);
+        if (isHeapToken(a)) {
+          auto h = heap_.find(a.expr);
+          if (h != heap_.end())
+            h->second.freed = true;
         }
       }
       break;
@@ -319,6 +348,11 @@ class Executor {
       if (k)
         execStmt(*k, vars);
     }
+  }
+
+  /// Pointer values naming a heap object ("heapN").
+  static bool isHeapToken(const SymValue& v) {
+    return !v.isConst() && v.expr.rfind("heap", 0) == 0;
   }
 
   SymValue eval(const ir::Node& e, SymState& vars) {
@@ -402,6 +436,7 @@ class Executor {
       if (v.text == "malloc" || v.text == "calloc") {
         out.kind = SymValue::Kind::Symbolic;
         out.expr = "heap" + std::to_string(++heapCounter_);
+        heap_[out.expr]; // register the object (T-16)
         return out;
       }
       if (v.text == "abs" && v.ops.size() == 1) {
@@ -418,9 +453,28 @@ class Executor {
       out.expr = midend::valueToString(v);
       return out;
     }
+    case midend::Value::Kind::Member: {
+      // Field load (T-16): p->f → heap object field; unset → "(heapN.f)".
+      if (!v.ops.empty()) {
+        SymValue base = evalValue(v.ops[0], vars);
+        if (isHeapToken(base)) {
+          auto h = heap_.find(base.expr);
+          if (h != heap_.end()) {
+            auto f = h->second.fields.find(v.text);
+            if (f != h->second.fields.end())
+              return f->second;
+            out.kind = SymValue::Kind::Symbolic;
+            out.expr = "(" + base.expr + "." + v.text + ")";
+            return out;
+          }
+        }
+      }
+      out.kind = SymValue::Kind::Symbolic;
+      out.expr = midend::valueToString(v);
+      return out;
+    }
     case midend::Value::Kind::Cast:
     case midend::Value::Kind::Index:
-    case midend::Value::Kind::Member:
     case midend::Value::Kind::Unknown:
       break;
     }
@@ -434,6 +488,7 @@ class Executor {
   analysis::AnalysisBudget& budget_;
   ExecutorOptions options_;
   unsigned heapCounter_ = 0; ///< malloc/calloc token counter (T-15)
+  HeapModel heap_;           ///< heap model (T-16, executor-global v0)
 };
 
 } // namespace
