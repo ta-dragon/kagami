@@ -7,6 +7,7 @@ add_executable(kagami_tests
   defuse_test.cpp
   deref_after_null_test.cpp
   div_by_zero_test.cpp
+  double_free_test.cpp
   int_overflow_test.cpp
   leak_test.cpp
   null_arith_test.cpp
