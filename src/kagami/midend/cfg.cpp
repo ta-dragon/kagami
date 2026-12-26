@@ -179,6 +179,10 @@ class Builder {
         B(cur).closed = true;
       } else {
         pending_.push_back({cur, s->name, s->loc});
+        // A forward goto also terminates its block: statements after
+        // it are reachable only via a goto edge landing below, so
+        // they must start a fresh block (T-33 dead code).
+        B(cur).closed = true;
       }
       break;
     }

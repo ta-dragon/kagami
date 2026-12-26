@@ -8,6 +8,7 @@ add_library(kagami_core STATIC
   kagami/checkers/double_free.cpp
   kagami/checkers/forward_buffer_overflow.cpp
   kagami/checkers/backward_buffer_overflow.cpp
+  kagami/checkers/dead_code.cpp
   kagami/checkers/int_overflow.cpp
   kagami/checkers/leak.cpp
   kagami/checkers/null_arith.cpp
