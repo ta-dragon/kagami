@@ -1,15 +1,17 @@
 // src/kagami/analysis/driver.h — per-function analysis driver (v0).
 //
 // Spec trace: docs/spec/02-architecture.md §2 (TU-IR → Analyzer),
-// docs/impl/0003 T-03.
+// §7.2/§7.5 (budget + check level), docs/impl/0003 T-03/T-04.
 //
 // Walks the functions of a TU in declaration order and invokes every
 // enabled checker on each function. Determinism: function order from the
-// IR, checker order from the registry (registration order). Budget/
-// checkLevel plumbing arrives with T-04.
+// IR, checker order from the registry (registration order). Stops after
+// the current function once the step budget is exhausted (partial
+// results, spec 02 §7.2).
 
 #pragma once
 
+#include "analysis/budget.h"
 #include "analysis/checker.h"
 #include "analysis/defect.h"
 #include "ir/ir.h"
@@ -22,10 +24,19 @@ namespace kagami::analysis {
 struct DriverResult {
   std::vector<AnalysisResult> results; ///< one per analyzed function
   size_t functionsAnalyzed = 0;
+  bool budgetExhausted = false; ///< stopped early on budget
+};
+
+/// Driver options (T-04). An empty budget (steps == 0) is derived from the
+/// level via budgetForLevel.
+struct DriverOptions {
+  CheckLevel level = CheckLevel::Normal;
+  AnalysisBudget budget;
 };
 
 /// Run all enabled checkers over every function of the TU.
 /// Functions with no defects still produce an (empty) AnalysisResult.
-DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& registry);
+DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& registry,
+                         const DriverOptions& options = {});
 
 } // namespace kagami::analysis

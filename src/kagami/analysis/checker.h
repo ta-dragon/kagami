@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include "analysis/budget.h"
 #include "analysis/defect.h"
 #include "ir/ir.h"
 
@@ -49,9 +50,10 @@ class Checker {
 
   virtual const CheckerMeta& meta() const = 0;
 
-  /// Analyze one function (IR function node). Implementations must not
-  /// retain the reference past the call (TU lifetime is the caller's).
-  virtual std::vector<Defect> analyzeFunction(const ir::Node& fn) = 0;
+  /// Analyze one function (IR function node) under a shared step budget
+  /// (T-04). Implementations must not retain the references past the call
+  /// (TU lifetime is the caller's).
+  virtual std::vector<Defect> analyzeFunction(const ir::Node& fn, AnalysisBudget& budget) = 0;
 };
 
 /// Registry: owns checkers, stable registration order, id index,

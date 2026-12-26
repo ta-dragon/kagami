@@ -55,8 +55,9 @@ class StubChecker : public Checker {
 
   const CheckerMeta& meta() const override { return meta_; }
 
-  std::vector<Defect> analyzeFunction(const ir::Node& fn) override {
+  std::vector<Defect> analyzeFunction(const ir::Node& fn, AnalysisBudget& budget) override {
     ++visits;
+    budget.consume(1);
     Defect d;
     d.checker = {meta_.id, meta_.name};
     d.integrity = meta_.integrity;
@@ -340,10 +341,11 @@ TEST(AnalysisRegistry, StubRunOnFixture) {
   reg.add(makeStub("KGM-TEST-001", "STUB_A"));
   reg.add(makeStub("KGM-TEST-002", "STUB_B", /*defaultEnabled=*/false));
 
+  AnalysisBudget budget; // steps=0: unlimited
   std::vector<Defect> collected;
   for (Checker* c : reg.enabled()) {
     for (const ir::Node* fn : fns) {
-      for (Defect d : c->analyzeFunction(*fn))
+      for (Defect d : c->analyzeFunction(*fn, budget))
         collected.push_back(std::move(d));
     }
   }
@@ -364,7 +366,7 @@ TEST(AnalysisRegistry, StubRunOnFixture) {
   std::vector<Defect> again;
   for (Checker* c : reg.enabled()) {
     for (const ir::Node* fn : fns) {
-      for (Defect d : c->analyzeFunction(*fn))
+      for (Defect d : c->analyzeFunction(*fn, budget))
         again.push_back(std::move(d));
     }
   }
@@ -481,4 +483,84 @@ TEST(AnalysisDriver, Determinism) {
   ASSERT_EQ(r1.results.size(), 4u);
   for (size_t i = 0; i < r1.results.size(); ++i)
     EXPECT_EQ(resultToJson(r1.results[i]), resultToJson(r2.results[i]));
+}
+
+// ---------------------------------------------------------------------------
+// T-04: budget + check level (spec 02 §7.2/§7.5)
+// ---------------------------------------------------------------------------
+
+TEST(AnalysisBudget, Basics) {
+  AnalysisBudget b;
+  EXPECT_EQ(b.steps, 0u); // default: unlimited
+  EXPECT_EQ(b.stepsUsed, 0u);
+  EXPECT_FALSE(b.exhausted());
+  b.consume();
+  EXPECT_FALSE(b.exhausted()); // still unlimited
+  b.consume(10);
+  EXPECT_EQ(b.stepsUsed, 11u);
+  EXPECT_FALSE(b.exhausted());
+
+  b.steps = 5;
+  // used (11) already exceeds the limit → exhausted immediately.
+  EXPECT_TRUE(b.exhausted());
+
+  AnalysisBudget fresh;
+  fresh.steps = 3;
+  fresh.consume(2);
+  EXPECT_FALSE(fresh.exhausted());
+  fresh.consume(1);
+  EXPECT_TRUE(fresh.exhausted());
+  fresh.consume(10); // over-consume is fine
+  EXPECT_TRUE(fresh.exhausted());
+}
+
+TEST(AnalysisBudget, LevelMapping) {
+  EXPECT_EQ(levelToString(CheckLevel::Fast), "fast");
+  EXPECT_EQ(levelToString(CheckLevel::Normal), "normal");
+  EXPECT_EQ(levelToString(CheckLevel::Deep), "deep");
+  const size_t fast = budgetForLevel(CheckLevel::Fast).steps;
+  const size_t normal = budgetForLevel(CheckLevel::Normal).steps;
+  const size_t deep = budgetForLevel(CheckLevel::Deep).steps;
+  EXPECT_EQ(normal, 100000u); // spec 02 §7.5: 100k paths
+  EXPECT_LT(fast, normal);
+  EXPECT_LT(normal, deep);
+}
+
+TEST(AnalysisBudget, DriverCutoff) {
+  // c_basic.c has 4 functions; limit 2 steps with 1 checker (1 step/fn)
+  // → cutoff after the 2nd function, partial results.
+  frontend::ClangFrontend fe;
+  auto res = fe.parse(std::string(KAGAMI_SAMPLES_DIR) + "/c_basic.c");
+  ASSERT_TRUE(res.ok) << res.error;
+
+  CheckerRegistry reg;
+  reg.add(makeStub("KGM-TEST-001", "STUB_A"));
+
+  DriverOptions opts;
+  opts.budget.steps = 2;
+  DriverResult run = runAnalysis(res.tu, reg, opts);
+  EXPECT_EQ(run.functionsAnalyzed, 2u);
+  EXPECT_TRUE(run.budgetExhausted);
+  ASSERT_EQ(run.results.size(), 2u);
+  EXPECT_EQ(run.results[0].function, "add");
+  EXPECT_EQ(run.results[1].function, "fact");
+}
+
+TEST(AnalysisBudget, DriverLevelDerivedBudget) {
+  // Empty budget → derived from level (Fast = 1000 ≫ 4 functions × 1 step).
+  frontend::ClangFrontend fe;
+  auto res = fe.parse(std::string(KAGAMI_SAMPLES_DIR) + "/c_basic.c");
+  ASSERT_TRUE(res.ok) << res.error;
+
+  CheckerRegistry reg;
+  reg.add(makeStub("KGM-TEST-001", "STUB_A"));
+  reg.add(makeStub("KGM-TEST-002", "STUB_B"));
+
+  DriverOptions opts;
+  opts.level = CheckLevel::Fast; // budget.steps stays 0 → derived
+  DriverResult run = runAnalysis(res.tu, reg, opts);
+  EXPECT_EQ(run.functionsAnalyzed, 4u);
+  EXPECT_FALSE(run.budgetExhausted);
+  ASSERT_EQ(run.results.size(), 4u);
+  EXPECT_EQ(run.results[0].defects.size(), 2u);
 }
