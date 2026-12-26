@@ -3,6 +3,7 @@ add_library(kagami_core STATIC
   kagami/analysis/checker.cpp
   kagami/analysis/defect.cpp
   kagami/analysis/driver.cpp
+  kagami/checkers/div_by_zero.cpp
   kagami/checkers/int_overflow.cpp
   kagami/engine/executor.cpp
   kagami/ir/ir.cpp
