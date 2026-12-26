@@ -61,7 +61,7 @@ bad/good は `_bad` / `_good` 接尾辞)。チェッカー回帰は samples/fuzz
 | ID | タスク | テスト | 依存 | Size | Status |
 |---|---|---|---|---|---|
 | T-08 | def-use チェーン v0(シンボル別 def/use 点、CFG 順序) | `Dataflow.DU`: `fact()` の `r` の def=1/use=k を順序付きで返す | T-03,T-05 | M | [x] |
-| T-09 | 到達性・デッドコード事実(ブロック到達集合) | `Dataflow.Reach`: c_basic `main` の goto/label/switch 経路到達 | T-08 | S | [ ] |
+| T-09 | 到達性・デッドコード事実(ブロック到達集合) | `Dataflow.Reach`: c_basic `main` の goto/label/switch 経路到達 | T-08 | S | [x] |
 | T-10 | **SSA v0**(§02 3.4: φ 挿入 + dominator ツリー + 自然ループ検出) | `Dataflow.SSA`: diamond/loop fixture の φ 配置・dominator・ループ header | T-08 | M | [ ] |
 | T-11 | **live + definite assignment v0**(§02 3.4。UNINIT 系への供給) | `Dataflow.DA`: 全経路割当 vs 未初期化読出の facts | T-10 | S | [ ] |
 

@@ -7,6 +7,7 @@ add_library(kagami_core STATIC
   kagami/ir/ir_dump.cpp
   kagami/midend/cfg.cpp
   kagami/midend/defuse.cpp
+  kagami/midend/reach.cpp
   kagami/midend/symtab.cpp
   kagami/midend/value.cpp)
 

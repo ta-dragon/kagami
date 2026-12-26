@@ -233,6 +233,8 @@ class Builder {
     B(cur).succs.push_back({t, condText(cond), condLoc});
     if (els)
       B(cur).succs.push_back({e, "else", condLoc});
+    else
+      B(cur).succs.push_back({a, "else", condLoc}); // false → after-if
     B(cur).closed = true;
 
     buildBody(thn, t, a);
