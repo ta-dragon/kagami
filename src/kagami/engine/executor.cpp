@@ -337,6 +337,60 @@ class Executor {
             h->second.freed = true;
         }
       }
+      // Interproc out args (T-17): known callee → bind params, apply
+      // `*p = v` stores through &x arguments.
+      if (options_.interproc && interprocDepth_ == 0 && !callee.empty()) {
+        const ir::Node* calleeNode = findCallee(callee);
+        if (calleeNode) {
+          std::vector<std::string> params = paramNames(*calleeNode);
+          SymState cvars;
+          size_t idx = 0;
+          bool seenCallee = false;
+          for (ir::Node* k : n.kids) {
+            const ir::Node* u = unwrap(k);
+            if (!u)
+              continue;
+            if (!seenCallee && u->kind == ir::Node::Kind::DeclRef) {
+              seenCallee = true;
+              continue;
+            }
+            if (idx < params.size())
+              cvars[params[idx]] = eval(*u, cvars);
+            ++idx;
+          }
+          idx = 0;
+          seenCallee = false;
+          for (ir::Node* k : n.kids) {
+            const ir::Node* u = unwrap(k);
+            if (!u)
+              continue;
+            if (!seenCallee && u->kind == ir::Node::Kind::DeclRef) {
+              seenCallee = true;
+              continue;
+            }
+            if (idx < params.size() && u->kind == ir::Node::Kind::Unary && u->opSpelling == "&" &&
+                !u->kids.empty()) {
+              const ir::Node* tgt = unwrap(u->kids.front());
+              if (tgt && tgt->kind == ir::Node::Kind::DeclRef && !tgt->name.empty()) {
+                const ir::Node* store = findOutStoreIn(*calleeNode, params[idx]);
+                if (store && store->kids.size() >= 2) {
+                  ++interprocDepth_;
+                  SymValue val = eval(*unwrap(store->kids[1]), cvars);
+                  --interprocDepth_;
+                  vars[tgt->name] = val;
+                }
+              }
+            }
+            ++idx;
+          }
+        }
+      }
+      break;
+    }
+    case ir::Node::Kind::Return: {
+      // Record the returned value as "return" (checker-readable).
+      if (!n.kids.empty())
+        vars["return"] = eval(*unwrap(n.kids[0]), vars);
       break;
     }
     default:
@@ -353,6 +407,82 @@ class Executor {
   /// Pointer values naming a heap object ("heapN").
   static bool isHeapToken(const SymValue& v) {
     return !v.isConst() && v.expr.rfind("heap", 0) == 0;
+  }
+
+  // --- Interprocedural v0 (T-17) -------------------------------------------
+
+  /// Callee parameter names, in declaration order.
+  static std::vector<std::string> paramNames(const ir::Node& fn) {
+    std::vector<std::string> out;
+    for (ir::Node* k : fn.kids) {
+      if (k && k->kind == ir::Node::Kind::ParmVar && !k->name.empty())
+        out.push_back(k->name);
+    }
+    return out;
+  }
+
+  /// Return expression of a simple single-return function (no control
+  /// flow in the body). nullptr otherwise (conservative).
+  static const ir::Node* findReturnExpr(const ir::Node& fn) {
+    for (ir::Node* k : fn.kids) {
+      if (!k || k->kind != ir::Node::Kind::Compound)
+        continue;
+      const ir::Node* ret = nullptr;
+      int count = 0;
+      for (ir::Node* s : k->kids) {
+        if (!s)
+          continue;
+        switch (s->kind) {
+        case ir::Node::Kind::If:
+        case ir::Node::Kind::While:
+        case ir::Node::Kind::DoWhile:
+        case ir::Node::Kind::For:
+        case ir::Node::Kind::Switch:
+        case ir::Node::Kind::Goto:
+          return nullptr; // control flow → no summary
+        case ir::Node::Kind::Return:
+          ++count;
+          ret = s;
+          break;
+        default:
+          break;
+        }
+      }
+      if (count == 1 && ret && !ret->kids.empty())
+        return ret->kids.front();
+    }
+    return nullptr;
+  }
+
+  /// Find `*p = ...` in the callee subtree (out-param store, v0).
+  static const ir::Node* findOutStoreIn(const ir::Node& n, const std::string& p) {
+    if (n.kind == ir::Node::Kind::Binary && n.opSpelling == "=" && n.kids.size() >= 2) {
+      const ir::Node* lhs = unwrap(n.kids[0]);
+      if (lhs && lhs->kind == ir::Node::Kind::Unary && lhs->opSpelling == "*" &&
+          !lhs->kids.empty()) {
+        const ir::Node* tgt = unwrap(lhs->kids.front());
+        if (tgt && tgt->kind == ir::Node::Kind::DeclRef && tgt->name == p)
+          return &n;
+      }
+    }
+    for (ir::Node* k : n.kids) {
+      if (!k)
+        continue;
+      if (const ir::Node* r = findOutStoreIn(*k, p))
+        return r;
+    }
+    return nullptr;
+  }
+
+  /// Known-callee lookup (T-17).
+  const ir::Node* findCallee(const std::string& name) const {
+    if (!options_.interproc)
+      return nullptr;
+    auto it = options_.interproc->find(name);
+    if (it == options_.interproc->end() || !it->second ||
+        it->second->kind != ir::Node::Kind::Function)
+      return nullptr;
+    return it->second;
   }
 
   SymValue eval(const ir::Node& e, SymState& vars) {
@@ -448,6 +578,45 @@ class Executor {
           return out;
         }
       }
+      // Interproc v0 (T-17): known same-TU callee, single level
+      // (nested calls stay symbolic → cycle-safe).
+      if (interprocDepth_ == 0) {
+        const ir::Node* calleeNode = findCallee(v.text);
+        if (calleeNode) {
+          std::vector<std::string> params = paramNames(*calleeNode);
+          ++interprocDepth_;
+          SymState cvars;
+          for (size_t i = 0; i < params.size(); ++i) {
+            if (i < v.ops.size()) {
+              cvars[params[i]] = evalValue(v.ops[i], cvars);
+            } else {
+              SymValue op;
+              op.expr = params[i];
+              cvars[params[i]] = op;
+            }
+          }
+          // Out args: &x argument + `*p = v` store in the callee.
+          for (size_t i = 0; i < params.size() && i < v.ops.size(); ++i) {
+            const midend::Value& arg = v.ops[i];
+            if (arg.kind == midend::Value::Kind::Op && arg.text == "&" && !arg.ops.empty() &&
+                arg.ops[0].kind == midend::Value::Kind::Symbol) {
+              const ir::Node* store = findOutStoreIn(*calleeNode, params[i]);
+              if (store && store->kids.size() >= 2) {
+                SymValue val = eval(*unwrap(store->kids[1]), cvars);
+                vars[arg.ops[0].text] = val;
+              }
+            }
+          }
+          const ir::Node* ret = findReturnExpr(*calleeNode);
+          if (ret) {
+            SymValue rv = eval(*unwrap(ret), cvars);
+            --interprocDepth_;
+            return rv;
+          }
+          --interprocDepth_;
+          // void callee → opaque symbolic below.
+        }
+      }
       // Unknown callee: symbolic rendering "(name args...)".
       out.kind = SymValue::Kind::Symbolic;
       out.expr = midend::valueToString(v);
@@ -489,6 +658,7 @@ class Executor {
   ExecutorOptions options_;
   unsigned heapCounter_ = 0; ///< malloc/calloc token counter (T-15)
   HeapModel heap_;           ///< heap model (T-16, executor-global v0)
+  int interprocDepth_ = 0;   ///< interproc nesting guard (T-17)
 };
 
 } // namespace

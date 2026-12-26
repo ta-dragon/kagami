@@ -64,6 +64,11 @@ struct ExecutorOptions {
   size_t maxPaths = 64;           ///< global path/worklist cap
   unsigned maxLoopIterations = 8; ///< per-loop back-edge cap
   unsigned maxRejoins = 4;        ///< per-block join re-executions (T-14)
+
+  /// Interprocedural v0 (T-17): callee name → its IR Function node
+  /// (built by the caller from the TU). Single-level: calls nested
+  /// inside a summary evaluation stay symbolic (cycle-safe).
+  const std::map<std::string, const ir::Node*>* interproc = nullptr;
 };
 
 /// A heap object (T-16 v0): field store/load + freed flag. malloc

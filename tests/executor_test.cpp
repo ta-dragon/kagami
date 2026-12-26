@@ -498,3 +498,120 @@ TEST(SymExec, MemDeterminism) {
     }
   }
 }
+
+// ---------------------------------------------------------------------------
+// T-17: interprocedural v0 (kgm_012.c)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::map<std::string, const ir::Node*> buildInterproc(ir::TranslationUnit& tu) {
+  std::map<std::string, const ir::Node*> m;
+  for (ir::Node* fn : ir::collectFunctions(tu))
+    m[fn->name] = fn;
+  return m;
+}
+
+} // namespace
+
+TEST(SymExec, InterprocReturnConst) {
+  auto res = parseFixture("kgm_012.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "useConst");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "useConst");
+  auto table = buildInterproc(res.tu);
+
+  ExecutorOptions opts;
+  opts.interproc = &table;
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget, opts);
+  ASSERT_EQ(r.paths.size(), 1u);
+  // return plus(3) → plus summary "a + 1" with a=3 → 4.
+  auto it = r.paths[0].vars.find("return");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_TRUE(it->second.isConst());
+  EXPECT_EQ(it->second.constVal, 4);
+}
+
+TEST(SymExec, InterprocReturnSymbolic) {
+  auto res = parseFixture("kgm_012.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "useRet");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "useRet");
+  auto table = buildInterproc(res.tu);
+
+  ExecutorOptions opts;
+  opts.interproc = &table;
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget, opts);
+  ASSERT_EQ(r.paths.size(), 1u);
+  auto it = r.paths[0].vars.find("return");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_FALSE(it->second.isConst());
+  EXPECT_EQ(it->second.expr, "(a + 1)");
+}
+
+TEST(SymExec, InterprocOutArg) {
+  // setP(&x) at statement level: *p = 42 propagates to x.
+  auto res = parseFixture("kgm_012.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "outArg");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "outArg");
+  auto table = buildInterproc(res.tu);
+
+  ExecutorOptions opts;
+  opts.interproc = &table;
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget, opts);
+  ASSERT_EQ(r.paths.size(), 1u);
+  auto x = r.paths[0].vars.find("x");
+  ASSERT_TRUE(x != r.paths[0].vars.end());
+  EXPECT_TRUE(x->second.isConst());
+  EXPECT_EQ(x->second.constVal, 42);
+  auto ret = r.paths[0].vars.find("return");
+  ASSERT_TRUE(ret != r.paths[0].vars.end());
+  EXPECT_EQ(ret->second.constVal, 42);
+}
+
+TEST(SymExec, InterprocCycleGuard) {
+  // cycleA → cycleB → cycleA must not recurse forever: the nested call
+  // stays symbolic.
+  auto res = parseFixture("kgm_012.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "cycleA");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "cycleA");
+  auto table = buildInterproc(res.tu);
+
+  ExecutorOptions opts;
+  opts.interproc = &table;
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget, opts);
+  ASSERT_EQ(r.paths.size(), 1u);
+  auto it = r.paths[0].vars.find("return");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_FALSE(it->second.isConst());
+  // cycleA's return = cycleB's summary; inside it, the nested cycleA
+  // call stays symbolic (single level, no infinite recursion).
+  EXPECT_EQ(it->second.expr, "(cycleA a)");
+}
+
+TEST(SymExec, InterprocDisabledFallsBack) {
+  // No interproc table → "(plus a)" opaque (pre-T-17 behaviour).
+  auto res = parseFixture("kgm_012.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "useRet");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "useRet");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  ASSERT_EQ(r.paths.size(), 1u);
+  auto it = r.paths[0].vars.find("return");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_FALSE(it->second.isConst());
+  EXPECT_EQ(it->second.expr, "(plus a)");
+}
