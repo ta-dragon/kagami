@@ -16,6 +16,7 @@ add_executable(kagami_tests
   int_overflow_test.cpp
   leak_test.cpp
   null_arith_test.cpp
+  null_assign_then_check_test.cpp
   null_forward_test.cpp
   null_returns_test.cpp
   range_test.cpp
