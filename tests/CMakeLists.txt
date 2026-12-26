@@ -3,6 +3,7 @@ add_executable(kagami_tests
   frontend_test.cpp
   ir_test.cpp
   cfg_test.cpp
+  symtab_test.cpp
   samples_test.cpp)
 
 target_link_libraries(kagami_tests PRIVATE

@@ -5,7 +5,8 @@ add_library(kagami_core STATIC
   kagami/analysis/driver.cpp
   kagami/ir/ir.cpp
   kagami/ir/ir_dump.cpp
-  kagami/midend/cfg.cpp)
+  kagami/midend/cfg.cpp
+  kagami/midend/symtab.cpp)
 
 target_include_directories(kagami_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/kagami
