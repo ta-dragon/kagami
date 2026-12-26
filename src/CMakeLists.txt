@@ -17,6 +17,7 @@ add_library(kagami_core STATIC
   kagami/checkers/null_assign_then_check.cpp
   kagami/checkers/null_forward.cpp
   kagami/checkers/null_returns.cpp
+  kagami/checkers/off_by_one.cpp
   kagami/checkers/resource_leak.cpp
   kagami/checkers/uninit_ptr.cpp
   kagami/checkers/uninit_scalar.cpp
