@@ -371,6 +371,49 @@ class Executor {
           return out;
         }
       }
+      // Unary folding (T-15): - ! ~
+      if (v.ops.size() == 1) {
+        SymValue a = evalValue(v.ops[0], vars);
+        if (a.isConst()) {
+          bool ok = false;
+          if (v.text == "-") {
+            out.constVal = -a.constVal;
+            ok = true;
+          } else if (v.text == "!") {
+            out.constVal = a.constVal == 0 ? 1 : 0;
+            ok = true;
+          } else if (v.text == "~") {
+            out.constVal = ~a.constVal;
+            ok = true;
+          }
+          if (ok) {
+            out.kind = SymValue::Kind::Const;
+            out.expr = std::to_string(out.constVal);
+            return out;
+          }
+        }
+      }
+      out.kind = SymValue::Kind::Symbolic;
+      out.expr = midend::valueToString(v);
+      return out;
+    }
+    case midend::Value::Kind::Call: {
+      // Known function summaries (spec 02 §3.7 v0 subset).
+      if (v.text == "malloc" || v.text == "calloc") {
+        out.kind = SymValue::Kind::Symbolic;
+        out.expr = "heap" + std::to_string(++heapCounter_);
+        return out;
+      }
+      if (v.text == "abs" && v.ops.size() == 1) {
+        SymValue a = evalValue(v.ops[0], vars);
+        if (a.isConst()) {
+          out.kind = SymValue::Kind::Const;
+          out.constVal = a.constVal < 0 ? -a.constVal : a.constVal;
+          out.expr = std::to_string(out.constVal);
+          return out;
+        }
+      }
+      // Unknown callee: symbolic rendering "(name args...)".
       out.kind = SymValue::Kind::Symbolic;
       out.expr = midend::valueToString(v);
       return out;
@@ -390,6 +433,7 @@ class Executor {
   const ir::Node& fn_;
   analysis::AnalysisBudget& budget_;
   ExecutorOptions options_;
+  unsigned heapCounter_ = 0; ///< malloc/calloc token counter (T-15)
 };
 
 } // namespace

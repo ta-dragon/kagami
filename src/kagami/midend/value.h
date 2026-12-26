@@ -18,12 +18,12 @@
 namespace kagami::midend {
 
 struct Value {
-  enum class Kind { Literal, Symbol, Op, Index, Member, Cast, Unknown };
+  enum class Kind { Literal, Symbol, Op, Index, Member, Cast, Call, Unknown };
 
   Kind kind = Kind::Unknown;
-  std::string text;               ///< Literal text / Symbol name / Member name
+  std::string text;               ///< Literal / Symbol / Member name / callee
   const ir::Type* type = nullptr; ///< Result type (IR-owned)
-  std::vector<Value> ops;         ///< Operands: Op 1–2, Index 2, Member 1, Cast 1
+  std::vector<Value> ops;         ///< Operands: Op 1–2, Index 2, Member 1, Cast 1, Call args
   int refTarget = -1;             ///< Symbol: DeclRef target node id (-1 unknown)
 };
 

@@ -309,3 +309,84 @@ TEST(SymExec, MergeSameValueConverges) {
   EXPECT_FALSE(r.merged);    // converged duplicate discarded
   EXPECT_EQ(r.integrity, 3); // symbolic branch (n > 0)
 }
+
+// ---------------------------------------------------------------------------
+// T-15: call model v0 (kgm_010.c)
+// ---------------------------------------------------------------------------
+
+TEST(SymExec, CallsMallocHeapToken) {
+  auto res = parseFixture("kgm_010.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "allocFn");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "allocFn");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  ASSERT_EQ(r.paths.size(), 1u);
+  auto it = r.paths[0].vars.find("p");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_FALSE(it->second.isConst());
+  EXPECT_EQ(it->second.expr, "heap1"); // first allocation token
+}
+
+TEST(SymExec, CallsAbsFolding) {
+  auto res = parseFixture("kgm_010.c");
+  ASSERT_TRUE(res.ok) << res.error;
+
+  // abs(-5): unary minus folds to -5, abs summary -> 5.
+  auto cfg = cfgOf(res.tu, "absConstFn");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "absConstFn");
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  ASSERT_EQ(r.paths.size(), 1u);
+  auto it = r.paths[0].vars.find("r");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_TRUE(it->second.isConst());
+  EXPECT_EQ(it->second.constVal, 5);
+
+  // abs(a): symbolic argument -> symbolic "(abs a)".
+  auto cfg2 = cfgOf(res.tu, "absSymFn");
+  ASSERT_TRUE(cfg2);
+  ir::Node* fn2 = findFn(res.tu, "absSymFn");
+  AnalysisBudget budget2;
+  ExecResult r2 = executeFunction(*cfg2, *fn2, budget2);
+  ASSERT_EQ(r2.paths.size(), 1u);
+  auto it2 = r2.paths[0].vars.find("r");
+  ASSERT_TRUE(it2 != r2.paths[0].vars.end());
+  EXPECT_FALSE(it2->second.isConst());
+  EXPECT_EQ(it2->second.expr, "(abs a)");
+}
+
+TEST(SymExec, CallsUnknownCalleeSymbolic) {
+  auto res = parseFixture("kgm_010.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "unknownFn");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "unknownFn");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  ASSERT_EQ(r.paths.size(), 1u);
+  auto it = r.paths[0].vars.find("r");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_FALSE(it->second.isConst());
+  EXPECT_EQ(it->second.expr, "(mylen a)");
+}
+
+TEST(SymExec, CallsDeterminism) {
+  // Heap tokens are per-run deterministic.
+  auto res = parseFixture("kgm_010.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "allocFn");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "allocFn");
+
+  AnalysisBudget b1, b2;
+  ExecResult r1 = executeFunction(*cfg, *fn, b1);
+  ExecResult r2 = executeFunction(*cfg, *fn, b2);
+  ASSERT_EQ(r1.paths.size(), r2.paths.size());
+  EXPECT_EQ(r1.paths[0].vars["p"].expr, r2.paths[0].vars["p"].expr);
+  EXPECT_EQ(r1.paths[0].vars["p"].expr, "heap1");
+}

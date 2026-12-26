@@ -22,6 +22,8 @@ std::string kindName(Value::Kind k) {
     return "member";
   case Value::Kind::Cast:
     return "cast";
+  case Value::Kind::Call:
+    return "call";
   case Value::Kind::Unknown:
     break;
   }
@@ -104,10 +106,32 @@ Value extractValue(const ir::Node& e) {
     if (!e.kids.empty())
       v.ops.push_back(extractOperand(e.kids.front()));
     break;
+  case ir::Node::Kind::Call: {
+    v.kind = Value::Kind::Call;
+    // Callee: first DeclRef child (unwrap transparent wrappers).
+    for (ir::Node* k : e.kids) {
+      const ir::Node* u = unwrapParen(k);
+      if (u && u->kind == ir::Node::Kind::DeclRef) {
+        v.text = u->name;
+        break;
+      }
+    }
+    bool seenCallee = false;
+    for (ir::Node* k : e.kids) {
+      const ir::Node* u = unwrapParen(k);
+      if (!u)
+        continue;
+      if (!seenCallee && u->kind == ir::Node::Kind::DeclRef) {
+        seenCallee = true;
+        continue; // skip callee, args follow
+      }
+      v.ops.push_back(extractValue(*u));
+    }
+    break;
+  }
   case ir::Node::Kind::ParenExpr:
     return extractOperand(&e); // transparent
   case ir::Node::Kind::ImplicitValueInit:
-  case ir::Node::Kind::Call:
   case ir::Node::Kind::SizeOf:
   case ir::Node::Kind::Construct:
   case ir::Node::Kind::InitList:
@@ -146,6 +170,12 @@ std::string valueToString(const Value& v) {
     if (!v.ops.empty())
       return "((" + ir::typeToString(v.type) + ") " + valueToString(v.ops[0]) + ")";
     break;
+  case Value::Kind::Call: {
+    std::string s = "(" + v.text;
+    for (const Value& o : v.ops)
+      s += " " + valueToString(o);
+    return s + ")";
+  }
   case Value::Kind::Unknown:
     break;
   }
