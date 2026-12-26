@@ -108,6 +108,19 @@ struct WorkItem {
   PathState path;
 };
 
+std::string renderValue(const SymValue& v) {
+  return v.isConst() ? std::to_string(v.constVal) : v.expr;
+}
+
+SymValue joinValue(const SymValue& a, const SymValue& b) {
+  if (a == b)
+    return a;
+  SymValue top;
+  top.kind = SymValue::Kind::Symbolic;
+  top.expr = "(" + renderValue(a) + " | " + renderValue(b) + ")";
+  return top;
+}
+
 class Executor {
  public:
   Executor(const midend::Cfg& cfg, const ir::Node& fn, analysis::AnalysisBudget& budget,
@@ -133,6 +146,11 @@ class Executor {
     std::vector<WorkItem> wl;
     wl.push_back({0, std::move(init)});
     bool sawSymbolicBranch = false;
+    bool merged = false;
+    // T-14 join: state arrived at per block; revisits join with it.
+    std::map<unsigned, SymState> arrived;
+    std::map<unsigned, size_t> pathIdx;       // terminal block → paths index
+    std::map<unsigned, unsigned> rejoinCount; // block → join re-executions
 
     while (!wl.empty()) {
       if (result.pathsExplored >= options_.maxPaths) {
@@ -144,11 +162,36 @@ class Executor {
       WorkItem it = std::move(wl.back());
       wl.pop_back();
       ++result.pathsExplored;
+
+      // Revisit: join with the previously arrived state (T-14).
+      auto arr = arrived.find(it.block);
+      if (arr != arrived.end()) {
+        SymState joined = joinStates(arr->second, it.path.vars);
+        if (joined == arr->second)
+          continue; // converged duplicate — nothing new
+        if (rejoinCount[it.block] >= options_.maxRejoins) {
+          result.truncated = true; // join fixed point not reached
+          continue;
+        }
+        ++rejoinCount[it.block];
+        arr->second = joined;
+        it.path.vars = joined;
+        merged = true;
+      } else {
+        arrived[it.block] = it.path.vars;
+      }
+
       execBlock(it.block, it.path);
 
       const midend::CfgBlock& blk = cfg_.blocks[it.block];
       if (blk.succs.empty()) {
-        result.paths.push_back(std::move(it.path));
+        auto pi = pathIdx.find(it.block);
+        if (pi != pathIdx.end()) {
+          result.paths[pi->second].vars = it.path.vars; // update in place
+        } else {
+          pathIdx[it.block] = result.paths.size();
+          result.paths.push_back(std::move(it.path));
+        }
         continue;
       }
       for (const midend::CfgEdge& e : blk.succs) {
@@ -164,15 +207,25 @@ class Executor {
           }
           ++cnt;
         }
-        // Branch fact: condition text + constant-known evaluation.
+        // Branch fact: condition text + constant-known evaluation
+        // (deduplicated by cond+block across re-forks).
         if (!e.cond.empty()) {
-          BranchFact f;
-          f.cond = e.cond;
-          f.block = it.block;
-          f.constKnown = constKnownAt(fn_, e, it.path.vars);
-          if (!f.constKnown)
-            sawSymbolicBranch = true;
-          np.branches.push_back(std::move(f));
+          bool dup = false;
+          for (const BranchFact& bf : it.path.branches) {
+            if (bf.cond == e.cond && bf.block == it.block) {
+              dup = true;
+              break;
+            }
+          }
+          if (!dup) {
+            BranchFact f;
+            f.cond = e.cond;
+            f.block = it.block;
+            f.constKnown = constKnownAt(fn_, e, it.path.vars);
+            if (!f.constKnown)
+              sawSymbolicBranch = true;
+            np.branches.push_back(std::move(f));
+          }
         }
         wl.push_back({e.target, std::move(np)});
       }
@@ -180,6 +233,7 @@ class Executor {
 
     result.steps = budget_.stepsUsed;
     result.budgetExhausted = budget_.exhausted();
+    result.merged = merged;
 
     // v0 integrity (spec 02 §4.2 heuristic):
     //   4 = no symbolic branches followed
@@ -344,6 +398,24 @@ ExecResult executeFunction(const midend::Cfg& cfg, const ir::Node& fn,
                            analysis::AnalysisBudget& budget, const ExecutorOptions& options) {
   Executor ex(cfg, fn, budget, options);
   return ex.run();
+}
+
+bool operator==(const SymValue& a, const SymValue& b) {
+  return a.kind == b.kind && a.constVal == b.constVal && a.expr == b.expr;
+}
+
+SymState joinStates(const SymState& a, const SymState& b) {
+  SymState out;
+  for (const auto& [name, v] : a)
+    out[name] = v;
+  for (const auto& [name, v] : b) {
+    auto it = out.find(name);
+    if (it == out.end())
+      out[name] = v;
+    else
+      it->second = joinValue(it->second, v);
+  }
+  return out;
 }
 
 } // namespace kagami::engine

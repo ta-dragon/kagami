@@ -71,7 +71,7 @@ bad/good は `_bad` / `_good` 接尾辞)。チェッカー回帰は samples/fuzz
 |---|---|---|---|---|---|
 | T-12 | executor スケルトン(ワークリスト + 状態 = symbol→value) | `SymExec.Skeleton`: 直線関数の終端状態(値一致) | T-06 | M | [x] |
 | T-13 | 分岐モデル化 + パス上限(if/else 2 パス、while 反復上限)+ **integrity 算出** v0(§02 4.2: 条件 Store → 推定) | `SymExec.Branches`: パス数・条件制約・integrity 値 | T-12 | M | [x] |
-| T-14 | 状態マージ(join) | `SymExec.Merge`: diamond 合流点 = join(L,R) | T-13 | M | [ ] |
+| T-14 | 状態マージ(join) | `SymExec.Merge`: diamond 合流点 = join(L,R) | T-13 | M | [x] |
 | T-15 | 呼び出しモデル v0(既知関数 summary: malloc/free/strlen/abs) | `SymExec.Calls`: 戻り値伝播・malloc→heap 印 | T-12 | M | [ ] |
 | T-16 | メモリモデル v0(ヒープ object・フィールド・ポインタ追跡) | `SymExec.Memory`: malloc→object、field 格納/読出、free→無効化 | T-15 | M | [ ] |
 | T-17 | 関数間 v0(単一レベル: callee summary の呼出-site 適用) | `SymExec.Interproc`: 戻り値 + out 引数の summary 反映 | T-15 | M | [ ] |

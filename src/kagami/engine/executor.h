@@ -36,8 +36,15 @@ struct SymValue {
   bool isConst() const { return kind == Kind::Const; }
 };
 
+bool operator==(const SymValue& a, const SymValue& b);
+
 /// Deterministic state: ordered map symbol → value.
 using SymState = std::map<std::string, SymValue>;
+
+/// Join two states (T-14): per symbol, equal values keep, differing
+/// values become a symbolic top "(a | b)". Symbols present on only one
+/// side are kept.
+SymState joinStates(const SymState& a, const SymState& b);
 
 /// One evaluated branch condition on a path.
 struct BranchFact {
@@ -56,6 +63,7 @@ struct PathState {
 struct ExecutorOptions {
   size_t maxPaths = 64;           ///< global path/worklist cap
   unsigned maxLoopIterations = 8; ///< per-loop back-edge cap
+  unsigned maxRejoins = 4;        ///< per-block join re-executions (T-14)
 };
 
 struct ExecResult {
@@ -65,6 +73,7 @@ struct ExecResult {
   size_t pathsExplored = 0;
   bool budgetExhausted = false;
   bool truncated = false; ///< path or loop cap hit
+  bool merged = false;    ///< a join changed a state (T-14)
   int integrity = 4;      ///< spec 02 §4.2 (v0 heuristic, see .cpp)
 };
 

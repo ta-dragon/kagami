@@ -160,27 +160,20 @@ TEST(SymExec, BranchPaths) {
   AnalysisBudget budget;
   ExecResult r = executeFunction(*cfg, *fn, budget);
 
-  // if/else: two final paths, r = 1 (then) and r = 2 (else).
-  ASSERT_EQ(r.paths.size(), 2u);
-  bool sawR1 = false, sawR2 = false;
-  for (const PathState& p : r.paths) {
-    auto it = p.vars.find("r");
-    ASSERT_TRUE(it != p.vars.end());
-    ASSERT_TRUE(it->second.isConst());
-    if (it->second.constVal == 1)
-      sawR1 = true;
-    if (it->second.constVal == 2)
-      sawR2 = true;
-  }
-  EXPECT_TRUE(sawR1);
-  EXPECT_TRUE(sawR2);
-  // Branch facts recorded on both paths.
-  for (const PathState& p : r.paths) {
-    ASSERT_FALSE(p.branches.empty());
-  }
+  // if/else forks two paths; the join merges them (T-14) into one final
+  // path with r = (1 | 2).
+  ASSERT_EQ(r.paths.size(), 1u);
+  auto it = r.paths[0].vars.find("r");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_FALSE(it->second.isConst());
+  EXPECT_NE(it->second.expr.find("1"), std::string::npos);
+  EXPECT_NE(it->second.expr.find("2"), std::string::npos);
+  EXPECT_TRUE(r.merged);
+  // Branch facts recorded.
+  ASSERT_FALSE(r.paths[0].branches.empty());
   // Symbolic condition (n > 0) → integrity 3.
   EXPECT_EQ(r.integrity, 3);
-  EXPECT_GE(r.pathsExplored, 3u);
+  EXPECT_GE(r.pathsExplored, 4u); // entry, then, else, after-if ×2
 }
 
 TEST(SymExec, ConstBranchIntegrity4) {
@@ -193,14 +186,15 @@ TEST(SymExec, ConstBranchIntegrity4) {
   AnalysisBudget budget;
   ExecResult r = executeFunction(*cfg, *fn, budget);
 
-  // 40 > 2 is constant-known → integrity stays 4 (both arms explored).
-  ASSERT_EQ(r.paths.size(), 2u);
+  // 40 > 2 is constant-known → integrity stays 4; arms merge (T-14).
+  ASSERT_EQ(r.paths.size(), 1u);
   EXPECT_EQ(r.integrity, 4);
+  auto it = r.paths[0].vars.find("r");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_FALSE(it->second.isConst()); // (1 | 2)
   // The branch fact is marked const-known.
-  for (const PathState& p : r.paths) {
-    ASSERT_FALSE(p.branches.empty());
-    EXPECT_TRUE(p.branches[0].constKnown);
-  }
+  ASSERT_FALSE(r.paths[0].branches.empty());
+  EXPECT_TRUE(r.paths[0].branches[0].constKnown);
 }
 
 TEST(SymExec, LoopIterationCap) {
@@ -218,8 +212,9 @@ TEST(SymExec, LoopIterationCap) {
   EXPECT_EQ(r.integrity, 2);       // symbolic branch + truncation
   EXPECT_LE(r.pathsExplored, 64u); // path cap respected
   EXPECT_FALSE(r.budgetExhausted);
-  // At least the zero-iteration and capped paths exist.
-  EXPECT_GE(r.paths.size(), 2u);
+  // Terminal block state merged across iterations (T-14).
+  EXPECT_GE(r.paths.size(), 1u);
+  EXPECT_TRUE(r.merged);
 }
 
 TEST(SymExec, BranchBudgetCutoff) {
@@ -259,4 +254,58 @@ TEST(SymExec, BranchDeterminism) {
       EXPECT_EQ(v1.expr, it->second.expr);
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// T-14: state merge (join)
+// ---------------------------------------------------------------------------
+
+TEST(SymExec, MergeJoinStatesUnit) {
+  SymValue c1;
+  c1.kind = SymValue::Kind::Const;
+  c1.constVal = 1;
+  c1.expr = "1";
+  SymValue c2;
+  c2.kind = SymValue::Kind::Const;
+  c2.constVal = 2;
+  c2.expr = "2";
+  SymValue sx;
+  sx.kind = SymValue::Kind::Symbolic;
+  sx.expr = "x";
+
+  SymState a{{"r", c1}, {"x", sx}};
+  SymState b{{"r", c2}};
+
+  SymState j = joinStates(a, b);
+  ASSERT_EQ(j.size(), 2u);
+  // r: 1 vs 2 → symbolic top "(1 | 2)".
+  EXPECT_FALSE(j["r"].isConst());
+  EXPECT_EQ(j["r"].expr, "(1 | 2)");
+  // x: only on one side → kept.
+  EXPECT_EQ(j["x"].expr, "x");
+
+  // Identity: joining a state with itself is a no-op.
+  EXPECT_EQ(joinStates(a, a), a);
+  // operator== sanity.
+  EXPECT_TRUE(c1 == c1);
+  EXPECT_FALSE(c1 == c2);
+}
+
+TEST(SymExec, MergeSameValueConverges) {
+  // Both arms assign r = 7 → join converges → no merge, r stays const.
+  auto res = parseFixture("kgm_009.c");
+  ASSERT_TRUE(res.ok) << res.error;
+  auto cfg = cfgOf(res.tu, "sameVals");
+  ASSERT_TRUE(cfg);
+  ir::Node* fn = findFn(res.tu, "sameVals");
+
+  AnalysisBudget budget;
+  ExecResult r = executeFunction(*cfg, *fn, budget);
+  ASSERT_EQ(r.paths.size(), 1u);
+  auto it = r.paths[0].vars.find("r");
+  ASSERT_TRUE(it != r.paths[0].vars.end());
+  EXPECT_TRUE(it->second.isConst());
+  EXPECT_EQ(it->second.constVal, 7);
+  EXPECT_FALSE(r.merged);    // converged duplicate discarded
+  EXPECT_EQ(r.integrity, 3); // symbolic branch (n > 0)
 }

@@ -26,3 +26,12 @@ int loopInt(int n) {
   }
   return s;
 }
+
+int sameVals(int n) {
+  int r;
+  if (n > 0)
+    r = 7;
+  else
+    r = 7;
+  return r;
+}
