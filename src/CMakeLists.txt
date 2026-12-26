@@ -19,6 +19,7 @@ add_library(kagami_core STATIC
   kagami/checkers/null_returns.cpp
   kagami/checkers/off_by_one.cpp
   kagami/checkers/resource_leak.cpp
+  kagami/checkers/truncated_conversion.cpp
   kagami/checkers/uninit_ptr.cpp
   kagami/checkers/uninit_scalar.cpp
   kagami/checkers/use_after_free.cpp
