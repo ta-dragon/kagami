@@ -7,7 +7,9 @@
 // v0 scope: metadata (id/name/kind/category/engine/integrity/impact/
 // defaultEnabled), registration with stable order, id lookup, enable filter.
 // The per-function driver that invokes checkers lands in T-03; checkers
-// are plain virtual classes owned by the registry.
+// are plain virtual classes owned by the registry. T-67 adds an optional
+// whole-TU analyzeTranslationUnit hook; its default empty result preserves
+// the existing per-function behavior.
 
 #pragma once
 
@@ -54,6 +56,15 @@ class Checker {
   /// (T-04). Implementations must not retain the references past the call
   /// (TU lifetime is the caller's).
   virtual std::vector<Defect> analyzeFunction(const ir::Node& fn, AnalysisBudget& budget) = 0;
+
+  /// Whole-TU hook for reachability/lint passes. The default is empty so all
+  /// existing per-function checkers retain the T-03 driver behavior. A TU
+  /// hook returns AnalysisResult rows; the driver merges them into the matching
+  /// per-function result (or appends a TU-only result when budget stopped early).
+  virtual std::vector<AnalysisResult> analyzeTranslationUnit(const ir::TranslationUnit&,
+                                                             AnalysisBudget&) {
+    return {};
+  }
 };
 
 /// Registry: owns checkers, stable registration order, id index,

@@ -8,6 +8,12 @@
 // IR, checker order from the registry (registration order). Stops after
 // the current function once the step budget is exhausted (partial
 // results, spec 02 §7.2).
+//
+// T-67 adds an optional whole-TU hook for lint/reachability checkers. It runs
+// once per TU without consuming the symbolic budget; nonempty AnalysisResult
+// rows are merged into the matching per-function result, or appended when the
+// budget stopped before that function. Existing checkers keep the default
+// empty hook and their original behavior.
 
 #pragma once
 

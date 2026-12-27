@@ -161,7 +161,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 
 | ID | タスク | テスト | 依存 | Size | Status |
 |---|---|---|---|---|---|
-| T-67 | **unusedVariable / unusedFunction**(scan モードでも動作、25 件目の内訳) | fixture: 使用/未使用変数・関数 | T-43 | M | [ ] |
+| T-67 | **unusedVariable / unusedFunction**(scan モードでも動作、25 件目の内訳) | fixture: 使用/未使用変数・関数 | T-43 | M | [x] |
 | T-68 | Style パス予算(フル解析 ≥ 5 倍速度) | bench: style-only vs full 速度比 | T-67 | S | [ ] |
 
 ### E12 — コーパス / 受入

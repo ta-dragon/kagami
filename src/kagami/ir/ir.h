@@ -159,6 +159,9 @@ struct Node {
   std::string stringValue;           ///< String/character literal contents
   int refId = -1;                    ///< DeclRef target node id (-1 = unresolved)
   bool isImplicit = false;           ///< Implicit cast, etc.
+  bool isEntry = false;              ///< Function: known program entry point
+  bool isExported = false;           ///< Function: external/public reachability root
+  bool isInternal = false;           ///< Function: static/anonymous-namespace candidate
 
   const char* kindName() const;
   bool isDecl() const;

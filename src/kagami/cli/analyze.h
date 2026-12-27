@@ -22,8 +22,9 @@
 //     resolution and automatic hunk discovery land later.
 //   - jobs=1 is the deterministic test/default v0 path; 0/N are forwarded to
 //     ParallelOptions for the existing T-55 worker-pool semantics.
-//   - registerDefaultCheckers installs the 23 implemented defect checkers in
-//     a fixed order so the real kagami executable can analyze a fixture dir.
+//   - registerDefaultCheckers installs the 23 defect checkers plus the T-67
+//     unusedVariable/unusedFunction lint pair (25 total) in a fixed order so
+//     the real kagami executable can analyze a fixture dir in scan mode.
 
 #pragma once
 

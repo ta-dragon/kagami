@@ -45,6 +45,7 @@ add_executable(kagami_tests
   uninit_member_test.cpp
   uninit_ptr_test.cpp
   uninit_scalar_test.cpp
+  unused_test.cpp
   use_after_free_test.cpp
   executor_test.cpp
   reach_test.cpp
@@ -137,6 +138,13 @@ set_tests_properties(CliCi.Github PROPERTIES PASS_REGULAR_EXPRESSION "GitHub Act
 add_test(NAME CliCi.Unknown
   COMMAND kagami ci unknown)
 set_tests_properties(CliCi.Unknown PROPERTIES WILL_FAIL TRUE)
+
+# T-67 scan-mode executable smoke: the isolated unused fixture directory.
+add_test(NAME Unused.ScanSmoke
+  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/p1/unused
+          --out ${CMAKE_CURRENT_BINARY_DIR}/unused-scan.json
+          --format json --jobs 1)
+set_tests_properties(Unused.ScanSmoke PROPERTIES PASS_REGULAR_EXPRESSION "3 defects reported")
 
 # T-65 executable serve smoke: one internal request and a usage error.
 add_test(NAME Serve.Smoke

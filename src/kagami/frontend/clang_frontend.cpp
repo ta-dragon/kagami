@@ -634,10 +634,30 @@ class Lowering {
 
   // --- declarations ----------------------------------------------------------
 
+  void setFunctionRole(ir::Node* n, CXCursor c) {
+    const std::string name = n->name;
+    if (name == "main" || name == "WinMain" || name == "DllMain" || name == "SDL_main")
+      n->isEntry = true;
+    switch (clang_getCursorLinkage(c)) {
+    case CXLinkage_External:
+    case CXLinkage_Invalid:
+      // Unknown linkage is conservatively an exported root; static and
+      // anonymous-namespace functions remain whole-TU candidates.
+      n->isExported = true;
+      break;
+    case CXLinkage_Internal:
+    case CXLinkage_NoLinkage:
+    case CXLinkage_UniqueExternal:
+      n->isInternal = true;
+      break;
+    }
+  }
+
   ir::Node* lowerFunction(CXCursor c) {
     auto* n = mk(ir::Node::Kind::Function, c);
     n->name = cxstr(clang_getCursorSpelling(c));
     n->type = lowerType(clang_getCursorType(c));
+    setFunctionRole(n, c);
     declNodes_[c] = n;
     for (CXCursor child : childrenOf(c)) {
       CXCursorKind ck = clang_getCursorKind(child);
@@ -690,6 +710,7 @@ class Lowering {
     auto* n = mk(ir::Node::Kind::Function, c);
     n->name = cxstr(clang_getCursorSpelling(c));
     n->type = lowerType(clang_getCursorType(c));
+    setFunctionRole(n, c);
     declNodes_[c] = n;
     for (CXCursor child : childrenOf(c)) {
       CXCursorKind ck = clang_getCursorKind(child);

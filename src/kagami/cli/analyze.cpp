@@ -1,4 +1,4 @@
-// src/kagami/cli/analyze.cpp — kagami analyze CLI (T-59/T-62/T-63).
+// src/kagami/cli/analyze.cpp — kagami analyze CLI (T-59/T-62/T-63/T-67).
 
 #include "cli/analyze.h"
 
@@ -29,6 +29,8 @@
 #include "checkers/uninit_member.h"
 #include "checkers/uninit_ptr.h"
 #include "checkers/uninit_scalar.h"
+#include "checkers/unused_function.h"
+#include "checkers/unused_variable.h"
 #include "checkers/use_after_free.h"
 
 #include <filesystem>
@@ -303,7 +305,8 @@ bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
       kagami::checkers::SelfAssignmentChecker, kagami::checkers::ShiftProblemChecker,
       kagami::checkers::TruncatedConversionChecker, kagami::checkers::UninitMemberChecker,
       kagami::checkers::UninitPtrChecker, kagami::checkers::UninitScalarChecker,
-      kagami::checkers::UseAfterFreeChecker>(registry);
+      kagami::checkers::UseAfterFreeChecker, kagami::checkers::UnusedVariableChecker,
+      kagami::checkers::UnusedFunctionChecker>(registry);
 }
 
 AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerRegistry& registry) {

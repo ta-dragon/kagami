@@ -51,6 +51,8 @@ add_library(kagami_core STATIC
   kagami/checkers/uninit_member.cpp
   kagami/checkers/uninit_ptr.cpp
   kagami/checkers/uninit_scalar.cpp
+  kagami/checkers/unused_function.cpp
+  kagami/checkers/unused_variable.cpp
   kagami/checkers/use_after_free.cpp
   kagami/engine/executor.cpp
   kagami/ir/ir.cpp
