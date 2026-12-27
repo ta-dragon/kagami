@@ -2,6 +2,7 @@ add_executable(kagami_tests
   analysis_test.cpp
   build_test.cpp
   cli_analyze_test.cpp
+  corpus_test.cpp
   cli_report_test.cpp
   cli_triage_test.cpp
   cdb_test.cpp
@@ -146,6 +147,12 @@ set_tests_properties(CliCi.Github PROPERTIES PASS_REGULAR_EXPRESSION "GitHub Act
 add_test(NAME CliCi.Unknown
   COMMAND kagami ci unknown)
 set_tests_properties(CliCi.Unknown PROPERTIES WILL_FAIL TRUE)
+
+# T-69 labeled corpus runner and deterministic detection/FP rate report.
+add_test(NAME Corpus.RunSmoke
+  COMMAND kagami corpus ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/p1/unused --jobs 1)
+set_tests_properties(Corpus.RunSmoke PROPERTIES
+  PASS_REGULAR_EXPRESSION "expected=3 detected=3 missed=0")
 
 # T-67 scan-mode executable smoke: the isolated unused fixture directory.
 add_test(NAME Unused.ScanSmoke

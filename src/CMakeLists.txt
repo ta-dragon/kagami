@@ -6,6 +6,7 @@ target_include_directories(kagami_sqlite PUBLIC
 add_library(kagami_core STATIC
   kagami/analysis/budget.cpp
   kagami/analysis/checker.cpp
+  kagami/analysis/corpus.cpp
   kagami/analysis/defect.cpp
   kagami/analysis/driver.cpp
   kagami/cli/analyze.cpp

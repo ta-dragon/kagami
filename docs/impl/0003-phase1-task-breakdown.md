@@ -168,7 +168,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 
 | ID | タスク | テスト | 依存 | Size | Status |
 |---|---|---|---|---|---|
-| T-69 | **コーパス ハーネス**(ラベル形式 `.expected` + runner + 検出率/FP 報告) | `Corpus.Rate`: ラベル付き fixture の率計算 | T-22…T-42 | M | [ ] |
+| T-69 | **コーパス ハーネス**(ラベル形式 `.expected` + runner + 検出率/FP 報告) | `Corpus.Rate`: ラベル付き fixture の率計算 | T-22…T-42 | M | [x] |
 | T-70 | **コーパス作成 ≥ 400 件**(E6 fixture + 手書き + 既知 defect サンプル) | `Corpus.Seed`: 件数 + ラベル検証 | T-69 | M | [ ] |
 | T-71 | 受入実行(実 2 プロジェクト ≤ 15 分、増分 ≤ 60 秒) | bench スクリプト + 記録値(roadmap 基準) | 全 | M | [ ] |
 

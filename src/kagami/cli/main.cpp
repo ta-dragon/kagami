@@ -5,6 +5,7 @@
 //   kagami ci <github|jenkins|azure|gitlab>
 //   kagami parse <file> [clang args...] [options]
 
+#include "analysis/corpus.h"
 #include "cli/analyze.h"
 #include "cli/report.h"
 #include "cli/triage.h"
@@ -77,6 +78,7 @@ void printUsage() {
                "Usage:\n"
                "  kagami version\n"
                "  kagami analyze <DIR> --out <PATH> [--format json|html|sarif]\n"
+               "  kagami corpus <DIR> [--jobs N]\n"
                "  kagami report [snapshot-id] --db <PATH> --out <PATH>\n"
                "  kagami snapshot list|show|delete|export ...\n"
                "  kagami diff <BASE...TARGET> [--format table|json]\n"
@@ -120,6 +122,14 @@ void printAnalyzeUsage() {
                "  --extension <EXT>    additional TU extension (repeatable)\n"
                "  --clang-arg <ARG>    forwarded frontend argument (repeatable)\n"
                "  --help, -h           this message\n";
+}
+
+void printCorpusUsage() {
+  std::cout << "Usage:\n"
+               "  kagami corpus <DIR> [--jobs N]\n"
+               "\n"
+               "Labels: <source>.expected, one '<checker-id> <line>' per line.\n"
+               "Output: deterministic expected/detected/missed/FP rate summary.\n";
 }
 
 void printServeUsage() {
@@ -246,6 +256,64 @@ bool parseDiffHunkArg(const std::string& text, cli::DiffHunk& hunk, bool functio
   hunk.startLine = startLine;
   hunk.endLine = endLine;
   return true;
+}
+
+int cmdCorpus(int argc, char** argv) {
+  backend::ParallelOptions options;
+  options.jobs = 1; // deterministic test/default; --jobs 0/N selects workers
+  auto nextValue = [&](int& i, const std::string& option, std::string& value) {
+    if (i + 1 >= argc) {
+      std::cerr << "kagami corpus: missing value for " << option << "\n";
+      return false;
+    }
+    value = argv[++i];
+    return true;
+  };
+
+  for (int i = 2; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      printCorpusUsage();
+      return 0;
+    }
+    if (arg == "--dir" || arg == "--scan") {
+      if (!nextValue(i, arg, options.dir))
+        return 3;
+    } else if (arg == "--jobs") {
+      std::string value;
+      if (!nextValue(i, arg, value))
+        return 3;
+      unsigned parsed = 0;
+      if (!parseJobsArg(value.c_str(), parsed)) {
+        std::cerr << "kagami corpus: invalid --jobs: " << value << "\n";
+        return 3;
+      }
+      options.jobs = parsed;
+    } else if (!arg.empty() && arg[0] != '-' && options.dir.empty()) {
+      options.dir = arg;
+    } else {
+      std::cerr << "kagami corpus: unknown option/argument '" << arg << "'\n";
+      return 3;
+    }
+  }
+  if (options.dir.empty()) {
+    std::cerr << "kagami corpus: scan directory required\n";
+    return 3;
+  }
+
+  analysis::CheckerRegistry registry;
+  if (!cli::registerDefaultCheckers(registry)) {
+    std::cerr << "kagami corpus: cannot register default checkers\n";
+    return 2;
+  }
+  analysis::DriverOptions driver;
+  auto result = analysis::runCorpus(options, registry, driver);
+  if (!result.error.empty()) {
+    std::cerr << "kagami corpus: " << result.error << "\n";
+    return 2;
+  }
+  std::cout << result.rate.summary() << "\n";
+  return 0;
 }
 
 int cmdAnalyze(int argc, char** argv) {
@@ -1037,6 +1105,9 @@ int main(int argc, char** argv) {
   }
   if (cmd == "parse") {
     return cmdParse(argc, argv);
+  }
+  if (cmd == "corpus") {
+    return cmdCorpus(argc, argv);
   }
   if (cmd == "analyze") {
     return cmdAnalyze(argc, argv);

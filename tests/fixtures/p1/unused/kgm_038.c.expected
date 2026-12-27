@@ -1,0 +1,6 @@
+# T-69 corpus labels for kgm_038.c.
+# Format: <checker-id> <positive-line>; blank lines and # comments are ignored.
+# The used/good functions intentionally have no expected labels.
+KGM-STY-001 9
+KGM-STY-001 14
+KGM-STY-003 27
