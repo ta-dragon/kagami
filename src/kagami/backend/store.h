@@ -51,6 +51,17 @@ struct DefectRecord {
   int occurrenceCount = 1;
 };
 
+struct CompilationUnitRecord {
+  std::string id;
+  std::string snapshotId;
+  std::string sourcePath;
+  std::string language;
+  std::string standard; ///< spec column "std"
+  std::string command;
+  std::string contentHash;
+  std::string diagJson;
+};
+
 struct SuppressionRecord {
   std::string id;
   std::string projectId;
@@ -81,6 +92,9 @@ class Store {
   std::vector<SnapshotRecord> listSnapshots();
   std::vector<DefectRecord> listDefects(const std::string& snapshotId = "");
   std::vector<std::string> listTables();
+
+  bool insertCompilationUnit(const CompilationUnitRecord& record);
+  std::vector<CompilationUnitRecord> listCompilationUnits(const std::string& snapshotId = "");
 
   bool insertSuppression(const SuppressionRecord& record);
   std::vector<SuppressionRecord> listSuppressions();
