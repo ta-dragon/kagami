@@ -136,14 +136,158 @@ bool parseQuery(const std::string& query, ApiOptions& options, std::string& erro
   return true;
 }
 
-HttpResult apiHttp(const std::string& path, const std::string& query, backend::Store& store,
-                   analysis::CheckerRegistry& registry) {
-  ApiOptions options;
-  options.path = path;
-  std::string queryError;
-  if (!parseQuery(query, options, queryError))
-    return failure(400, queryError);
-  auto result = api(store, registry, options);
+void skipJsonWhitespace(const std::string& text, size_t& position) {
+  while (position < text.size()) {
+    const char c = text[position];
+    if (c != ' ' && c != '\t' && c != '\r' && c != '\n')
+      break;
+    ++position;
+  }
+}
+
+int hexDigit(char c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F')
+    return c - 'A' + 10;
+  return -1;
+}
+
+bool parseJsonString(const std::string& text, size_t& position, std::string& value) {
+  skipJsonWhitespace(text, position);
+  if (position >= text.size() || text[position] != '"')
+    return false;
+  ++position;
+  value.clear();
+  while (position < text.size()) {
+    const char c = text[position++];
+    if (c == '"')
+      return true;
+    if (c != '\\') {
+      value += c;
+      continue;
+    }
+    if (position >= text.size())
+      return false;
+    const char escape = text[position++];
+    switch (escape) {
+    case '"':
+      value += '"';
+      break;
+    case '\\':
+      value += '\\';
+      break;
+    case '/':
+      value += '/';
+      break;
+    case 'b':
+      value += '\b';
+      break;
+    case 'f':
+      value += '\f';
+      break;
+    case 'n':
+      value += '\n';
+      break;
+    case 'r':
+      value += '\r';
+      break;
+    case 't':
+      value += '\t';
+      break;
+    case 'u': {
+      if (position + 4 > text.size())
+        return false;
+      unsigned code = 0;
+      for (int i = 0; i < 4; ++i) {
+        const int digit = hexDigit(text[position++]);
+        if (digit < 0)
+          return false;
+        code = code * 16 + static_cast<unsigned>(digit);
+      }
+      if (code <= 0x7f)
+        value += static_cast<char>(code);
+      else
+        value += '?'; // v0 JSON string subset is ASCII
+      break;
+    }
+    default:
+      return false;
+    }
+  }
+  return false;
+}
+
+bool parsePatchBody(const std::string& body, ApiOptions& options, std::string& error) {
+  size_t position = 0;
+  skipJsonWhitespace(body, position);
+  if (position >= body.size() || body[position] != '{') {
+    error = "invalid PATCH body";
+    return false;
+  }
+  ++position;
+  skipJsonWhitespace(body, position);
+  if (position < body.size() && body[position] == '}') {
+    ++position;
+    skipJsonWhitespace(body, position);
+    if (position == body.size())
+      return true; // api reports the required state error
+    error = "invalid PATCH body";
+    return false;
+  }
+
+  for (;;) {
+    std::string key;
+    if (!parseJsonString(body, position, key)) {
+      error = "invalid PATCH body";
+      return false;
+    }
+    skipJsonWhitespace(body, position);
+    if (position >= body.size() || body[position] != ':') {
+      error = "invalid PATCH body";
+      return false;
+    }
+    ++position;
+    std::string value;
+    if (!parseJsonString(body, position, value)) {
+      error = "invalid PATCH body";
+      return false;
+    }
+    if (key == "state")
+      options.state = value;
+    else if (key == "comment")
+      options.comment = value;
+    else if (key == "expires")
+      options.expires = value;
+    else {
+      error = "unknown PATCH field: " + key;
+      return false;
+    }
+    skipJsonWhitespace(body, position);
+    if (position >= body.size()) {
+      error = "invalid PATCH body";
+      return false;
+    }
+    if (body[position] == ',') {
+      ++position;
+      continue;
+    }
+    if (body[position] != '}') {
+      error = "invalid PATCH body";
+      return false;
+    }
+    ++position;
+    skipJsonWhitespace(body, position);
+    if (position == body.size())
+      return true;
+    error = "invalid PATCH body";
+    return false;
+  }
+}
+
+HttpResult apiResultHttp(const ApiResult& result) {
   HttpResult out;
   out.httpStatus = result.httpStatus;
   if (result.exitCode == 0) {
@@ -155,6 +299,16 @@ HttpResult apiHttp(const std::string& path, const std::string& query, backend::S
     out.error = result.error;
   }
   return out;
+}
+
+HttpResult apiHttp(const std::string& path, const std::string& query, backend::Store& store,
+                   analysis::CheckerRegistry& registry) {
+  ApiOptions options;
+  options.path = path;
+  std::string queryError;
+  if (!parseQuery(query, options, queryError))
+    return failure(400, queryError);
+  return apiResultHttp(api(store, registry, options));
 }
 
 HttpResult staticPage(const std::string& path, const std::string& query, backend::Store& store,
@@ -281,14 +435,45 @@ bool sendAll(SocketHandle socket, const std::string& data) {
   return true;
 }
 
+size_t requestContentLength(const std::string& headers) {
+  const std::string key = "Content-Length:";
+  size_t position = headers.find(key);
+  if (position == std::string::npos)
+    return 0;
+  position += key.size();
+  while (position < headers.size() && (headers[position] == ' ' || headers[position] == '\t'))
+    ++position;
+  const size_t end = headers.find("\r\n", position);
+  std::string value =
+      headers.substr(position, end == std::string::npos ? std::string::npos : end - position);
+  while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r'))
+    value.pop_back();
+  const size_t first = value.find_first_not_of(" \t");
+  if (first != std::string::npos)
+    value = value.substr(first);
+  size_t length = 0;
+  if (!parseSizeValue(value, length))
+    return 0;
+  return length;
+}
+
 std::string readRequest(SocketHandle socket) {
   std::string request;
   char buffer[1024];
-  while (request.find("\r\n\r\n") == std::string::npos && request.size() < 65536) {
+  while (request.size() < 65536) {
     const auto received = recv(socket, buffer, sizeof(buffer), 0);
     if (received <= 0)
       break;
     request.append(buffer, static_cast<size_t>(received));
+    const size_t headerEnd = request.find("\r\n\r\n");
+    if (headerEnd == std::string::npos)
+      continue;
+    const size_t bodyStart = headerEnd + 4;
+    const size_t length = requestContentLength(request.substr(0, headerEnd));
+    if (length > 65536 || bodyStart > 65536 - length)
+      break; // v0 request cap
+    if (request.size() >= bodyStart + length)
+      break;
   }
   return request;
 }
@@ -324,11 +509,14 @@ HttpResult handleConnection(SocketHandle socket, backend::Store& store,
     method = request.substr(0, firstSpace);
     target = request.substr(firstSpace + 1, secondSpace - firstSpace - 1);
   }
+  const size_t headerEnd = request.find("\r\n\r\n");
+  const std::string body =
+      headerEnd == std::string::npos ? std::string() : request.substr(headerEnd + 4);
   HttpResult result;
-  if (method != "GET")
-    result = failure(400, "only GET is supported in v0");
+  if (method != "GET" && method != "PATCH")
+    result = failure(400, "only GET and PATCH are supported in v0");
   else
-    result = handleGet(target, store, registry);
+    result = handleRequest(method, target, body, store, registry);
   rawResponse = httpResponse(result);
   const bool sent = sendAll(socket, rawResponse);
   closeSocket(socket);
@@ -352,12 +540,46 @@ HttpResult handleGet(const std::string& target, backend::Store& store,
   return staticPage(path, query, store, registry);
 }
 
+HttpResult handleRequest(const std::string& method, const std::string& target,
+                         const std::string& body, backend::Store& store,
+                         analysis::CheckerRegistry& registry) {
+  if (method == "GET")
+    return handleGet(target, store, registry);
+  if (method != "PATCH")
+    return failure(400, "only GET and PATCH are supported in v0");
+  if (target.empty() || target[0] != '/')
+    return failure(400, "request target must start with /");
+  const size_t queryPosition = target.find('?');
+  const std::string path = target.substr(0, queryPosition);
+  const std::string query =
+      queryPosition == std::string::npos ? std::string() : target.substr(queryPosition + 1);
+  if (!query.empty())
+    return failure(400, "PATCH query is not supported in v0");
+  const std::string prefix = "/api/defects/";
+  if (path.rfind(prefix, 0) != 0)
+    return failure(404, "unknown API path: " + path);
+
+  ApiOptions options;
+  options.method = "PATCH";
+  options.path = path;
+  std::string parseError;
+  if (!parsePatchBody(body, options, parseError))
+    return failure(400, parseError);
+  return apiResultHttp(api(store, registry, options));
+}
+
 ServeResult serve(backend::Store& store, analysis::CheckerRegistry& registry,
                   const ServeOptions& options) {
   if (options.port > 65535) {
     ServeResult out;
     out.exitCode = 3;
     out.error = "invalid port";
+    return out;
+  }
+  if (options.once && options.method != "GET" && options.method != "PATCH") {
+    ServeResult out;
+    out.exitCode = 3;
+    out.error = "only GET and PATCH are supported in v0";
     return out;
   }
   if (options.once && (options.requestPath.empty() || options.requestPath[0] != '/')) {
@@ -448,8 +670,15 @@ ServeResult serve(backend::Store& store, analysis::CheckerRegistry& registry,
       out.error = "cannot connect internal client";
       return out;
     }
-    const std::string request =
-        "GET " + options.requestPath + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    std::string request = options.method + " " + options.requestPath +
+                          " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n";
+    if (options.method == "PATCH") {
+      request += "Content-Type: application/json\r\nContent-Length: " +
+                 std::to_string(options.requestBody.size()) + "\r\n";
+    }
+    request += "\r\n";
+    if (options.method == "PATCH")
+      request += options.requestBody;
     if (!sendAll(client, request)) {
       closeSocket(client);
       closeSocket(listener);

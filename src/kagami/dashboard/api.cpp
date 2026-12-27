@@ -2,6 +2,8 @@
 
 #include "dashboard/api.h"
 
+#include "cli/triage.h"
+
 #include <algorithm>
 #include <utility>
 #include <vector>
@@ -135,6 +137,43 @@ bool validImpact(const std::string& impact) {
   return impact == "High" || impact == "Medium" || impact == "Low";
 }
 
+ApiResult patchDefect(backend::Store& store, const ApiOptions& options) {
+  if (options.id.empty() || options.state.empty())
+    return failure(3, 400, "defect id and state required");
+  if (!validState(options.state))
+    return failure(3, 400, "unknown state: " + options.state);
+
+  cli::TriageOptions triageOptions;
+  triageOptions.command = "set";
+  triageOptions.selector = options.id;
+  triageOptions.state = options.state;
+  triageOptions.comment = options.comment;
+  triageOptions.expires = options.expires;
+  triageOptions.actor = "api";
+  auto result = cli::triage(store, triageOptions);
+  if (result.exitCode != 0) {
+    int status = 500;
+    if (result.exitCode == 3)
+      status = 400;
+    else if (result.error.find("defect not found") != std::string::npos)
+      status = 404;
+    return failure(result.exitCode, status, result.error);
+  }
+
+  store.error.clear();
+  auto rows = store.listDefects();
+  if (!store.error.empty())
+    return failure(2, 500, store.error);
+  for (const backend::DefectRecord& row : rows) {
+    if (row.id == options.id || row.fingerprint == options.id) {
+      ApiResult out;
+      out.output = defectJson(row);
+      return out;
+    }
+  }
+  return failure(2, 500, "defect not found after triage: " + options.id);
+}
+
 bool hasDefectOnlyOptions(const ApiOptions& options) {
   return !options.impact.empty() || !options.state.empty() || !options.checker.empty() ||
          !options.pack.empty() || !options.file.empty() || !options.cwe.empty() ||
@@ -224,10 +263,21 @@ ApiResult rules(analysis::CheckerRegistry& registry, const ApiOptions& options) 
 
 ApiResult api(backend::Store& store, analysis::CheckerRegistry& registry,
               const ApiOptions& options) {
-  if (options.method != "GET")
-    return failure(3, 400, "only GET is supported in v0");
   if (options.path.empty())
     return failure(3, 400, "api path required");
+  if (options.method == "PATCH") {
+    const std::string prefix = "/api/defects/";
+    if (options.path.rfind(prefix, 0) == 0) {
+      if (options.path.size() <= prefix.size())
+        return failure(3, 400, "defect id required");
+      ApiOptions patch = options;
+      patch.id = options.path.substr(prefix.size());
+      return patchDefect(store, patch);
+    }
+    return failure(3, 404, "unknown API path: " + options.path);
+  }
+  if (options.method != "GET")
+    return failure(3, 400, "only GET is supported in v0");
   if (options.path == "/api/defects")
     return defects(store, options);
   if (options.path == "/api/snapshots")

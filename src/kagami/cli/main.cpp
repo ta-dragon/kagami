@@ -129,6 +129,8 @@ void printServeUsage() {
                "  --port <N>           listen port (default: 8710; 0 = ephemeral test port)\n"
                "  --open               open the local dashboard in a browser\n"
                "  --once               handle one internal request and exit (test hook)\n"
+               "  --method <GET|PATCH>  once-mode HTTP method (default: GET)\n"
+               "  --request-body <JSON> once-mode PATCH JSON body\n"
                "  --request-path <PATH>  once-mode request target (default: /)\n"
                "  --db <PATH>          SQLite store (default :memory:)\n"
                "  --help, -h           this message\n";
@@ -855,6 +857,12 @@ int cmdServe(int argc, char** argv) {
       options.openBrowser = true;
     } else if (arg == "--once") {
       options.once = true;
+    } else if (arg == "--method") {
+      if (!nextArg(i, argc, argv, arg, options.method))
+        return 3;
+    } else if (arg == "--request-body") {
+      if (!nextArg(i, argc, argv, arg, options.requestBody))
+        return 3;
     } else if (arg == "--request-path") {
       if (!nextArg(i, argc, argv, arg, options.requestPath))
         return 3;

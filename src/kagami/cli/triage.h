@@ -31,13 +31,14 @@
 namespace kagami::cli {
 
 struct TriageOptions {
-  std::string command;  ///< list | set | log
-  std::string selector; ///< defect id or fingerprint for set/log
-  std::string state;    ///< new|confirmed|fp|fixed|deferred
-  std::string checker;  ///< triage list checker filter
-  std::string impact;   ///< triage list High|Medium|Low filter
-  std::string comment;  ///< triage set comment (stored in triage_log)
-  std::string expires;  ///< v0: displayed but expiry evaluation lands later
+  std::string command;       ///< list | set | log
+  std::string selector;      ///< defect id or fingerprint for set/log
+  std::string state;         ///< new|confirmed|fp|fixed|deferred
+  std::string checker;       ///< triage list checker filter
+  std::string impact;        ///< triage list High|Medium|Low filter
+  std::string comment;       ///< triage set comment (stored in triage_log)
+  std::string expires;       ///< v0: displayed but expiry evaluation lands later
+  std::string actor = "cli"; ///< v0 actor label: cli or api; empty defaults to cli
 };
 
 struct TriageResult {

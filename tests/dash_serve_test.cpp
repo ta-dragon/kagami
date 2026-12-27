@@ -1,5 +1,6 @@
 // tests/dash_serve_test.cpp — kagami serve + static dashboard (T-65).
 
+#include "cli/triage.h"
 #include "dashboard/serve.h"
 
 #include <gtest/gtest.h>
@@ -192,4 +193,163 @@ TEST(Dash, Serve) {
   auto badPath = serve(store, registry, badPathOptions);
   EXPECT_EQ(badPath.exitCode, 3);
   EXPECT_EQ(badPath.error, "request path must start with /");
+}
+
+TEST(Dash, Triage) {
+  Store store;
+  ASSERT_TRUE(store.open()) << store.error;
+  ASSERT_TRUE(store.insertDefect(makeServeDefect("df-a", "Low", "new"))) << store.error;
+  CheckerRegistry registry;
+
+  // CLI -> API: the CLI transaction is visible through the API and its log
+  // retains the CLI actor rather than being rewritten by the API.
+  cli::TriageOptions cliSet;
+  cliSet.command = "set";
+  cliSet.selector = "df-a";
+  cliSet.state = "confirmed";
+  cliSet.comment = "cli review";
+  auto cliResult = cli::triage(store, cliSet);
+  EXPECT_EQ(cliResult.exitCode, 0) << cliResult.error;
+  auto rows = store.listDefects();
+  ASSERT_EQ(rows.size(), 1u) << store.error;
+  EXPECT_EQ(rows[0].state, "confirmed");
+  auto logs = store.listTriageLogs();
+  ASSERT_EQ(logs.size(), 1u) << store.error;
+  EXPECT_EQ(logs[0].actor, "cli");
+  EXPECT_EQ(logs[0].toState, "confirmed");
+  EXPECT_TRUE(logs[0].at.empty());
+
+  ApiOptions patch;
+  patch.method = "PATCH";
+  patch.path = "/api/defects/df-a";
+  patch.state = "fixed";
+  patch.comment = "api review";
+  patch.expires = "2027-01-01";
+  auto apiPatch = api(store, registry, patch);
+  EXPECT_EQ(apiPatch.exitCode, 0) << apiPatch.error;
+  EXPECT_EQ(apiPatch.httpStatus, 200);
+  EXPECT_NE(apiPatch.output.find("\"state\":\"fixed\""), std::string::npos);
+  rows = store.listDefects();
+  ASSERT_EQ(rows.size(), 1u) << store.error;
+  EXPECT_EQ(rows[0].state, "fixed");
+  logs = store.listTriageLogs();
+  ASSERT_EQ(logs.size(), 2u) << store.error;
+  bool foundApiLog = false;
+  for (const TriageRecord& log : logs) {
+    if (log.actor == "api") {
+      foundApiLog = true;
+      EXPECT_EQ(log.defectId, "df-a");
+      EXPECT_EQ(log.toState, "fixed");
+      EXPECT_NE(log.comment.find("api review"), std::string::npos);
+      EXPECT_NE(log.comment.find("expires=2027-01-01"), std::string::npos);
+      EXPECT_TRUE(log.at.empty());
+    }
+  }
+  EXPECT_TRUE(foundApiLog);
+
+  // API -> CLI: a CLI list sees the state written by the API PATCH.
+  auto apiGet = handleGet("/api/defects?state=fixed", store, registry);
+  EXPECT_EQ(apiGet.httpStatus, 200);
+  EXPECT_NE(apiGet.body.find("\"id\":\"df-a\""), std::string::npos);
+  cli::TriageOptions cliList;
+  cliList.command = "list";
+  cliList.state = "fixed";
+  auto cliListResult = cli::triage(store, cliList);
+  EXPECT_EQ(cliListResult.exitCode, 0) << cliListResult.error;
+  EXPECT_NE(cliListResult.output.find("df-a"), std::string::npos);
+
+  // CLI -> API again: a second CLI transition is visible through the API.
+  cliSet.state = "deferred";
+  cliSet.comment = "cli again";
+  auto cliAgain = cli::triage(store, cliSet);
+  EXPECT_EQ(cliAgain.exitCode, 0) << cliAgain.error;
+  auto deferredGet = handleGet("/api/defects?state=deferred", store, registry);
+  EXPECT_EQ(deferredGet.httpStatus, 200);
+  EXPECT_NE(deferredGet.body.find("\"id\":\"df-a\""), std::string::npos);
+
+  // Real HTTP PATCH: the request body is parsed, the shared triage transaction
+  // runs with actor=api, and both CLI and API observe the resulting state.
+  ServeOptions httpOptions = onceOptions("/api/defects/df-a");
+  httpOptions.method = "PATCH";
+  httpOptions.requestBody = R"({"state":"fp","comment":"http api","expires":"2027-02-01"})";
+  auto httpPatch = serve(store, registry, httpOptions);
+  EXPECT_EQ(httpPatch.exitCode, 0) << httpPatch.error;
+  EXPECT_NE(httpPatch.port, 0u);
+  EXPECT_NE(httpPatch.output.find("HTTP/1.1 200 OK"), std::string::npos);
+  EXPECT_NE(httpPatch.output.find("application/json"), std::string::npos);
+  EXPECT_NE(httpPatch.output.find("\"state\":\"fp\""), std::string::npos);
+  rows = store.listDefects();
+  ASSERT_EQ(rows.size(), 1u) << store.error;
+  EXPECT_EQ(rows[0].state, "fp");
+  auto fpGet = handleGet("/api/defects?state=fp", store, registry);
+  EXPECT_EQ(fpGet.httpStatus, 200);
+  EXPECT_NE(fpGet.body.find("\"id\":\"df-a\""), std::string::npos);
+  cliList.state = "fp";
+  auto cliFp = cli::triage(store, cliList);
+  EXPECT_EQ(cliFp.exitCode, 0) << cliFp.error;
+  EXPECT_NE(cliFp.output.find("df-a"), std::string::npos);
+  logs = store.listTriageLogs();
+  ASSERT_EQ(logs.size(), 4u) << store.error;
+  bool foundHttpApiLog = false;
+  for (const TriageRecord& log : logs) {
+    if (log.actor == "api" && log.toState == "fp") {
+      foundHttpApiLog = true;
+      EXPECT_NE(log.comment.find("http api"), std::string::npos);
+      EXPECT_NE(log.comment.find("expires=2027-02-01"), std::string::npos);
+      EXPECT_TRUE(log.at.empty());
+    }
+  }
+  EXPECT_TRUE(foundHttpApiLog);
+
+  // PATCH validation and HTTP mapping errors.
+  ApiOptions badPatch = patch;
+  badPatch.state = "bogus";
+  auto badPatchResult = api(store, registry, badPatch);
+  EXPECT_EQ(badPatchResult.exitCode, 3);
+  EXPECT_EQ(badPatchResult.httpStatus, 400);
+  EXPECT_EQ(badPatchResult.error, "unknown state: bogus");
+
+  ApiOptions missingState;
+  missingState.method = "PATCH";
+  missingState.path = "/api/defects/df-a";
+  auto missingStateResult = api(store, registry, missingState);
+  EXPECT_EQ(missingStateResult.exitCode, 3);
+  EXPECT_EQ(missingStateResult.httpStatus, 400);
+  EXPECT_EQ(missingStateResult.error, "defect id and state required");
+
+  ApiOptions missingId;
+  missingId.method = "PATCH";
+  missingId.path = "/api/defects/";
+  missingId.state = "fixed";
+  auto missingIdResult = api(store, registry, missingId);
+  EXPECT_EQ(missingIdResult.exitCode, 3);
+  EXPECT_EQ(missingIdResult.httpStatus, 400);
+  EXPECT_EQ(missingIdResult.error, "defect id required");
+
+  ApiOptions notFound = patch;
+  notFound.path = "/api/defects/no-such";
+  auto notFoundResult = api(store, registry, notFound);
+  EXPECT_EQ(notFoundResult.exitCode, 2);
+  EXPECT_EQ(notFoundResult.httpStatus, 404);
+  EXPECT_NE(notFoundResult.error.find("defect not found"), std::string::npos);
+
+  Store closed;
+  auto closedPatch = api(closed, registry, patch);
+  EXPECT_EQ(closedPatch.exitCode, 2);
+  EXPECT_EQ(closedPatch.httpStatus, 500);
+  EXPECT_NE(closedPatch.error.find("not open"), std::string::npos);
+
+  auto invalidBody = handleRequest("PATCH", "/api/defects/df-a", "not json", store, registry);
+  EXPECT_EQ(invalidBody.httpStatus, 400);
+  EXPECT_EQ(invalidBody.body, "invalid PATCH body");
+  auto unknownField = handleRequest("PATCH", "/api/defects/df-a",
+                                    R"({"state":"fixed","other":"x"})", store, registry);
+  EXPECT_EQ(unknownField.httpStatus, 400);
+  EXPECT_NE(unknownField.body.find("unknown PATCH field: other"), std::string::npos);
+  auto emptyBody = handleRequest("PATCH", "/api/defects/df-a", "{}", store, registry);
+  EXPECT_EQ(emptyBody.httpStatus, 400);
+  EXPECT_EQ(emptyBody.body, "defect id and state required");
+  auto badMethod = handleRequest("POST", "/api/defects/df-a", "", store, registry);
+  EXPECT_EQ(badMethod.httpStatus, 400);
+  EXPECT_EQ(badMethod.body, "only GET and PATCH are supported in v0");
 }

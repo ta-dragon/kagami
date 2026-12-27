@@ -87,7 +87,7 @@ bool updateTriage(backend::Store& store, const backend::DefectRecord& row,
   log.defectId = row.id.empty() ? row.fingerprint : row.id;
   log.fromState = row.state;
   log.toState = options.state;
-  log.actor = "cli";
+  log.actor = options.actor.empty() ? "cli" : options.actor;
   log.comment = options.comment;
   if (!options.expires.empty()) {
     if (!log.comment.empty())

@@ -146,6 +146,16 @@ add_test(NAME Serve.UsageError
   COMMAND kagami serve --port 70000 --once)
 set_tests_properties(Serve.UsageError PROPERTIES WILL_FAIL TRUE)
 
+# T-66 executable PATCH smoke: request body parsing and method validation.
+add_test(NAME Serve.PatchSmoke
+  COMMAND kagami serve --port 0 --once --method PATCH
+          --request-path /api/defects/df-a --request-body "{}" --db :memory:)
+set_tests_properties(Serve.PatchSmoke PROPERTIES
+  PASS_REGULAR_EXPRESSION "defect id and state required")
+add_test(NAME Serve.PatchMethodError
+  COMMAND kagami serve --port 0 --once --method POST --request-path /)
+set_tests_properties(Serve.PatchMethodError PROPERTIES WILL_FAIL TRUE)
+
 # T-60 Store-backed command dispatch smoke tests.
 add_test(NAME CliStore.ReportSuccess
   COMMAND kagami report --db :memory: --format json
