@@ -63,6 +63,8 @@ void canonicalize(Report& report) {
 
 } // namespace
 
+void canonicalizeReport(Report& report) { canonicalize(report); }
+
 Report makeReport(const std::vector<analysis::AnalysisResult>& input,
                   const ReportOptions& options) {
   Report out;
@@ -84,7 +86,7 @@ Report makeReport(const std::vector<analysis::AnalysisResult>& input,
     // Keep empty function results: T-03's empty AnalysisResult contract.
     out.results.push_back(std::move(result));
   }
-  canonicalize(out);
+  canonicalizeReport(out);
   return out;
 }
 
@@ -112,7 +114,7 @@ Report makeReport(backend::Store& store, const ReportOptions& options) {
   }
   if (!rows.empty())
     out.results.push_back(std::move(flat)); // one flat Store subset result
-  canonicalize(out);
+  canonicalizeReport(out);
   return out;
 }
 

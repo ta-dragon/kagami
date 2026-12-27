@@ -30,6 +30,7 @@ add_executable(kagami_tests
   off_by_one_test.cpp
   parallel_test.cpp
   range_test.cpp
+  report_html_test.cpp
   report_json_test.cpp
   report_sarif_test.cpp
   resource_leak_test.cpp

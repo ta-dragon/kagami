@@ -45,6 +45,9 @@ struct Report {
   std::string error;
 };
 
+/// Canonicalize a Report copy for JSON/SARIF/HTML report backends.
+void canonicalizeReport(Report& report);
+
 Report makeReport(const std::vector<analysis::AnalysisResult>& input,
                   const ReportOptions& options = {});
 
