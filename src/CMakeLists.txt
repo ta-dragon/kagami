@@ -10,6 +10,7 @@ add_library(kagami_core STATIC
   kagami/analysis/driver.cpp
   kagami/backend/fingerprint.cpp
   kagami/backend/snapshot.cpp
+  kagami/backend/suppress.cpp
   kagami/backend/store.cpp
   kagami/capture/build.cpp
   kagami/capture/cdb.cpp

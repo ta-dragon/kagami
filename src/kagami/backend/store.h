@@ -51,6 +51,16 @@ struct DefectRecord {
   int occurrenceCount = 1;
 };
 
+struct SuppressionRecord {
+  std::string id;
+  std::string projectId;
+  std::string scopeJson;
+  std::string checkerFilter;
+  std::string reason;
+  std::string createdBy;
+  std::string expiresAt;
+};
+
 class Store {
  public:
   Store();
@@ -71,6 +81,9 @@ class Store {
   std::vector<SnapshotRecord> listSnapshots();
   std::vector<DefectRecord> listDefects(const std::string& snapshotId = "");
   std::vector<std::string> listTables();
+
+  bool insertSuppression(const SuppressionRecord& record);
+  std::vector<SuppressionRecord> listSuppressions();
 
  private:
   sqlite3* db_ = nullptr;
