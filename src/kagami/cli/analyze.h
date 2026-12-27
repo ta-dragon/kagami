@@ -1,7 +1,8 @@
-// src/kagami/cli/analyze.h — kagami analyze CLI (T-59/T-62).
+// src/kagami/cli/analyze.h — kagami analyze CLI (T-59/T-62/T-63).
 //
 // Spec trace: docs/spec/04-interfaces.md §1.3/§7/§8;
-// docs/impl/0003 T-59/T-62 (depends T-43,T-49; consumes T-55 aggregation).
+// docs/spec/02-architecture.md §7.6;
+// docs/impl/0003 T-59/T-62/T-63 (depends T-43,T-49; consumes T-55 aggregation).
 //
 // v0 approach: a thin, testable CLI core plus the executable dispatcher:
 //   - AnalyzeOptions.dir is the T-43 scan root and AnalyzeOptions.out is the
@@ -15,6 +16,10 @@
 //     the whole canonical report (defects/High/integrity>=3 limits); baseline
 //     new-defect and pack-compliance policies land later. Gate failure is
 //     exit code 1 after a successful report save; analysis errors remain 2.
+//   - T-63 applies explicit inclusive line/function hunks after the T-56
+//     integrity filter and before the T-62 gate. The original integrity-filter
+//     count is retained; diff-aware removals are returned separately. Git ref
+//     resolution and automatic hunk discovery land later.
 //   - jobs=1 is the deterministic test/default v0 path; 0/N are forwarded to
 //     ParallelOptions for the existing T-55 worker-pool semantics.
 //   - registerDefaultCheckers installs the 23 implemented defect checkers in
@@ -64,6 +69,34 @@ struct CiResult {
 /// Deterministic v0 CI recipe text for github|jenkins|azure|gitlab.
 CiResult ciRecipe(const std::string& name);
 
+/// T-63 explicit diff hunk (spec 02 §7.6). Line ranges are inclusive and
+/// 1-based; function hunks carry a function name instead of a line range.
+struct DiffHunk {
+  std::string file;
+  std::string function; ///< function-scope context; empty for line hunks
+  int startLine = 0;
+  int endLine = 0;
+};
+
+/// v0 diff-aware options. ref is a label only (git ref resolution lands
+/// later); hunks are explicit v0 input. Empty ref/hunks/functionScope is a
+/// no-op, preserving the T-59 report. Function scope requires named hunks.
+struct DiffAwareOptions {
+  std::string ref;
+  std::vector<DiffHunk> hunks;
+  bool functionScope = false;
+};
+
+struct DiffAwareResult {
+  int exitCode = 0;           ///< 0 = success/no-op, 2 = Report error, 3 = invalid diff options
+  size_t defectsFiltered = 0; ///< defects removed by the diff-aware filter
+  std::string output;         ///< deterministic diff-aware summary
+  std::string error;
+};
+
+DiffAwareResult validateDiffAware(const DiffAwareOptions& options);
+DiffAwareResult filterDiffAware(kagami::report::Report& report, const DiffAwareOptions& options);
+
 struct AnalyzeOptions {
   std::string dir;                     ///< required T-43 scan root
   std::string out;                     ///< required exact report output path
@@ -73,6 +106,7 @@ struct AnalyzeOptions {
   std::vector<std::string> extensions; ///< empty → T-43 default TU set
   std::vector<std::string> clangArgs;  ///< forwarded to each frontend parse
   GateOptions gate;                    ///< T-62 whole-report gate; all -1 = unset
+  DiffAwareOptions diffAware;          ///< T-63 explicit v0 hunks; empty = no filter
 };
 
 struct AnalyzeResult {
@@ -88,6 +122,8 @@ struct AnalyzeResult {
   size_t gateReportedDefects = 0;
   size_t gateHighDefects = 0;
   size_t gateIntegrity3Defects = 0;
+  size_t defectsDiffFiltered = 0; ///< T-63 defects removed by the diff-aware filter
+  std::string diffOutput;         ///< deterministic diff-aware summary; empty for no-op
 };
 
 AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerRegistry& registry);

@@ -107,6 +107,10 @@ void printAnalyzeUsage() {
                "  --format <FORMAT>    json (default), html, or sarif\n"
                "  --min-integrity <1-4> report integrity filter\n"
                "  --jobs <N>           1=sequential, 0=auto, N=workers (default: 1)\n"
+               "  --diff-aware <REF>         diff-aware line filter (v0 needs --diff-hunk)\n"
+               "  --diff-aware-func          function-scope filter (v0 needs --diff-function)\n"
+               "  --diff-hunk <FILE|START|END>  inclusive line hunk (repeatable, v0)\n"
+               "  --diff-function <FILE|FUNCTION>  function hunk (repeatable, v0)\n"
                "  --gate-max-defects <N>     whole-report defect limit (-1 = unset)\n"
                "  --gate-max-high <N>        whole-report High defect limit (-1 = unset)\n"
                "  --gate-max-integrity3 <N>  integrity>=3 defect limit (-1 = unset)\n"
@@ -188,6 +192,32 @@ bool parseJobsArg(const char* text, unsigned& value) {
   return true;
 }
 
+bool parseDiffHunkArg(const std::string& text, cli::DiffHunk& hunk, bool function) {
+  const auto separator = text.find('|');
+  if (separator == std::string::npos || separator == 0)
+    return false;
+  if (function) {
+    if (separator + 1 >= text.size())
+      return false;
+    hunk.file = text.substr(0, separator);
+    hunk.function = text.substr(separator + 1);
+    return !hunk.function.empty();
+  }
+  const auto endSeparator = text.find('|', separator + 1);
+  if (endSeparator == std::string::npos)
+    return false;
+  hunk.file = text.substr(0, separator);
+  const std::string start = text.substr(separator + 1, endSeparator - separator - 1);
+  const std::string end = text.substr(endSeparator + 1);
+  int startLine = 0;
+  int endLine = 0;
+  if (!parseIntArg(start.c_str(), startLine) || !parseIntArg(end.c_str(), endLine))
+    return false;
+  hunk.startLine = startLine;
+  hunk.endLine = endLine;
+  return true;
+}
+
 int cmdAnalyze(int argc, char** argv) {
   cli::AnalyzeOptions options;
   auto nextValue = [&](int& i, const std::string& option, std::string& value) {
@@ -234,6 +264,26 @@ int cmdAnalyze(int argc, char** argv) {
         return 3;
       }
       options.jobs = parsed;
+    } else if (arg == "--diff-aware") {
+      std::string value;
+      if (!nextValue(i, arg, value))
+        return 3;
+      options.diffAware.ref = std::move(value);
+    } else if (arg == "--diff-aware-func") {
+      options.diffAware.functionScope = true;
+    } else if (arg == "--diff-hunk" || arg == "--diff-function") {
+      std::string value;
+      if (!nextValue(i, arg, value))
+        return 3;
+      cli::DiffHunk hunk;
+      const bool function = arg == "--diff-function";
+      if (!parseDiffHunkArg(value, hunk, function)) {
+        std::cerr << "kagami analyze: invalid diff hunk: " << value << "\n";
+        return 3;
+      }
+      if (function)
+        options.diffAware.functionScope = true;
+      options.diffAware.hunks.push_back(std::move(hunk));
     } else if (arg == "--gate-max-defects" || arg == "--gate-max-high" ||
                arg == "--gate-max-integrity3") {
       std::string value;
@@ -280,6 +330,8 @@ int cmdAnalyze(int argc, char** argv) {
     std::cout << "analyze: " << result.functionsAnalyzed << " functions, " << result.defectsReported
               << " defects reported, " << result.defectsFiltered << " filtered\n"
               << "report: " << result.reportPath << "\n";
+    if (!result.diffOutput.empty())
+      std::cout << result.diffOutput;
     if (!result.gateOutput.empty())
       std::cout << result.gateOutput;
   }

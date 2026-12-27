@@ -1,4 +1,4 @@
-// src/kagami/cli/analyze.cpp — kagami analyze CLI (T-59).
+// src/kagami/cli/analyze.cpp — kagami analyze CLI (T-59/T-62/T-63).
 
 #include "cli/analyze.h"
 
@@ -163,6 +163,133 @@ CiResult ciRecipe(const std::string& name) {
   return out;
 }
 
+namespace {
+
+bool validDiffLocation(const analysis::SourceLocation& loc) {
+  return loc.line > 0 && !loc.file.empty();
+}
+
+bool lineHunkMatches(const kagami::cli::DiffHunk& hunk, const analysis::SourceLocation& loc) {
+  if (!validDiffLocation(loc) || loc.file != hunk.file)
+    return false;
+  return hunk.startLine <= loc.line && loc.line <= hunk.endLine;
+}
+
+bool lineDefectMatches(const analysis::Defect& defect,
+                       const kagami::cli::DiffAwareOptions& options) {
+  for (const auto& hunk : options.hunks) {
+    if (!defect.events.empty()) {
+      for (const auto& event : defect.events) {
+        if (lineHunkMatches(hunk, event.loc))
+          return true;
+      }
+    } else if (lineHunkMatches(hunk, defect.location)) {
+      return true; // v0 fallback for flat Store/no-event Report subsets
+    }
+  }
+  return false;
+}
+
+bool functionResultMatches(const analysis::AnalysisResult& result,
+                           const kagami::cli::DiffAwareOptions& options) {
+  if (result.function.empty())
+    return false;
+  for (const auto& hunk : options.hunks) {
+    if (hunk.file == result.file && hunk.function == result.function)
+      return true;
+  }
+  return false;
+}
+
+bool functionDefectMatches(const analysis::AnalysisResult& result, const analysis::Defect& defect,
+                           const kagami::cli::DiffAwareOptions& options) {
+  for (const auto& hunk : options.hunks) {
+    if (hunk.file != result.file && hunk.file != defect.location.file)
+      continue;
+    if (!defect.function.empty() && defect.function == hunk.function)
+      return true;
+  }
+  return false;
+}
+
+bool diffActive(const kagami::cli::DiffAwareOptions& options) {
+  return !options.ref.empty() || !options.hunks.empty() || options.functionScope;
+}
+
+} // namespace
+
+DiffAwareResult validateDiffAware(const DiffAwareOptions& options) {
+  DiffAwareResult out;
+  if (!diffActive(options))
+    return out;
+  if (options.hunks.empty()) {
+    out.exitCode = 3;
+    out.error = options.functionScope ? "diff-aware function hunks required in v0"
+                                      : "diff-aware hunks required in v0";
+    return out;
+  }
+  for (const auto& hunk : options.hunks) {
+    if (hunk.file.empty()) {
+      out.exitCode = 3;
+      out.error = "diff hunk file required";
+      return out;
+    }
+    if (options.functionScope) {
+      if (hunk.function.empty()) {
+        out.exitCode = 3;
+        out.error = "diff-aware function hunk requires function";
+        return out;
+      }
+    } else if (hunk.startLine <= 0 || hunk.endLine < hunk.startLine) {
+      out.exitCode = 3;
+      out.error = "invalid diff hunk range";
+      return out;
+    }
+  }
+  return out;
+}
+
+DiffAwareResult filterDiffAware(kagami::report::Report& report, const DiffAwareOptions& options) {
+  auto validation = validateDiffAware(options);
+  if (validation.exitCode != 0)
+    return validation;
+
+  DiffAwareResult out;
+  if (!report.error.empty()) {
+    out.exitCode = 2;
+    out.error = report.error;
+    return out;
+  }
+  if (!diffActive(options))
+    return out; // no diff-aware options: preserve the T-56 report unchanged
+
+  size_t remaining = 0;
+  for (analysis::AnalysisResult& result : report.results) {
+    const bool wholeFunction = options.functionScope && functionResultMatches(result, options);
+    std::vector<analysis::Defect> kept;
+    for (analysis::Defect& defect : result.defects) {
+      bool keep = wholeFunction;
+      if (!keep) {
+        if (options.functionScope)
+          keep = functionDefectMatches(result, defect, options);
+        else
+          keep = lineDefectMatches(defect, options);
+      }
+      if (keep)
+        kept.push_back(std::move(defect));
+      else
+        ++out.defectsFiltered;
+    }
+    result.defects = std::move(kept);
+    remaining += result.defects.size();
+  }
+  report.defectsReported = remaining;
+  kagami::report::canonicalizeReport(report);
+  out.output = "diff-aware: reported=" + std::to_string(remaining) +
+               " filtered=" + std::to_string(out.defectsFiltered) + "\n";
+  return out;
+}
+
 bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
   return addDefaultCheckers<
       kagami::checkers::BackwardBufferOverflowChecker, kagami::checkers::CompareBeforeAssignChecker,
@@ -207,6 +334,12 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     out.error = "gate limits must be -1 or >=0";
     return out;
   }
+  auto diffValidation = validateDiffAware(options.diffAware);
+  if (diffValidation.exitCode != 0) {
+    out.exitCode = diffValidation.exitCode;
+    out.error = diffValidation.error;
+    return out;
+  }
 
   std::error_code ec;
   if (!std::filesystem::is_directory(std::filesystem::path(options.dir), ec) || ec) {
@@ -240,6 +373,17 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     out.error = report.error;
     return out;
   }
+
+  auto diff = filterDiffAware(report, options.diffAware);
+  out.defectsDiffFiltered = diff.defectsFiltered;
+  out.diffOutput = diff.output;
+  if (diff.exitCode != 0) {
+    out.exitCode = diff.exitCode;
+    out.error = diff.error;
+    return out;
+  }
+  out.defectsReported = report.defectsReported;
+  out.defectsFiltered = report.defectsFiltered;
 
   std::string saveError;
   bool saved = false;

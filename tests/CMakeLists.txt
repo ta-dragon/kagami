@@ -85,7 +85,7 @@ if(TARGET kagami_fuzz)
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()
 
-# T-59 executable dispatch: success writes a report; usage errors are nonzero.
+# T-59/T-62/T-63 executable dispatch: reports, gates, diff filters and usage errors.
 add_test(NAME CliAnalyze.Success
   COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-success.json
@@ -105,6 +105,30 @@ add_test(NAME CliAnalyze.GateUsageError
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-gate-usage.json
           --format json --jobs 1 --gate-max-defects -2)
 set_tests_properties(CliAnalyze.GateUsageError PROPERTIES WILL_FAIL TRUE)
+add_test(NAME CliAnalyze.DiffSuccess
+  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+          --out ${CMAKE_CURRENT_BINARY_DIR}/cli-diff-success.json
+          --format json --jobs 1 --diff-aware main
+          --diff-hunk "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli/kgm_059_bad.c|3|3")
+set_tests_properties(CliAnalyze.DiffSuccess PROPERTIES
+  PASS_REGULAR_EXPRESSION "diff-aware: reported=1 filtered=0")
+add_test(NAME CliAnalyze.DiffFunctionSuccess
+  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+          --out ${CMAKE_CURRENT_BINARY_DIR}/cli-diff-function-success.json
+          --format json --jobs 1 --diff-aware-func
+          --diff-function "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli/kgm_059_bad.c|bad")
+set_tests_properties(CliAnalyze.DiffFunctionSuccess PROPERTIES
+  PASS_REGULAR_EXPRESSION "diff-aware: reported=1 filtered=0")
+add_test(NAME CliAnalyze.DiffUsageError
+  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+          --out ${CMAKE_CURRENT_BINARY_DIR}/cli-diff-usage.json
+          --format json --jobs 1 --diff-aware main)
+set_tests_properties(CliAnalyze.DiffUsageError PROPERTIES WILL_FAIL TRUE)
+add_test(NAME CliAnalyze.DiffFunctionUsageError
+  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+          --out ${CMAKE_CURRENT_BINARY_DIR}/cli-diff-function-usage.json
+          --format json --jobs 1 --diff-aware-func)
+set_tests_properties(CliAnalyze.DiffFunctionUsageError PROPERTIES WILL_FAIL TRUE)
 add_test(NAME CliCi.Github
   COMMAND kagami ci github)
 set_tests_properties(CliCi.Github PROPERTIES PASS_REGULAR_EXPRESSION "GitHub Actions")
