@@ -41,6 +41,7 @@ add_executable(kagami_tests
   symtab_test.cpp
   value_test.cpp
   fingerprint_test.cpp
+  snapshot_test.cpp
   store_test.cpp
   samples_test.cpp)
 

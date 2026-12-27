@@ -62,6 +62,7 @@ class Store {
 
   bool open(const std::string& path = ":memory:");
   void close();
+  bool execute(const char* sql); ///< T-51 transaction helper
 
   bool insertSnapshot(const SnapshotRecord& record);
   bool insertDefect(const DefectRecord& record);
