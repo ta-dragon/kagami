@@ -1,0 +1,6 @@
+# T-70 corpus seed labels; <checker-id> <positive-line> or # comment.
+KGM-LOG-005 28
+KGM-LOG-005 9
+KGM-LOG-005 21
+KGM-UNINIT-001 40
+KGM-UNINIT-002 40

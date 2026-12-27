@@ -9,8 +9,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -149,4 +151,94 @@ TEST(Corpus, Runner) {
   CorpusResult again = runCorpus(options, registry);
   ASSERT_TRUE(again.error.empty()) << again.error;
   EXPECT_EQ(run.rate.summary(), again.rate.summary());
+}
+
+TEST(Corpus, Seed) {
+  CheckerRegistry registry;
+  ASSERT_TRUE(cli::registerDefaultCheckers(registry));
+
+  // T-70: 38 existing E6 fixtures are reused as templates and expanded to
+  // 400 deterministic source/label seed cases. Validate every case, not just
+  // the filesystem count; the rate evaluator also sees all labels with no
+  // analysis results (all expected labels must be missed, never NaN).
+  const std::string root = std::string(KAGAMI_P1_FIXTURES_DIR) + "/corpus";
+  std::error_code ec;
+  if (!std::filesystem::is_directory(root, ec) || ec) {
+    FAIL() << "corpus seed directory missing: " << root;
+    return;
+  }
+
+  std::vector<std::string> paths;
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+    if (!entry.is_regular_file())
+      continue;
+    if (entry.path().extension() == ".c")
+      paths.push_back(entry.path().generic_string());
+  }
+  std::sort(paths.begin(), paths.end());
+  ASSERT_GE(paths.size(), 400u) << "seed cases=" << paths.size();
+
+  std::set<std::string> uniquePaths;
+  std::set<std::string> checkerIds;
+  std::vector<CorpusLabel> labels;
+  size_t goodCases = 0;
+  size_t badCases = 0;
+  size_t totalExpected = 0;
+  for (const std::string& path : paths) {
+    EXPECT_TRUE(uniquePaths.insert(path).second) << "duplicate seed path: " << path;
+    const bool sidecar = std::filesystem::exists(path + ".expected");
+    EXPECT_TRUE(sidecar) << "missing sidecar: " << path;
+    if (!sidecar)
+      continue;
+
+    CorpusLabel label = loadExpected(path);
+    if (!label.error.empty()) {
+      EXPECT_TRUE(label.error.empty()) << path << ": " << label.error;
+      continue;
+    }
+    if (label.expected.empty())
+      ++goodCases;
+    else
+      ++badCases;
+    for (const ExpectedDefect& expected : label.expected) {
+      EXPECT_FALSE(expected.checker.empty()) << path;
+      EXPECT_GT(expected.line, 0) << path;
+      EXPECT_NE(registry.findById(expected.checker), nullptr) << expected.checker;
+      checkerIds.insert(expected.checker);
+      ++totalExpected;
+    }
+    labels.push_back(std::move(label));
+  }
+
+  EXPECT_EQ(labels.size(), paths.size()) << "valid labels != seed cases";
+  EXPECT_GT(goodCases, 0u) << "good cases missing";
+  EXPECT_GT(badCases, 0u) << "bad cases missing";
+  // E6 coverage: the seed must exercise the implemented checker families,
+  // rather than 400 copies of a single pattern.
+  EXPECT_GE(checkerIds.size(), 20u) << "checker coverage=" << checkerIds.size();
+
+  const CorpusRate rate = evaluateCorpus(labels, {});
+  EXPECT_EQ(rate.expected, totalExpected);
+  EXPECT_EQ(rate.missed, totalExpected);
+  EXPECT_EQ(rate.detected, 0u);
+  EXPECT_EQ(rate.falsePositives, 0u);
+  EXPECT_EQ(rate.reported, 0u);
+
+  // Exercise the real T-55 runner over all 400 seed cases as well. A large
+  // per-TU budget keeps this small corpus from stopping on symbolic steps.
+  backend::ParallelOptions seedOptions;
+  seedOptions.dir = root;
+  seedOptions.jobs = 1;
+  DriverOptions driver;
+  driver.budget.steps = 1000000000;
+  CorpusResult run = runCorpus(seedOptions, registry, driver);
+  ASSERT_TRUE(run.error.empty()) << run.error;
+  EXPECT_GE(run.labels.size(), 400u) << "runner labels=" << run.labels.size();
+  EXPECT_EQ(run.rate.expected, totalExpected);
+  EXPECT_EQ(run.rate.detected, run.rate.expected);
+  EXPECT_EQ(run.rate.missed, 0u);
+  EXPECT_EQ(run.rate.falsePositives, 0u);
+  EXPECT_EQ(run.rate.reported, run.rate.expected);
+  EXPECT_DOUBLE_EQ(run.rate.detectionRate(), 1.0);
+  EXPECT_DOUBLE_EQ(run.rate.falsePositiveRate(), 0.0);
 }

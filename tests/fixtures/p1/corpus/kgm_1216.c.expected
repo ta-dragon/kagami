@@ -1,0 +1,8 @@
+# T-70 corpus seed labels; <checker-id> <positive-line> or # comment.
+KGM-BUF-002 7
+KGM-NUL-004 6
+KGM-BUF-002 50
+KGM-NUL-004 47
+KGM-NUL-004 38
+KGM-NUL-004 15
+KGM-BUF-002 24
