@@ -56,6 +56,7 @@ add_executable(kagami_tests
   snapshot_test.cpp
   suppress_test.cpp
   store_test.cpp
+  style_budget_test.cpp
   samples_test.cpp)
 
 target_link_libraries(kagami_tests PRIVATE
@@ -93,6 +94,13 @@ add_test(NAME CliAnalyze.Success
   COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-success.json
           --format json --jobs 1)
+# T-68 style-only executable smoke: symbolic checkers are excluded.
+add_test(NAME CliAnalyze.StyleOnly
+  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+          --out ${CMAKE_CURRENT_BINARY_DIR}/cli-style-only.json
+          --format json --jobs 1 --style-only)
+set_tests_properties(CliAnalyze.StyleOnly PROPERTIES
+  PASS_REGULAR_EXPRESSION "0 defects reported")
 add_test(NAME CliAnalyze.UsageError
   COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-usage.json

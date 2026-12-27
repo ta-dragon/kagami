@@ -14,6 +14,10 @@
 // rows are merged into the matching per-function result, or appended when the
 // budget stopped before that function. Existing checkers keep the default
 // empty hook and their original behavior.
+//
+// T-68 styleOnly selects only EngineKind::Lint checkers before the per-function
+// walk. Full analysis (styleOnly=false) retains every enabled checker; the
+// style-only path performs no symbolic/dataflow/taint checker work.
 
 #pragma once
 
@@ -38,6 +42,7 @@ struct DriverResult {
 struct DriverOptions {
   CheckLevel level = CheckLevel::Normal;
   AnalysisBudget budget;
+  bool styleOnly = false; ///< T-68: run only EngineKind::Lint checkers
 };
 
 /// Run all enabled checkers over every function of the TU.

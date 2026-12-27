@@ -1,4 +1,4 @@
-// src/kagami/cli/analyze.cpp — kagami analyze CLI (T-59/T-62/T-63/T-67).
+// src/kagami/cli/analyze.cpp — kagami analyze CLI (T-59/T-62/T-63/T-67/T-68).
 
 #include "cli/analyze.h"
 
@@ -357,6 +357,7 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   parallel.clangArgs = options.clangArgs;
   parallel.jobs = options.jobs;
   analysis::DriverOptions driver;
+  driver.styleOnly = options.styleOnly;
   auto analyzed = backend::parallelAnalyzeDir(parallel, registry, driver);
   out.functionsAnalyzed = analyzed.functionsAnalyzed;
   out.budgetExhausted = analyzed.budgetExhausted;

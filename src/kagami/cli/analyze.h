@@ -1,4 +1,4 @@
-// src/kagami/cli/analyze.h — kagami analyze CLI (T-59/T-62/T-63).
+// src/kagami/cli/analyze.h — kagami analyze CLI (T-59/T-62/T-63/T-68).
 //
 // Spec trace: docs/spec/04-interfaces.md §1.3/§7/§8;
 // docs/spec/02-architecture.md §7.6;
@@ -104,6 +104,7 @@ struct AnalyzeOptions {
   std::string format = "json";         ///< json | html | sarif
   int minIntegrity = 1;                ///< ReportOptions filter; valid range is 1..4
   unsigned jobs = 1;                   ///< 1 = sequential test/default, 0/N = T-55 workers
+  bool styleOnly = false;              ///< T-68 lint/style-only pass; forwarded to DriverOptions
   std::vector<std::string> extensions; ///< empty → T-43 default TU set
   std::vector<std::string> clangArgs;  ///< forwarded to each frontend parse
   GateOptions gate;                    ///< T-62 whole-report gate; all -1 = unset

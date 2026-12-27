@@ -2,6 +2,7 @@
 //
 // Spec trace: 02-architecture §2, §7.2; impl 0003 T-03/T-04/T-67.
 // T-67: optional whole-TU lint results are merged after the per-function walk.
+// T-68: styleOnly filters to EngineKind::Lint before the per-function walk.
 
 #include "analysis/driver.h"
 
@@ -13,7 +14,14 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
                          const DriverOptions& options) {
   DriverResult out;
 
-  std::vector<Checker*> checkers = registry.enabled();
+  const auto enabled = registry.enabled();
+  std::vector<Checker*> checkers;
+  for (Checker* c : enabled) {
+    // T-68 style-only is the lint/AST pass: symbolic/dataflow/taint checkers
+    // are filtered out before budget derivation, preserving registry order.
+    if (!options.styleOnly || c->meta().engine == EngineKind::Lint)
+      checkers.push_back(c);
+  }
   if (checkers.empty())
     return out; // nothing to run
 

@@ -109,6 +109,7 @@ void printAnalyzeUsage() {
                "  --format <FORMAT>    json (default), html, or sarif\n"
                "  --min-integrity <1-4> report integrity filter\n"
                "  --jobs <N>           1=sequential, 0=auto, N=workers (default: 1)\n"
+               "  --style-only         lint/style checkers only (no symbolic execution)\n"
                "  --diff-aware <REF>         diff-aware line filter (v0 needs --diff-hunk)\n"
                "  --diff-aware-func          function-scope filter (v0 needs --diff-function)\n"
                "  --diff-hunk <FILE|START|END>  inclusive line hunk (repeatable, v0)\n"
@@ -293,6 +294,8 @@ int cmdAnalyze(int argc, char** argv) {
         return 3;
       }
       options.jobs = parsed;
+    } else if (arg == "--style-only") {
+      options.styleOnly = true;
     } else if (arg == "--diff-aware") {
       std::string value;
       if (!nextValue(i, arg, value))
