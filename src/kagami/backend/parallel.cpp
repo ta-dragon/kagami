@@ -1,0 +1,254 @@
+// src/kagami/backend/parallel.cpp — Backend.Parallel (T-55).
+
+#include "backend/parallel.h"
+
+#include <algorithm>
+#include <atomic>
+#include <exception>
+#include <functional>
+#include <limits>
+#include <thread>
+#include <tuple>
+#include <utility>
+
+namespace kagami::backend {
+
+namespace {
+
+struct WorkerResult {
+  analysis::DriverResult driver;
+  std::string error;
+};
+
+using WorkerFn = std::function<WorkerResult()>;
+
+struct WorkItem {
+  std::string path;
+  WorkerFn run;
+};
+
+WorkerResult runDirect(const ir::TranslationUnit* tu, const analysis::CheckerRegistry& registry,
+                       const analysis::DriverOptions& driverOptions) {
+  WorkerResult out;
+  if (!tu) {
+    out.error = "null translation unit";
+    return out;
+  }
+  try {
+    out.driver = analysis::runAnalysis(*tu, registry, driverOptions);
+  } catch (const std::exception& e) {
+    out.error = e.what();
+  } catch (...) {
+    out.error = "unknown worker exception";
+  }
+  return out;
+}
+
+WorkerResult runDir(const std::string& path, const ParallelOptions& options,
+                    const analysis::CheckerRegistry& registry,
+                    const analysis::DriverOptions& driverOptions) {
+  WorkerResult out;
+#ifdef KAGAMI_HAVE_CLANG
+  frontend::ClangFrontend frontend;
+  frontend::ParseOptions parseOptions;
+  parseOptions.clangArgs = options.clangArgs;
+  auto parsed = frontend.parse(path, parseOptions);
+  if (!parsed.ok) {
+    out.error = parsed.error.empty() ? "parse failed: " + path : parsed.error;
+    return out;
+  }
+  try {
+    out.driver = analysis::runAnalysis(parsed.tu, registry, driverOptions);
+  } catch (const std::exception& e) {
+    out.error = e.what();
+  } catch (...) {
+    out.error = "unknown worker exception";
+  }
+#else
+  (void)path;
+  (void)options;
+  (void)registry;
+  (void)driverOptions;
+  out.error = "built without libclang frontend";
+#endif
+  return out;
+}
+
+void canonicalize(ParallelResult& out) {
+  // Aggregation order is semantic, never worker completion order. Stable
+  // sorting preserves input order for exact duplicates.
+  std::stable_sort(out.results.begin(), out.results.end(),
+                   [](const analysis::AnalysisResult& a, const analysis::AnalysisResult& b) {
+                     return std::tie(a.file, a.function) < std::tie(b.file, b.function);
+                   });
+  for (analysis::AnalysisResult& result : out.results) {
+    for (analysis::Defect& defect : result.defects) {
+      // Run-local identity and snapshot fields are not report identity (ADR D4).
+      defect.id.clear();
+      defect.firstSnapshot.clear();
+      defect.lastSnapshot.clear();
+    }
+    std::stable_sort(result.defects.begin(), result.defects.end(),
+                     [](const analysis::Defect& a, const analysis::Defect& b) {
+                       return analysis::defectToJson(a) < analysis::defectToJson(b);
+                     });
+  }
+  std::stable_sort(out.errors.begin(), out.errors.end(),
+                   [](const ParallelError& a, const ParallelError& b) {
+                     return std::tie(a.path, a.message) < std::tie(b.path, b.message);
+                   });
+  std::sort(out.tus.begin(), out.tus.end());
+}
+
+ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& options) {
+  ParallelResult out;
+  if (items.empty()) {
+    out.error = "no TU entries";
+    return out;
+  }
+  for (const WorkItem& item : items)
+    out.tus.push_back(item.path);
+
+  out.workers = parallelWorkerCount(options, items.size());
+  std::vector<WorkerResult> workerResults(items.size());
+  std::atomic<size_t> next{0};
+  auto work = [&]() {
+    for (;;) {
+      const size_t index = next.fetch_add(1, std::memory_order_relaxed);
+      if (index >= items.size())
+        return;
+      try {
+        workerResults[index] = items[index].run();
+      } catch (const std::exception& e) {
+        workerResults[index].error = e.what();
+      } catch (...) {
+        workerResults[index].error = "unknown worker exception";
+      }
+    }
+  };
+
+  if (out.workers == 1) {
+    work(); // jobs=1: deterministic sequential path
+  } else {
+    std::vector<std::thread> threads;
+    threads.reserve(out.workers - 1);
+    bool poolError = false;
+    try {
+      for (unsigned i = 1; i < out.workers; ++i)
+        threads.emplace_back(work);
+    } catch (...) {
+      poolError = true;
+    }
+    work(); // the calling thread is also a worker
+    for (std::thread& thread : threads) {
+      if (thread.joinable())
+        thread.join();
+    }
+    if (poolError)
+      out.error = "cannot create worker thread";
+  }
+
+  // Aggregate by sorted task index, not by completion order.
+  for (size_t i = 0; i < items.size(); ++i) {
+    WorkerResult& worker = workerResults[i];
+    if (!worker.error.empty())
+      out.errors.push_back({items[i].path, worker.error});
+    out.functionsAnalyzed += worker.driver.functionsAnalyzed;
+    out.budgetExhausted = out.budgetExhausted || worker.driver.budgetExhausted;
+    for (analysis::AnalysisResult& result : worker.driver.results)
+      out.results.push_back(std::move(result));
+  }
+  canonicalize(out);
+  return out;
+}
+
+} // namespace
+
+unsigned parallelWorkerCount(const ParallelOptions& options, size_t taskCount) {
+  if (taskCount == 0)
+    return 0;
+  uint64_t requested = options.jobs;
+  if (requested == 0) {
+    const unsigned hardware = std::thread::hardware_concurrency();
+    requested = hardware ? hardware : 1;
+  }
+  if (requested == 0)
+    requested = 1;
+
+  if (options.bytesPerWorker != 0) {
+    const uint64_t allowed = options.memoryBudgetBytes / options.bytesPerWorker;
+    if (allowed == 0) {
+      requested = 1; // always make progress, even with a tiny budget
+    } else {
+      requested = std::min(requested, allowed);
+    }
+  }
+  if (requested > taskCount)
+    requested = taskCount;
+  if (requested == 0)
+    requested = 1;
+  requested = std::min<uint64_t>(requested, std::numeric_limits<unsigned>::max());
+  return static_cast<unsigned>(requested);
+}
+
+ParallelResult parallelAnalyze(const std::vector<ir::TranslationUnit>& tus,
+                               const analysis::CheckerRegistry& registry,
+                               const ParallelOptions& options,
+                               const analysis::DriverOptions& driverOptions) {
+  struct DirectItem {
+    const ir::TranslationUnit* tu;
+    size_t inputIndex;
+  };
+  std::vector<DirectItem> ordered;
+  for (size_t i = 0; i < tus.size(); ++i)
+    ordered.push_back({&tus[i], i});
+  std::sort(ordered.begin(), ordered.end(), [](const DirectItem& a, const DirectItem& b) {
+    if (a.tu->file != b.tu->file)
+      return a.tu->file < b.tu->file;
+    return a.inputIndex < b.inputIndex; // duplicate paths retain input order
+  });
+
+  std::vector<WorkItem> items;
+  for (const DirectItem& item : ordered) {
+    items.push_back({item.tu->file, [tu = item.tu, &registry, &driverOptions]() {
+                       return runDirect(tu, registry, driverOptions);
+                     }});
+  }
+  return runParallel(std::move(items), options);
+}
+
+ParallelResult parallelAnalyzeDir(const ParallelOptions& options,
+                                  const analysis::CheckerRegistry& registry,
+                                  const analysis::DriverOptions& driverOptions) {
+#ifndef KAGAMI_HAVE_CLANG
+  ParallelResult out;
+  out.error = "built without libclang frontend";
+  return out;
+#else
+  capture::ScanOptions scanOptions;
+  scanOptions.dir = options.dir;
+  scanOptions.extensions = options.extensions;
+  auto scanned = capture::scanDir(scanOptions);
+  std::vector<std::string> paths;
+  for (const capture::ScanEntry& entry : scanned.entries) {
+    if (entry.tu)
+      paths.push_back(entry.path);
+  }
+  std::sort(paths.begin(), paths.end());
+  if (paths.empty()) {
+    ParallelResult out;
+    out.error = "no TU entries";
+    return out;
+  }
+
+  std::vector<WorkItem> items;
+  for (const std::string& path : paths) {
+    items.push_back({path, [path, &options, &registry, &driverOptions]() {
+                       return runDir(path, options, registry, driverOptions);
+                     }});
+  }
+  return runParallel(std::move(items), options);
+#endif
+}
+
+} // namespace kagami::backend

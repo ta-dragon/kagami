@@ -28,6 +28,7 @@ add_executable(kagami_tests
   null_forward_test.cpp
   null_returns_test.cpp
   off_by_one_test.cpp
+  parallel_test.cpp
   range_test.cpp
   resource_leak_test.cpp
   self_assignment_test.cpp

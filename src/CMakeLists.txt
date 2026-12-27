@@ -10,6 +10,7 @@ add_library(kagami_core STATIC
   kagami/analysis/driver.cpp
   kagami/backend/determinism.cpp
   kagami/backend/incremental.cpp
+  kagami/backend/parallel.cpp
   kagami/backend/fingerprint.cpp
   kagami/backend/snapshot.cpp
   kagami/backend/suppress.cpp
@@ -60,6 +61,10 @@ target_include_directories(kagami_core PUBLIC
   ${CMAKE_CURRENT_BINARY_DIR}/kagami
   ${CMAKE_SOURCE_DIR}/samples/external/sqlite)
 target_link_libraries(kagami_core PUBLIC kagami_sqlite)
+if(NOT WIN32)
+  find_package(Threads REQUIRED)
+  target_link_libraries(kagami_core PUBLIC Threads::Threads)
+endif()
 
 configure_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/kagami/core/version.h.in
