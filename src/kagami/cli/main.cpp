@@ -9,6 +9,7 @@
 #include "cli/report.h"
 #include "cli/triage.h"
 #include "core/version.h"
+#include "dashboard/serve.h"
 #include "frontend/clang_frontend.h"
 #include "ir/ir.h"
 #include "ir/ir_dump.h"
@@ -83,6 +84,7 @@ void printUsage() {
                "  kagami rules list|show|set ...\n"
                "  kagami config show|validate <PATH>\n"
                "  kagami ci <github|jenkins|azure|gitlab>\n"
+               "  kagami serve [snapshot-id] [--port <N>] [--once]\n"
                "  kagami parse <file> [options] [clang args...]\n"
                "\n"
                "Options:\n"
@@ -116,6 +118,19 @@ void printAnalyzeUsage() {
                "  --gate-max-integrity3 <N>  integrity>=3 defect limit (-1 = unset)\n"
                "  --extension <EXT>    additional TU extension (repeatable)\n"
                "  --clang-arg <ARG>    forwarded frontend argument (repeatable)\n"
+               "  --help, -h           this message\n";
+}
+
+void printServeUsage() {
+  std::cout << "Usage:\n"
+               "  kagami serve [snapshot-id] [--port <N>] [--open] [--once]\n"
+               "\n"
+               "Options:\n"
+               "  --port <N>           listen port (default: 8710; 0 = ephemeral test port)\n"
+               "  --open               open the local dashboard in a browser\n"
+               "  --once               handle one internal request and exit (test hook)\n"
+               "  --request-path <PATH>  once-mode request target (default: /)\n"
+               "  --db <PATH>          SQLite store (default :memory:)\n"
                "  --help, -h           this message\n";
 }
 
@@ -187,6 +202,18 @@ bool parseJobsArg(const char* text, unsigned& value) {
   const unsigned long parsed = std::strtoul(text, &end, 10);
   if (errno == ERANGE || end == text || !end || *end != '\0' ||
       parsed > (std::numeric_limits<unsigned>::max)())
+    return false;
+  value = static_cast<unsigned>(parsed);
+  return true;
+}
+
+bool parsePortArg(const char* text, unsigned& value) {
+  if (!text || !*text)
+    return false;
+  errno = 0;
+  char* end = nullptr;
+  const unsigned long parsed = std::strtoul(text, &end, 10);
+  if (errno == ERANGE || end == text || !end || *end != '\0' || parsed > 65535)
     return false;
   value = static_cast<unsigned>(parsed);
   return true;
@@ -805,6 +832,63 @@ int cmdConfig(int argc, char** argv) {
   return result.exitCode;
 }
 
+int cmdServe(int argc, char** argv) {
+  dashboard::ServeOptions options;
+  std::string dbPath = ":memory:";
+  for (int i = 2; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      printServeUsage();
+      return 0;
+    }
+    if (arg == "--port") {
+      std::string value;
+      if (!nextArg(i, argc, argv, arg, value))
+        return 3;
+      unsigned parsed = 0;
+      if (!parsePortArg(value.c_str(), parsed)) {
+        std::cerr << "kagami serve: invalid port: " << value << "\n";
+        return 3;
+      }
+      options.port = parsed;
+    } else if (arg == "--open") {
+      options.openBrowser = true;
+    } else if (arg == "--once") {
+      options.once = true;
+    } else if (arg == "--request-path") {
+      if (!nextArg(i, argc, argv, arg, options.requestPath))
+        return 3;
+    } else if (arg == "--db") {
+      if (!nextArg(i, argc, argv, arg, dbPath))
+        return 3;
+    } else if (!arg.empty() && arg[0] != '-' && options.snapshotId.empty()) {
+      options.snapshotId = arg;
+    } else {
+      std::cerr << "kagami serve: unknown option/argument '" << arg << "'\n";
+      return 3;
+    }
+  }
+
+  backend::Store store;
+  if (!store.open(dbPath)) {
+    std::cerr << "kagami serve: " << store.error << "\n";
+    return 2;
+  }
+  analysis::CheckerRegistry registry;
+  if (!cli::registerDefaultCheckers(registry)) {
+    std::cerr << "kagami serve: cannot register default checkers\n";
+    store.close();
+    return 2;
+  }
+  auto result = dashboard::serve(store, registry, options);
+  store.close();
+  if (!result.error.empty())
+    std::cerr << "kagami serve: " << result.error << "\n";
+  if (result.exitCode == 0 && !result.output.empty())
+    std::cout << result.output;
+  return result.exitCode;
+}
+
 int cmdParse(int argc, char** argv) {
   std::string file;
   std::vector<std::string> clangArgs;
@@ -936,6 +1020,9 @@ int main(int argc, char** argv) {
   if (cmd == "version") {
     std::cout << KAGAMI_VERSION_STRING << "\n";
     return 0;
+  }
+  if (cmd == "serve") {
+    return cmdServe(argc, argv);
   }
   if (cmd == "parse") {
     return cmdParse(argc, argv);

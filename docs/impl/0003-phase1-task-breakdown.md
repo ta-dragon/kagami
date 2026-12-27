@@ -154,7 +154,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | ID | タスク | テスト | 依存 | Size | Status |
 |---|---|---|---|---|---|
 | T-64 | REST API v0(`/api/defects` `/api/snapshots` `/api/rules`、§04 §6.2) | `Dash.Api`: エンドポイント応答 | T-49 | M | [x] |
-| T-65 | `kagami serve` + 静的ページ(Overview/Defects/詳細/Rules/Snapshots) | serve smoke: HTTP 200 + データ包含 | T-64 | M | [ ] |
+| T-65 | `kagami serve` + 静的ページ(Overview/Defects/詳細/Rules/Snapshots) | serve smoke: HTTP 200 + データ包含 | T-64 | M | [x] |
 | T-66 | triage 双方向同期(CLI ↔ API 状態ラウンドトリップ) | `Dash.Triage`: 双方向一致 | T-64,T-52 | M | [ ] |
 
 ### E11 — Style / OSS Parity(spec 06)

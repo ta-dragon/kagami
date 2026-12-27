@@ -28,6 +28,7 @@ add_library(kagami_core STATIC
   kagami/capture/manifest.cpp
   kagami/capture/macros.cpp
   kagami/dashboard/api.cpp
+  kagami/dashboard/serve.cpp
   kagami/checkers/div_by_zero.cpp
   kagami/checkers/deref_after_null.cpp
   kagami/checkers/double_free.cpp
@@ -68,6 +69,9 @@ target_include_directories(kagami_core PUBLIC
   ${CMAKE_CURRENT_BINARY_DIR}/kagami
   ${CMAKE_SOURCE_DIR}/samples/external/sqlite)
 target_link_libraries(kagami_core PUBLIC kagami_sqlite)
+if(WIN32)
+  target_link_libraries(kagami_core PUBLIC ws2_32)
+endif()
 if(NOT WIN32)
   find_package(Threads REQUIRED)
   target_link_libraries(kagami_core PUBLIC Threads::Threads)

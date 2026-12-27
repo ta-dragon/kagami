@@ -7,6 +7,7 @@ add_executable(kagami_tests
   cdb_test.cpp
   capture_test.cpp
   dash_api_test.cpp
+  dash_serve_test.cpp
   config_test.cpp
   manifest_test.cpp
   macros_test.cpp
@@ -136,6 +137,14 @@ set_tests_properties(CliCi.Github PROPERTIES PASS_REGULAR_EXPRESSION "GitHub Act
 add_test(NAME CliCi.Unknown
   COMMAND kagami ci unknown)
 set_tests_properties(CliCi.Unknown PROPERTIES WILL_FAIL TRUE)
+
+# T-65 executable serve smoke: one internal request and a usage error.
+add_test(NAME Serve.Smoke
+  COMMAND kagami serve --port 0 --once --request-path /rules)
+set_tests_properties(Serve.Smoke PROPERTIES PASS_REGULAR_EXPRESSION "KAGAMI Rules")
+add_test(NAME Serve.UsageError
+  COMMAND kagami serve --port 70000 --once)
+set_tests_properties(Serve.UsageError PROPERTIES WILL_FAIL TRUE)
 
 # T-60 Store-backed command dispatch smoke tests.
 add_test(NAME CliStore.ReportSuccess
