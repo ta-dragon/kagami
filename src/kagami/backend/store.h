@@ -72,6 +72,16 @@ struct SuppressionRecord {
   std::string expiresAt;
 };
 
+struct TriageRecord {
+  std::string id;
+  std::string defectId;
+  std::string fromState;
+  std::string toState;
+  std::string actor;
+  std::string comment;
+  std::string at; ///< deterministic v0: empty; timestamps land later
+};
+
 class Store {
  public:
   Store();
@@ -98,6 +108,9 @@ class Store {
 
   bool insertSuppression(const SuppressionRecord& record);
   std::vector<SuppressionRecord> listSuppressions();
+
+  bool insertTriageLog(const TriageRecord& record);
+  std::vector<TriageRecord> listTriageLogs();
 
  private:
   sqlite3* db_ = nullptr;

@@ -6,6 +6,7 @@
 
 #include "cli/analyze.h"
 #include "cli/report.h"
+#include "cli/triage.h"
 #include "core/version.h"
 #include "frontend/clang_frontend.h"
 #include "ir/ir.h"
@@ -77,6 +78,9 @@ void printUsage() {
                "  kagami report [snapshot-id] --db <PATH> --out <PATH>\n"
                "  kagami snapshot list|show|delete|export ...\n"
                "  kagami diff <BASE...TARGET> [--format table|json]\n"
+               "  kagami triage list|set|log ... --db <PATH>\n"
+               "  kagami rules list|show|set ...\n"
+               "  kagami config show|validate <PATH>\n"
                "  kagami parse <file> [options] [clang args...]\n"
                "\n"
                "Options:\n"
@@ -279,6 +283,17 @@ bool parseLimitArg(const char* text, size_t& value) {
     return false;
   value = static_cast<size_t>(parsed);
   return true;
+}
+
+void printTriageUsage() {
+  std::cout << "Usage:\n"
+               "  kagami triage list [--state new|confirmed|fp|fixed|deferred]\n"
+               "  kagami triage set <DEFECT-ID|fingerprint> --state <STATE>\n"
+               "  kagami triage log <DEFECT-ID>\n"
+               "\n"
+               "Common v0 options:\n"
+               "  --db <PATH>          SQLite store (default :memory:)\n"
+               "  --help, -h           this message\n";
 }
 
 void printStoreUsage() {
@@ -485,6 +500,214 @@ int cmdDiff(int argc, char** argv) {
   return result.exitCode;
 }
 
+int cmdTriage(int argc, char** argv) {
+  if (argc < 3) {
+    std::cerr << "kagami triage: list|set|log required\n";
+    return 3;
+  }
+  const std::string command = argv[2];
+  if (command == "--help" || command == "-h") {
+    printTriageUsage();
+    return 0;
+  }
+  cli::TriageOptions options;
+  options.command = command;
+  std::string dbPath = ":memory:";
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      printTriageUsage();
+      return 0;
+    }
+    if (arg == "--db") {
+      if (!nextArg(i, argc, argv, arg, dbPath))
+        return 3;
+    } else if (arg == "--state") {
+      if (!nextArg(i, argc, argv, arg, options.state))
+        return 3;
+    } else if (arg == "--checker") {
+      if (!nextArg(i, argc, argv, arg, options.checker))
+        return 3;
+    } else if (arg == "--impact") {
+      if (!nextArg(i, argc, argv, arg, options.impact))
+        return 3;
+    } else if (arg == "--comment") {
+      if (!nextArg(i, argc, argv, arg, options.comment))
+        return 3;
+    } else if (arg == "--expires") {
+      if (!nextArg(i, argc, argv, arg, options.expires))
+        return 3;
+    } else if (!arg.empty() && arg[0] != '-') {
+      if ((options.command == "set" || options.command == "log") && options.selector.empty()) {
+        options.selector = arg;
+      } else {
+        std::cerr << "kagami triage: unknown argument '" << arg << "'\n";
+        return 3;
+      }
+    } else {
+      std::cerr << "kagami triage: unknown option '" << arg << "'\n";
+      return 3;
+    }
+  }
+
+  backend::Store store;
+  if (!store.open(dbPath)) {
+    std::cerr << "kagami triage: " << store.error << "\n";
+    return 2;
+  }
+  auto result = cli::triage(store, options);
+  store.close();
+  if (!result.error.empty())
+    std::cerr << "kagami triage: " << result.error << "\n";
+  if (result.exitCode == 0)
+    std::cout << result.output;
+  return result.exitCode;
+}
+
+int cmdRules(int argc, char** argv) {
+  if (argc < 3) {
+    std::cerr << "kagami rules: list|show|set required\n";
+    return 3;
+  }
+  const std::string command = argv[2];
+  if (command == "--help" || command == "-h") {
+    std::cout << "Usage:\n"
+                 "  kagami rules list [--kind rule|defect|metric] [--enabled]\n"
+                 "  kagami rules show <ID|NAME>\n"
+                 "  kagami rules set <ID> --enabled=true|false\n";
+    return 0;
+  }
+  cli::RulesOptions options;
+  options.command = command;
+  analysis::CheckerRegistry registry;
+  if (!cli::registerDefaultCheckers(registry)) {
+    std::cerr << "kagami rules: cannot register default checkers\n";
+    return 2;
+  }
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      std::cout << "Usage:\n"
+                   "  kagami rules list [--kind rule|defect|metric] [--enabled]\n"
+                   "  kagami rules show <ID|NAME>\n"
+                   "  kagami rules set <ID> --enabled=true|false\n";
+      return 0;
+    }
+    if (arg == "--kind") {
+      if (!nextArg(i, argc, argv, arg, options.kind))
+        return 3;
+    } else if (arg == "--pack") {
+      if (!nextArg(i, argc, argv, arg, options.pack))
+        return 3;
+    } else if (arg == "--impact") {
+      if (!nextArg(i, argc, argv, arg, options.impact))
+        return 3;
+    } else if (arg == "--integrity") {
+      std::string value;
+      if (!nextArg(i, argc, argv, arg, value))
+        return 3;
+      int parsed = 0;
+      if (!parseIntArg(value.c_str(), parsed)) {
+        std::cerr << "kagami rules: invalid --integrity: " << value << "\n";
+        return 3;
+      }
+      options.integrity = parsed;
+    } else if (arg == "--enabled") {
+      if (options.command == "list") {
+        options.enabledOnly = true;
+      } else {
+        std::string value;
+        if (!nextArg(i, argc, argv, arg, value))
+          return 3;
+        if (value == "true")
+          options.enabled = 1;
+        else if (value == "false")
+          options.enabled = 0;
+        else {
+          std::cerr << "kagami rules: invalid --enabled value: " << value << "\n";
+          return 3;
+        }
+      }
+    } else if (arg.rfind("--enabled=", 0) == 0) {
+      const std::string value = arg.substr(std::string("--enabled=").size());
+      if (options.command != "list" && (value == "true" || value == "false")) {
+        options.enabled = value == "true" ? 1 : 0;
+      } else {
+        std::cerr << "kagami rules: invalid --enabled value: " << value << "\n";
+        return 3;
+      }
+    } else if (!arg.empty() && arg[0] != '-') {
+      if ((options.command == "show" || options.command == "set") && options.id.empty()) {
+        options.id = arg;
+      } else {
+        std::cerr << "kagami rules: unknown argument '" << arg << "'\n";
+        return 3;
+      }
+    } else {
+      std::cerr << "kagami rules: unknown option '" << arg << "'\n";
+      return 3;
+    }
+  }
+
+  auto result = cli::rules(registry, options);
+  if (!result.error.empty())
+    std::cerr << "kagami rules: " << result.error << "\n";
+  if (result.exitCode == 0)
+    std::cout << result.output;
+  return result.exitCode;
+}
+
+int cmdConfig(int argc, char** argv) {
+  if (argc < 3) {
+    std::cerr << "kagami config: show|validate|init required\n";
+    return 3;
+  }
+  const std::string command = argv[2];
+  if (command == "--help" || command == "-h") {
+    std::cout << "Usage:\n"
+                 "  kagami config show <PATH>\n"
+                 "  kagami config validate <PATH>\n"
+                 "  kagami config init [--template minimal|coverity|misra]\n";
+    return 0;
+  }
+  cli::ConfigOptions options;
+  options.command = command;
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      std::cout << "Usage:\n"
+                   "  kagami config show <PATH>\n"
+                   "  kagami config validate <PATH>\n"
+                   "  kagami config init [--template minimal|coverity|misra]\n";
+      return 0;
+    }
+    if (arg == "--path") {
+      if (!nextArg(i, argc, argv, arg, options.path))
+        return 3;
+    } else if (arg == "--template") {
+      if (!nextArg(i, argc, argv, arg, options.templateName))
+        return 3;
+    } else if (!arg.empty() && arg[0] != '-') {
+      if (options.path.empty())
+        options.path = arg;
+      else {
+        std::cerr << "kagami config: unknown argument '" << arg << "'\n";
+        return 3;
+      }
+    } else {
+      std::cerr << "kagami config: unknown option '" << arg << "'\n";
+      return 3;
+    }
+  }
+
+  auto result = cli::config(options);
+  if (!result.error.empty())
+    std::cerr << "kagami config: " << result.error << "\n";
+  if (result.exitCode == 0)
+    std::cout << result.output;
+  return result.exitCode;
+}
+
 int cmdParse(int argc, char** argv) {
   std::string file;
   std::vector<std::string> clangArgs;
@@ -631,6 +854,15 @@ int main(int argc, char** argv) {
   }
   if (cmd == "diff") {
     return cmdDiff(argc, argv);
+  }
+  if (cmd == "triage") {
+    return cmdTriage(argc, argv);
+  }
+  if (cmd == "rules") {
+    return cmdRules(argc, argv);
+  }
+  if (cmd == "config") {
+    return cmdConfig(argc, argv);
   }
   if (cmd == "--help" || cmd == "-h" || cmd == "help") {
     printUsage();

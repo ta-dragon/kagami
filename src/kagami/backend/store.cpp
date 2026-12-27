@@ -326,6 +326,63 @@ std::vector<DefectRecord> Store::listDefects(const std::string& snapshotId) {
   return rows;
 }
 
+bool Store::insertTriageLog(const TriageRecord& record) {
+  if (!db_) {
+    error = "store is not open";
+    return false;
+  }
+  sqlite3_stmt* stmt = nullptr;
+  const char* sql =
+      "INSERT OR REPLACE INTO triage_log(id,defect_id,from_state,to_state,actor,comment,at) "
+      "VALUES(?,?,?,?,?,?,?)";
+  if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+    setDbError(db_, "prepare failed: ", error);
+    return false;
+  }
+  const bool bound =
+      bindText(stmt, 1, record.id, db_, error) && bindText(stmt, 2, record.defectId, db_, error) &&
+      bindText(stmt, 3, record.fromState, db_, error) &&
+      bindText(stmt, 4, record.toState, db_, error) &&
+      bindText(stmt, 5, record.actor, db_, error) &&
+      bindText(stmt, 6, record.comment, db_, error) && bindText(stmt, 7, record.at, db_, error);
+  const bool ok = bound && stepInsert(stmt, db_, error);
+  sqlite3_finalize(stmt);
+  if (!ok && error.empty())
+    error = "insert triage log failed";
+  return ok;
+}
+
+std::vector<TriageRecord> Store::listTriageLogs() {
+  std::vector<TriageRecord> rows;
+  if (!db_) {
+    error = "store is not open";
+    return rows;
+  }
+  sqlite3_stmt* stmt = nullptr;
+  const char* sql = "SELECT id,defect_id,from_state,to_state,actor,comment,at "
+                    "FROM triage_log ORDER BY id";
+  if (sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+    setDbError(db_, "list prepare failed: ", error);
+    return rows;
+  }
+  int rc = SQLITE_OK;
+  while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    TriageRecord record;
+    record.id = columnText(stmt, 0);
+    record.defectId = columnText(stmt, 1);
+    record.fromState = columnText(stmt, 2);
+    record.toState = columnText(stmt, 3);
+    record.actor = columnText(stmt, 4);
+    record.comment = columnText(stmt, 5);
+    record.at = columnText(stmt, 6);
+    rows.push_back(std::move(record));
+  }
+  if (rc != SQLITE_DONE)
+    setDbError(db_, "list step failed: ", error);
+  sqlite3_finalize(stmt);
+  return rows;
+}
+
 std::vector<std::string> Store::listTables() {
   std::vector<std::string> tables;
   if (!db_) {

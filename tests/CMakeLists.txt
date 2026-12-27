@@ -3,6 +3,7 @@ add_executable(kagami_tests
   build_test.cpp
   cli_analyze_test.cpp
   cli_report_test.cpp
+  cli_triage_test.cpp
   cdb_test.cpp
   capture_test.cpp
   config_test.cpp
@@ -104,3 +105,32 @@ add_test(NAME CliStore.SnapshotList
 add_test(NAME CliStore.DiffUsageError
   COMMAND kagami diff snap-base)
 set_tests_properties(CliStore.DiffUsageError PROPERTIES WILL_FAIL TRUE)
+
+# T-61 triage / rules / config executable dispatch smoke tests.
+add_test(NAME CliTriageCmd.EmptyList
+  COMMAND kagami triage list --db :memory:)
+add_test(NAME CliTriageCmd.SetUsageError
+  COMMAND kagami triage set df-missing)
+set_tests_properties(CliTriageCmd.SetUsageError PROPERTIES WILL_FAIL TRUE)
+add_test(NAME CliRulesCmd.List
+  COMMAND kagami rules list --kind defect)
+add_test(NAME CliRulesCmd.UsageError
+  COMMAND kagami rules set KGM-LOG-001)
+set_tests_properties(CliRulesCmd.UsageError PROPERTIES WILL_FAIL TRUE)
+add_test(NAME CliConfigCmd.Validate
+  COMMAND kagami config validate ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli/config.good.yaml)
+add_test(NAME CliConfigCmd.ValidateError
+  COMMAND kagami config validate ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli/config.bad.yaml)
+set_tests_properties(CliConfigCmd.ValidateError PROPERTIES WILL_FAIL TRUE)
+add_test(NAME CliTriageCmd.Help
+  COMMAND kagami triage --help)
+set_tests_properties(CliTriageCmd.Help PROPERTIES
+  PASS_REGULAR_EXPRESSION "kagami triage list")
+add_test(NAME CliRulesCmd.ShowByName
+  COMMAND kagami rules show DEAD_CODE)
+set_tests_properties(CliRulesCmd.ShowByName PROPERTIES
+  PASS_REGULAR_EXPRESSION "DEAD_CODE")
+add_test(NAME CliConfigCmd.Show
+  COMMAND kagami config show ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli/config.good.yaml)
+set_tests_properties(CliConfigCmd.Show PROPERTIES
+  PASS_REGULAR_EXPRESSION "checkLevel: 2")
