@@ -14,6 +14,7 @@ add_executable(kagami_tests
   da_test.cpp
   dead_code_test.cpp
   dead_error_check_test.cpp
+  determinism_test.cpp
   defuse_test.cpp
   deref_after_null_test.cpp
   div_by_zero_test.cpp
