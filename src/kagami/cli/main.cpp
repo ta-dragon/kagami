@@ -5,6 +5,7 @@
 //   kagami parse <file> [clang args...] [options]
 
 #include "cli/analyze.h"
+#include "cli/report.h"
 #include "core/version.h"
 #include "frontend/clang_frontend.h"
 #include "ir/ir.h"
@@ -73,6 +74,9 @@ void printUsage() {
                "Usage:\n"
                "  kagami version\n"
                "  kagami analyze <DIR> --out <PATH> [--format json|html|sarif]\n"
+               "  kagami report [snapshot-id] --db <PATH> --out <PATH>\n"
+               "  kagami snapshot list|show|delete|export ...\n"
+               "  kagami diff <BASE...TARGET> [--format table|json]\n"
                "  kagami parse <file> [options] [clang args...]\n"
                "\n"
                "Options:\n"
@@ -255,6 +259,232 @@ int cmdAnalyze(int argc, char** argv) {
   return result.exitCode;
 }
 
+bool nextArg(int& i, int argc, char** argv, const std::string& option, std::string& value) {
+  if (i + 1 >= argc) {
+    std::cerr << "kagami: missing value for " << option << "\n";
+    return false;
+  }
+  value = argv[++i];
+  return true;
+}
+
+bool parseLimitArg(const char* text, size_t& value) {
+  if (!text || !*text)
+    return false;
+  char* end = nullptr;
+  errno = 0;
+  const unsigned long long parsed = std::strtoull(text, &end, 10);
+  if (errno == ERANGE || end == text || !end || *end != '\0' ||
+      parsed > (std::numeric_limits<size_t>::max)())
+    return false;
+  value = static_cast<size_t>(parsed);
+  return true;
+}
+
+void printStoreUsage() {
+  std::cout << "Usage:\n"
+               "  kagami report [snapshot-id] --db <PATH> --out <PATH>\n"
+               "  kagami snapshot list|show|delete|export ...\n"
+               "  kagami diff <BASE...TARGET> [--format table|json]\n"
+               "\n"
+               "Common v0 options:\n"
+               "  --db <PATH>          SQLite store (default :memory:)\n"
+               "  --out <PATH>         exact output file; empty means stdout\n"
+               "  --format <FORMAT>    report: html|json|sarif; diff: table|json\n"
+               "  --help, -h           this message\n";
+}
+
+int cmdReport(int argc, char** argv) {
+  cli::ReportCliOptions options;
+  std::string dbPath = ":memory:";
+  for (int i = 2; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      printStoreUsage();
+      return 0;
+    }
+    if (arg == "--db") {
+      if (!nextArg(i, argc, argv, arg, dbPath))
+        return 3;
+    } else if (arg == "--format") {
+      if (!nextArg(i, argc, argv, arg, options.format))
+        return 3;
+    } else if (arg == "--out") {
+      if (!nextArg(i, argc, argv, arg, options.out))
+        return 3;
+    } else if (arg == "--min-integrity") {
+      std::string value;
+      if (!nextArg(i, argc, argv, arg, value))
+        return 3;
+      int parsed = 0;
+      if (!parseIntArg(value.c_str(), parsed)) {
+        std::cerr << "kagami report: invalid --min-integrity: " << value << "\n";
+        return 3;
+      }
+      options.minIntegrity = parsed;
+    } else if (!arg.empty() && arg[0] != '-' && options.snapshotId.empty()) {
+      options.snapshotId = arg;
+    } else {
+      std::cerr << "kagami report: unknown option/argument '" << arg << "'\n";
+      return 3;
+    }
+  }
+
+  backend::Store store;
+  if (!store.open(dbPath)) {
+    std::cerr << "kagami report: " << store.error << "\n";
+    return 2;
+  }
+  auto result = cli::report(store, options);
+  store.close();
+  if (!result.error.empty())
+    std::cerr << "kagami report: " << result.error << "\n";
+  if (result.exitCode == 0) {
+    if (!result.reportPath.empty())
+      std::cout << "report: " << result.reportPath << "\n";
+    else
+      std::cout << result.output;
+  }
+  return result.exitCode;
+}
+
+int cmdSnapshot(int argc, char** argv) {
+  if (argc < 3) {
+    std::cerr << "kagami snapshot: list|show|delete|export required\n";
+    return 3;
+  }
+  cli::SnapshotCliOptions options;
+  options.command = argv[2];
+  std::string dbPath = ":memory:";
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      printStoreUsage();
+      return 0;
+    }
+    if (arg == "--db") {
+      if (!nextArg(i, argc, argv, arg, dbPath))
+        return 3;
+    } else if (arg == "--json") {
+      options.json = true;
+    } else if (arg == "--limit") {
+      std::string value;
+      if (!nextArg(i, argc, argv, arg, value))
+        return 3;
+      size_t parsed = 0;
+      if (!parseLimitArg(value.c_str(), parsed)) {
+        std::cerr << "kagami snapshot: invalid --limit: " << value << "\n";
+        return 3;
+      }
+      options.limit = parsed;
+    } else if (arg == "--out") {
+      if (!nextArg(i, argc, argv, arg, options.out))
+        return 3;
+    } else if (!arg.empty() && arg[0] != '-') {
+      if (options.command == "delete") {
+        options.ids.push_back(arg);
+      } else if (options.command == "export" && options.id.empty()) {
+        options.id = arg;
+      } else if (options.command == "export" && options.out.empty()) {
+        options.out = arg;
+      } else if (options.id.empty()) {
+        options.id = arg;
+      } else {
+        std::cerr << "kagami snapshot: unknown argument '" << arg << "'\n";
+        return 3;
+      }
+    } else {
+      std::cerr << "kagami snapshot: unknown option '" << arg << "'\n";
+      return 3;
+    }
+  }
+
+  backend::Store store;
+  if (!store.open(dbPath)) {
+    std::cerr << "kagami snapshot: " << store.error << "\n";
+    return 2;
+  }
+  auto result = cli::snapshot(store, options);
+  store.close();
+  if (!result.error.empty())
+    std::cerr << "kagami snapshot: " << result.error << "\n";
+  if (result.exitCode == 0) {
+    if (!result.reportPath.empty())
+      std::cout << "snapshot export: " << result.reportPath << "\n";
+    else
+      std::cout << result.output;
+  }
+  return result.exitCode;
+}
+
+int cmdDiff(int argc, char** argv) {
+  if (argc < 3) {
+    std::cerr << "kagami diff: BASE...TARGET required\n";
+    return 3;
+  }
+  cli::DiffCliOptions options;
+  const std::string spec = argv[2];
+  size_t separator = spec.find("...");
+  size_t separatorSize = 3;
+  if (separator == std::string::npos) {
+    separator = spec.find("..");
+    separatorSize = 2;
+  }
+  if (separator == std::string::npos) {
+    separator = spec.find("->");
+    separatorSize = 2;
+  }
+  if (separator == std::string::npos) {
+    separator = spec.find("\xE2\x80\xA6");
+    separatorSize = 3;
+  }
+  if (separator == std::string::npos) {
+    std::cerr << "kagami diff: expected BASE...TARGET\n";
+    return 3;
+  }
+  options.base = spec.substr(0, separator);
+  options.target = spec.substr(separator + separatorSize);
+
+  std::string dbPath = ":memory:";
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      printStoreUsage();
+      return 0;
+    }
+    if (arg == "--db") {
+      if (!nextArg(i, argc, argv, arg, dbPath))
+        return 3;
+    } else if (arg == "--format") {
+      if (!nextArg(i, argc, argv, arg, options.format))
+        return 3;
+    } else if (arg == "--out") {
+      if (!nextArg(i, argc, argv, arg, options.out))
+        return 3;
+    } else {
+      std::cerr << "kagami diff: unknown option '" << arg << "'\n";
+      return 3;
+    }
+  }
+
+  backend::Store store;
+  if (!store.open(dbPath)) {
+    std::cerr << "kagami diff: " << store.error << "\n";
+    return 2;
+  }
+  auto result = cli::diff(store, options);
+  store.close();
+  if (!result.error.empty())
+    std::cerr << "kagami diff: " << result.error << "\n";
+  if (result.exitCode == 0) {
+    if (!result.outPath.empty())
+      std::cout << "diff: " << result.outPath << "\n";
+    else
+      std::cout << result.output;
+  }
+  return result.exitCode;
+}
+
 int cmdParse(int argc, char** argv) {
   std::string file;
   std::vector<std::string> clangArgs;
@@ -392,6 +622,15 @@ int main(int argc, char** argv) {
   }
   if (cmd == "analyze") {
     return cmdAnalyze(argc, argv);
+  }
+  if (cmd == "report") {
+    return cmdReport(argc, argv);
+  }
+  if (cmd == "snapshot") {
+    return cmdSnapshot(argc, argv);
+  }
+  if (cmd == "diff") {
+    return cmdDiff(argc, argv);
   }
   if (cmd == "--help" || cmd == "-h" || cmd == "help") {
     printUsage();

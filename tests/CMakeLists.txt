@@ -2,6 +2,7 @@ add_executable(kagami_tests
   analysis_test.cpp
   build_test.cpp
   cli_analyze_test.cpp
+  cli_report_test.cpp
   cdb_test.cpp
   capture_test.cpp
   config_test.cpp
@@ -93,3 +94,13 @@ add_test(NAME CliAnalyze.UsageError
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-usage.json
           --format xml --jobs 1)
 set_tests_properties(CliAnalyze.UsageError PROPERTIES WILL_FAIL TRUE)
+
+# T-60 Store-backed command dispatch smoke tests.
+add_test(NAME CliStore.ReportSuccess
+  COMMAND kagami report --db :memory: --format json
+          --out ${CMAKE_CURRENT_BINARY_DIR}/cli-store-report.json)
+add_test(NAME CliStore.SnapshotList
+  COMMAND kagami snapshot list --db :memory: --json)
+add_test(NAME CliStore.DiffUsageError
+  COMMAND kagami diff snap-base)
+set_tests_properties(CliStore.DiffUsageError PROPERTIES WILL_FAIL TRUE)
