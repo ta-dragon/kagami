@@ -6,6 +6,7 @@ add_executable(kagami_tests
   cli_triage_test.cpp
   cdb_test.cpp
   capture_test.cpp
+  dash_api_test.cpp
   config_test.cpp
   manifest_test.cpp
   macros_test.cpp
