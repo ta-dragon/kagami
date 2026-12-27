@@ -13,6 +13,7 @@ add_library(kagami_core STATIC
   kagami/backend/parallel.cpp
   kagami/backend/fingerprint.cpp
   kagami/report/json.cpp
+  kagami/report/sarif.cpp
   kagami/backend/snapshot.cpp
   kagami/backend/suppress.cpp
   kagami/backend/store.cpp

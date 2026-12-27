@@ -31,6 +31,7 @@ add_executable(kagami_tests
   parallel_test.cpp
   range_test.cpp
   report_json_test.cpp
+  report_sarif_test.cpp
   resource_leak_test.cpp
   self_assignment_test.cpp
   shift_problem_test.cpp
