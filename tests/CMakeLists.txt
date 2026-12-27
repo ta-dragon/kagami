@@ -1,6 +1,7 @@
 add_executable(kagami_tests
   analysis_test.cpp
   build_test.cpp
+  cli_analyze_test.cpp
   cdb_test.cpp
   capture_test.cpp
   config_test.cpp
@@ -81,3 +82,14 @@ if(TARGET kagami_fuzz)
     TIMEOUT 600
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()
+
+# T-59 executable dispatch: success writes a report; usage errors are nonzero.
+add_test(NAME CliAnalyze.Success
+  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+          --out ${CMAKE_CURRENT_BINARY_DIR}/cli-success.json
+          --format json --jobs 1)
+add_test(NAME CliAnalyze.UsageError
+  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+          --out ${CMAKE_CURRENT_BINARY_DIR}/cli-usage.json
+          --format xml --jobs 1)
+set_tests_properties(CliAnalyze.UsageError PROPERTIES WILL_FAIL TRUE)

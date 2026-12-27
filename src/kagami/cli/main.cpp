@@ -1,8 +1,10 @@
 // KAGAMI — CLI (Phase 0 spike).
 //
 //   kagami version
+//   kagami analyze <DIR> --out <PATH> [--format json|html|sarif]
 //   kagami parse <file> [clang args...] [options]
 
+#include "cli/analyze.h"
 #include "core/version.h"
 #include "frontend/clang_frontend.h"
 #include "ir/ir.h"
@@ -10,8 +12,11 @@
 #include "midend/cfg.h"
 
 #include <cctype>
+#include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -67,6 +72,7 @@ void printUsage() {
                "\n"
                "Usage:\n"
                "  kagami version\n"
+               "  kagami analyze <DIR> --out <PATH> [--format json|html|sarif]\n"
                "  kagami parse <file> [options] [clang args...]\n"
                "\n"
                "Options:\n"
@@ -79,6 +85,21 @@ void printUsage() {
                "\n"
                "Clang args (after options) are forwarded to the frontend, e.g.:\n"
                "  kagami parse src/foo.c -Iinclude -DDEBUG --std=c11\n";
+}
+
+void printAnalyzeUsage() {
+  std::cout << "Usage:\n"
+               "  kagami analyze <DIR> --out <PATH> [options]\n"
+               "\n"
+               "Options:\n"
+               "  --dir <DIR>          scan root (or pass DIR positionally)\n"
+               "  --out <PATH>         exact JSON/HTML/SARIF report path (required)\n"
+               "  --format <FORMAT>    json (default), html, or sarif\n"
+               "  --min-integrity <1-4> report integrity filter\n"
+               "  --jobs <N>           1=sequential, 0=auto, N=workers (default: 1)\n"
+               "  --extension <EXT>    additional TU extension (repeatable)\n"
+               "  --clang-arg <ARG>    forwarded frontend argument (repeatable)\n"
+               "  --help, -h           this message\n";
 }
 
 void countDecls(const ir::Node* n, int& functions, int& records, int& enums, int& typedefs,
@@ -126,6 +147,112 @@ const char* severityName(ir::Diagnostic::Severity s) {
     return "fatal";
   }
   return "?";
+}
+
+bool parseIntArg(const char* text, int& value) {
+  if (!text || !*text)
+    return false;
+  char* end = nullptr;
+  errno = 0;
+  const long parsed = std::strtol(text, &end, 10);
+  if (errno == ERANGE || end == text || !end || *end != '\0' ||
+      parsed < (std::numeric_limits<int>::min)() || parsed > (std::numeric_limits<int>::max)())
+    return false;
+  value = static_cast<int>(parsed);
+  return true;
+}
+
+bool parseJobsArg(const char* text, unsigned& value) {
+  if (!text || !*text)
+    return false;
+  char* end = nullptr;
+  errno = 0;
+  const unsigned long parsed = std::strtoul(text, &end, 10);
+  if (errno == ERANGE || end == text || !end || *end != '\0' ||
+      parsed > (std::numeric_limits<unsigned>::max)())
+    return false;
+  value = static_cast<unsigned>(parsed);
+  return true;
+}
+
+int cmdAnalyze(int argc, char** argv) {
+  cli::AnalyzeOptions options;
+  auto nextValue = [&](int& i, const std::string& option, std::string& value) {
+    if (i + 1 >= argc) {
+      std::cerr << "kagami analyze: missing value for " << option << "\n";
+      return false;
+    }
+    value = argv[++i];
+    return true;
+  };
+
+  for (int i = 2; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      printAnalyzeUsage();
+      return 0;
+    }
+    if (arg == "--dir" || arg == "--scan") {
+      if (!nextValue(i, arg, options.dir))
+        return 3;
+    } else if (arg == "--out") {
+      if (!nextValue(i, arg, options.out))
+        return 3;
+    } else if (arg == "--format") {
+      if (!nextValue(i, arg, options.format))
+        return 3;
+    } else if (arg == "--min-integrity") {
+      std::string value;
+      if (!nextValue(i, arg, value))
+        return 3;
+      int parsed = 0;
+      if (!parseIntArg(value.c_str(), parsed)) {
+        std::cerr << "kagami analyze: invalid --min-integrity: " << value << "\n";
+        return 3;
+      }
+      options.minIntegrity = parsed;
+    } else if (arg == "--jobs") {
+      std::string value;
+      if (!nextValue(i, arg, value))
+        return 3;
+      unsigned parsed = 0;
+      if (!parseJobsArg(value.c_str(), parsed)) {
+        std::cerr << "kagami analyze: invalid --jobs: " << value << "\n";
+        return 3;
+      }
+      options.jobs = parsed;
+    } else if (arg == "--extension") {
+      std::string value;
+      if (!nextValue(i, arg, value))
+        return 3;
+      options.extensions.push_back(std::move(value));
+    } else if (arg == "--clang-arg") {
+      std::string value;
+      if (!nextValue(i, arg, value))
+        return 3;
+      options.clangArgs.push_back(std::move(value));
+    } else if (!arg.empty() && arg[0] != '-' && options.dir.empty()) {
+      options.dir = arg;
+    } else {
+      std::cerr << "kagami analyze: unknown option/argument '" << arg << "'\n";
+      return 3;
+    }
+  }
+
+  analysis::CheckerRegistry registry;
+  if (!cli::registerDefaultCheckers(registry)) {
+    std::cerr << "kagami analyze: cannot register default checkers\n";
+    return 3;
+  }
+  auto result = cli::analyzeDir(options, registry);
+  if (!result.error.empty())
+    std::cerr << "kagami analyze: " << result.error << "\n";
+  if (result.exitCode == 0) {
+    std::cout << "analyze: " << result.functionsAnalyzed << " functions, " << result.defectsReported
+              << " defects reported, " << result.defectsFiltered << " filtered\n"
+              << "report: " << result.reportPath << "\n";
+  }
+  return result.exitCode;
 }
 
 int cmdParse(int argc, char** argv) {
@@ -262,6 +389,9 @@ int main(int argc, char** argv) {
   }
   if (cmd == "parse") {
     return cmdParse(argc, argv);
+  }
+  if (cmd == "analyze") {
+    return cmdAnalyze(argc, argv);
   }
   if (cmd == "--help" || cmd == "-h" || cmd == "help") {
     printUsage();

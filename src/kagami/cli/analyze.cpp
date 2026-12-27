@@ -1,0 +1,163 @@
+// src/kagami/cli/analyze.cpp — kagami analyze CLI (T-59).
+
+#include "cli/analyze.h"
+
+#include "backend/parallel.h"
+#include "report/html.h"
+#include "report/json.h"
+#include "report/sarif.h"
+
+#include "checkers/backward_buffer_overflow.h"
+#include "checkers/compare_before_assign.h"
+#include "checkers/dead_code.h"
+#include "checkers/dead_error_check.h"
+#include "checkers/deref_after_null.h"
+#include "checkers/div_by_zero.h"
+#include "checkers/double_free.h"
+#include "checkers/forward_buffer_overflow.h"
+#include "checkers/int_overflow.h"
+#include "checkers/leak.h"
+#include "checkers/null_arith.h"
+#include "checkers/null_assign_then_check.h"
+#include "checkers/null_forward.h"
+#include "checkers/null_returns.h"
+#include "checkers/off_by_one.h"
+#include "checkers/resource_leak.h"
+#include "checkers/self_assignment.h"
+#include "checkers/shift_problem.h"
+#include "checkers/truncated_conversion.h"
+#include "checkers/uninit_member.h"
+#include "checkers/uninit_ptr.h"
+#include "checkers/uninit_scalar.h"
+#include "checkers/use_after_free.h"
+
+#include <filesystem>
+#include <initializer_list>
+#include <memory>
+#include <system_error>
+#include <utility>
+
+namespace kagami::cli {
+
+namespace {
+
+template <typename Checker> bool addDefaultChecker(analysis::CheckerRegistry& registry) {
+  return registry.add(std::make_unique<Checker>());
+}
+
+template <typename... Checkers> bool addDefaultCheckers(analysis::CheckerRegistry& registry) {
+  bool ok = true;
+  // initializer_list evaluation is left-to-right: every registration is
+  // attempted, while ok retains the first failure. The pack order is fixed.
+  (void)std::initializer_list<int>{(ok = addDefaultChecker<Checkers>(registry) && ok, 0)...};
+  return ok;
+}
+
+std::string errorList(const std::vector<backend::ParallelError>& errors) {
+  std::string out = "TU analysis errors:";
+  for (const backend::ParallelError& error : errors)
+    out += "\n" + error.path + ": " + error.message;
+  return out;
+}
+
+} // namespace
+
+bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
+  return addDefaultCheckers<
+      kagami::checkers::BackwardBufferOverflowChecker, kagami::checkers::CompareBeforeAssignChecker,
+      kagami::checkers::DeadErrorCheckChecker, kagami::checkers::DeadCodeChecker,
+      kagami::checkers::DerefAfterNullChecker, kagami::checkers::DivByZeroChecker,
+      kagami::checkers::DoubleFreeChecker, kagami::checkers::ForwardBufferOverflowChecker,
+      kagami::checkers::IntOverflowChecker, kagami::checkers::LeakChecker,
+      kagami::checkers::NullArithChecker, kagami::checkers::NullAssignThenCheckChecker,
+      kagami::checkers::NullForwardChecker, kagami::checkers::NullReturnsChecker,
+      kagami::checkers::OffByOneChecker, kagami::checkers::ResourceLeakChecker,
+      kagami::checkers::SelfAssignmentChecker, kagami::checkers::ShiftProblemChecker,
+      kagami::checkers::TruncatedConversionChecker, kagami::checkers::UninitMemberChecker,
+      kagami::checkers::UninitPtrChecker, kagami::checkers::UninitScalarChecker,
+      kagami::checkers::UseAfterFreeChecker>(registry);
+}
+
+AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerRegistry& registry) {
+  AnalyzeResult out;
+  if (options.dir.empty()) {
+    out.exitCode = 3;
+    out.error = "scan directory required";
+    return out;
+  }
+  if (options.out.empty()) {
+    out.exitCode = 3;
+    out.error = "output path required";
+    return out;
+  }
+  if (options.format != "json" && options.format != "html" && options.format != "sarif") {
+    out.exitCode = 3;
+    out.error = "unknown report format: " + options.format;
+    return out;
+  }
+  if (options.minIntegrity < 1 || options.minIntegrity > 4) {
+    out.exitCode = 3;
+    out.error = "min-integrity must be in 1..4";
+    return out;
+  }
+
+  std::error_code ec;
+  if (!std::filesystem::is_directory(std::filesystem::path(options.dir), ec) || ec) {
+    out.exitCode = 3;
+    out.error = "scan directory is not a directory: " + options.dir;
+    return out;
+  }
+
+  backend::ParallelOptions parallel;
+  parallel.dir = options.dir;
+  parallel.extensions = options.extensions;
+  parallel.clangArgs = options.clangArgs;
+  parallel.jobs = options.jobs;
+  analysis::DriverOptions driver;
+  auto analyzed = backend::parallelAnalyzeDir(parallel, registry, driver);
+  out.functionsAnalyzed = analyzed.functionsAnalyzed;
+  out.budgetExhausted = analyzed.budgetExhausted;
+  if (!analyzed.error.empty()) {
+    out.exitCode = 2;
+    out.error = analyzed.error;
+    return out;
+  }
+
+  report::ReportOptions reportOptions;
+  reportOptions.minIntegrity = options.minIntegrity;
+  auto report = report::makeReport(analyzed.results, reportOptions);
+  out.defectsReported = report.defectsReported;
+  out.defectsFiltered = report.defectsFiltered;
+  if (!report.error.empty()) {
+    out.exitCode = 3;
+    out.error = report.error;
+    return out;
+  }
+
+  std::string saveError;
+  bool saved = false;
+  if (options.format == "json") {
+    saved = report::saveReport(options.out, report, saveError);
+  } else if (options.format == "html") {
+    report::HtmlOptions htmlOptions;
+    saved = report::saveHtml(options.out, report, htmlOptions, saveError);
+  } else {
+    report::SarifOptions sarifOptions;
+    saved = report::saveSarif(options.out, report, sarifOptions, saveError);
+  }
+  if (!saved) {
+    out.exitCode = 2;
+    out.error = saveError;
+    return out;
+  }
+
+  out.reportPath = options.out;
+  if (!analyzed.errors.empty()) {
+    out.exitCode = 2;
+    out.error = errorList(analyzed.errors);
+    return out;
+  }
+  return out;
+}
+
+} // namespace kagami::cli

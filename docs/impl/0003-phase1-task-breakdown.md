@@ -143,7 +143,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-56 | JSON レポート(+ `--min-integrity` フィルタ) | `Report.Json`: フィールドスキーマ | T-49 | S | [x] |
 | T-57 | SARIF 2.1.0(§04 §5: rule/results/codeFlows/partialFingerprints) | `Report.Sarif`: 構造アサート | T-56 | M | [x] |
 | T-58 | HTML レポート(単一ファイル) | `Report.Html`: id 含む smoke | T-56 | M | [x] |
-| T-59 | `kagami analyze` CLI(fixture dir → レポート) | CLI テスト: 出力ファイル + 終了コード | T-43,T-49 | M | [ ] |
+| T-59 | `kagami analyze` CLI(fixture dir → レポート) | CLI テスト: 出力ファイル + 終了コード | T-43,T-49 | M | [x] |
 | T-60 | `kagami report` / `snapshot` / `diff` CLI | CLI テスト | T-51,T-56 | M | [ ] |
 | T-61 | **`kagami triage` / `rules` / `config` CLI**(§04 §1.9–1.11) | CLI テスト: 状態設定・rules 一覧・config 表示 | T-52,T-44 | M | [ ] |
 | T-62 | 終了コード + CI レシピ(quality gate) | gate 終了コードを table-driven | T-59 | S | [ ] |

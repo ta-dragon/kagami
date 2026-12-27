@@ -8,6 +8,7 @@ add_library(kagami_core STATIC
   kagami/analysis/checker.cpp
   kagami/analysis/defect.cpp
   kagami/analysis/driver.cpp
+  kagami/cli/analyze.cpp
   kagami/backend/determinism.cpp
   kagami/backend/incremental.cpp
   kagami/backend/parallel.cpp
