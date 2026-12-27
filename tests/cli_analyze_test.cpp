@@ -1,6 +1,7 @@
 // tests/cli_analyze_test.cpp — kagami analyze CLI (T-59).
 
 #include "cli/analyze.h"
+#include "report/json.h"
 
 #include <gtest/gtest.h>
 
@@ -20,7 +21,8 @@ namespace {
 
 class CliStubChecker final : public Checker {
  public:
-  CliStubChecker(CheckerMeta meta, int integrity) : meta_(std::move(meta)), integrity_(integrity) {}
+  CliStubChecker(CheckerMeta meta, int integrity, Impact impact)
+      : meta_(std::move(meta)), integrity_(integrity), impact_(impact) {}
 
   const CheckerMeta& meta() const override { return meta_; }
 
@@ -31,7 +33,7 @@ class CliStubChecker final : public Checker {
     Defect defect;
     defect.checker = {meta_.id, meta_.name};
     defect.integrity = integrity_;
-    defect.impact = Impact::High;
+    defect.impact = impact_;
     defect.state = DefectState::New;
     defect.location = {fn.loc.file, static_cast<int>(fn.loc.line), static_cast<int>(fn.loc.col)};
     defect.function = fn.name;
@@ -42,9 +44,10 @@ class CliStubChecker final : public Checker {
  private:
   CheckerMeta meta_;
   int integrity_;
+  Impact impact_ = Impact::High;
 };
 
-std::unique_ptr<CliStubChecker> makeCliStub(int integrity) {
+std::unique_ptr<CliStubChecker> makeCliStub(int integrity, Impact impact = Impact::High) {
   CheckerMeta meta;
   meta.id = "KGM-CLI-001";
   meta.name = "CLI_STUB";
@@ -54,7 +57,7 @@ std::unique_ptr<CliStubChecker> makeCliStub(int integrity) {
   meta.integrity = integrity;
   meta.impact = Impact::High;
   meta.defaultEnabled = true;
-  return std::make_unique<CliStubChecker>(std::move(meta), integrity);
+  return std::make_unique<CliStubChecker>(std::move(meta), integrity, impact);
 }
 
 void writeFile(const std::filesystem::path& path, const std::string& content) {
@@ -212,10 +215,13 @@ TEST(CliAnalyze, EmptyDirectoryAnalysisError) {
   std::filesystem::create_directories(root);
   CheckerRegistry empty;
   auto options = makeOptions(root, "json");
+  options.gate.maxDefects = 0; // analysis error (2) takes precedence over gate failure (1)
   auto result = analyzeDir(options, empty);
   EXPECT_EQ(result.exitCode, 2);
   EXPECT_NE(result.error.find("no TU"), std::string::npos);
   EXPECT_TRUE(result.reportPath.empty());
+  EXPECT_TRUE(result.gateOutput.empty());
+  EXPECT_EQ(result.gateReportedDefects, 0u);
   std::filesystem::remove_all(root);
 }
 
@@ -230,4 +236,95 @@ TEST(CliAnalyze, SaveFailure) {
   EXPECT_NE(result.error.find("cannot create"), std::string::npos);
   EXPECT_TRUE(result.reportPath.empty());
   std::filesystem::remove_all(root);
+}
+
+TEST(CliAnalyze, QualityGateExitCodes) {
+  struct Case {
+    Impact impact;
+    int integrity;
+    int maxDefects;
+    int maxHigh;
+    int maxIntegrity3;
+    int expectedExit;
+    size_t expectedDefects;
+    size_t expectedHigh;
+    size_t expectedIntegrity3;
+    const char* expectedText;
+  };
+  const Case cases[] = {
+      {Impact::Low, 1, -1, -1, -1, 0, 0, 0, 0, ""},
+      {Impact::Low, 1, 0, -1, -1, 1, 1, 0, 0, "gate failed:\ndefects: 1 > limit 0\n"},
+      {Impact::Low, 1, 1, -1, -1, 0, 1, 0, 0, "gate passed: defects=1 high=0 integrity3=0\n"},
+      {Impact::High, 4, -1, 0, -1, 1, 1, 1, 1, "gate failed:\nhigh: 1 > limit 0\n"},
+      {Impact::High, 4, -1, 1, -1, 0, 1, 1, 1, "gate passed: defects=1 high=1 integrity3=1\n"},
+      {Impact::Low, 3, -1, -1, 0, 1, 1, 0, 1, "gate failed:\nintegrity3: 1 > limit 0\n"},
+      {Impact::High, 4, 0, 0, 0, 1, 1, 1, 1,
+       "gate failed:\ndefects: 1 > limit 0\nhigh: 1 > limit 0\nintegrity3: 1 > limit 0\n"},
+      {Impact::Low, 1, -2, -1, -1, 3, 0, 0, 0, "gate limits must be -1 or >=0"},
+  };
+  const size_t count = sizeof(cases) / sizeof(cases[0]);
+  for (size_t i = 0; i < count; ++i) {
+    const auto& c = cases[i];
+    auto root = makeFixture("kagami_cli_gate_" + std::to_string(i));
+    CheckerRegistry registry;
+    ASSERT_TRUE(registry.add(makeCliStub(c.integrity, c.impact)));
+    auto options = makeOptions(root, "json");
+    options.gate.maxDefects = c.maxDefects;
+    options.gate.maxHighDefects = c.maxHigh;
+    options.gate.maxIntegrity3Defects = c.maxIntegrity3;
+    auto result = analyzeDir(options, registry);
+    EXPECT_EQ(result.exitCode, c.expectedExit) << "case " << i;
+    EXPECT_EQ(result.gateReportedDefects, c.expectedDefects) << "case " << i;
+    EXPECT_EQ(result.gateHighDefects, c.expectedHigh) << "case " << i;
+    EXPECT_EQ(result.gateIntegrity3Defects, c.expectedIntegrity3) << "case " << i;
+    if (c.expectedExit == 0 || c.expectedExit == 1) {
+      EXPECT_EQ(result.reportPath, options.out);
+      ASSERT_TRUE(std::filesystem::exists(options.out));
+      if (*c.expectedText)
+        EXPECT_NE(result.gateOutput.find(c.expectedText), std::string::npos);
+      else
+        EXPECT_TRUE(result.gateOutput.empty());
+    } else {
+      EXPECT_TRUE(result.reportPath.empty());
+      EXPECT_NE(result.error.find(c.expectedText), std::string::npos);
+    }
+    std::filesystem::remove_all(root);
+  }
+
+  kagami::report::Report empty;
+  GateOptions none;
+  auto noGate = evaluateGate(empty, none);
+  EXPECT_EQ(noGate.exitCode, 0);
+  EXPECT_TRUE(noGate.output.empty());
+
+  GateOptions invalid;
+  invalid.maxDefects = -2;
+  auto invalidGate = evaluateGate(empty, invalid);
+  EXPECT_EQ(invalidGate.exitCode, 3);
+  EXPECT_EQ(invalidGate.error, "gate limits must be -1 or >=0");
+
+  kagami::report::Report broken;
+  broken.error = "report error";
+  auto brokenGate = evaluateGate(broken, none);
+  EXPECT_EQ(brokenGate.exitCode, 2);
+  EXPECT_EQ(brokenGate.error, "report error");
+}
+
+TEST(CliAnalyze, CiRecipes) {
+  const char* names[] = {"github", "jenkins", "azure", "gitlab"};
+  const char* headers[] = {"GitHub Actions", "Jenkins pipeline", "Azure DevOps", "GitLab CI"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+    auto result = ciRecipe(names[i]);
+    EXPECT_EQ(result.exitCode, 0);
+    EXPECT_NE(result.output.find(headers[i]), std::string::npos);
+    EXPECT_NE(result.output.find("kagami analyze"), std::string::npos);
+    EXPECT_NE(result.output.find("sarif"), std::string::npos);
+    EXPECT_NE(result.output.find("1=gate failure"), std::string::npos);
+  }
+  auto unknown = ciRecipe("unknown");
+  EXPECT_EQ(unknown.exitCode, 3);
+  EXPECT_NE(unknown.error.find("unknown CI recipe"), std::string::npos);
+  auto empty = ciRecipe("");
+  EXPECT_EQ(empty.exitCode, 3);
+  EXPECT_NE(empty.error.find("unknown CI recipe"), std::string::npos);
 }

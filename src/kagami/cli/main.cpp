@@ -2,6 +2,7 @@
 //
 //   kagami version
 //   kagami analyze <DIR> --out <PATH> [--format json|html|sarif]
+//   kagami ci <github|jenkins|azure|gitlab>
 //   kagami parse <file> [clang args...] [options]
 
 #include "cli/analyze.h"
@@ -81,6 +82,7 @@ void printUsage() {
                "  kagami triage list|set|log ... --db <PATH>\n"
                "  kagami rules list|show|set ...\n"
                "  kagami config show|validate <PATH>\n"
+               "  kagami ci <github|jenkins|azure|gitlab>\n"
                "  kagami parse <file> [options] [clang args...]\n"
                "\n"
                "Options:\n"
@@ -105,6 +107,9 @@ void printAnalyzeUsage() {
                "  --format <FORMAT>    json (default), html, or sarif\n"
                "  --min-integrity <1-4> report integrity filter\n"
                "  --jobs <N>           1=sequential, 0=auto, N=workers (default: 1)\n"
+               "  --gate-max-defects <N>     whole-report defect limit (-1 = unset)\n"
+               "  --gate-max-high <N>        whole-report High defect limit (-1 = unset)\n"
+               "  --gate-max-integrity3 <N>  integrity>=3 defect limit (-1 = unset)\n"
                "  --extension <EXT>    additional TU extension (repeatable)\n"
                "  --clang-arg <ARG>    forwarded frontend argument (repeatable)\n"
                "  --help, -h           this message\n";
@@ -229,6 +234,22 @@ int cmdAnalyze(int argc, char** argv) {
         return 3;
       }
       options.jobs = parsed;
+    } else if (arg == "--gate-max-defects" || arg == "--gate-max-high" ||
+               arg == "--gate-max-integrity3") {
+      std::string value;
+      if (!nextValue(i, arg, value))
+        return 3;
+      int parsed = 0;
+      if (!parseIntArg(value.c_str(), parsed)) {
+        std::cerr << "kagami analyze: invalid gate limit: " << value << "\n";
+        return 3;
+      }
+      if (arg == "--gate-max-defects")
+        options.gate.maxDefects = parsed;
+      else if (arg == "--gate-max-high")
+        options.gate.maxHighDefects = parsed;
+      else
+        options.gate.maxIntegrity3Defects = parsed;
     } else if (arg == "--extension") {
       std::string value;
       if (!nextValue(i, arg, value))
@@ -255,11 +276,35 @@ int cmdAnalyze(int argc, char** argv) {
   auto result = cli::analyzeDir(options, registry);
   if (!result.error.empty())
     std::cerr << "kagami analyze: " << result.error << "\n";
-  if (result.exitCode == 0) {
+  if (result.exitCode == 0 || result.exitCode == 1) {
     std::cout << "analyze: " << result.functionsAnalyzed << " functions, " << result.defectsReported
               << " defects reported, " << result.defectsFiltered << " filtered\n"
               << "report: " << result.reportPath << "\n";
+    if (!result.gateOutput.empty())
+      std::cout << result.gateOutput;
   }
+  return result.exitCode;
+}
+
+int cmdCi(int argc, char** argv) {
+  if (argc < 3) {
+    std::cerr << "kagami ci: github|jenkins|azure|gitlab required\n";
+    return 3;
+  }
+  if (argc > 3) {
+    std::cerr << "kagami ci: expected one recipe name\n";
+    return 3;
+  }
+  const std::string name = argv[2];
+  if (name == "--help" || name == "-h") {
+    std::cout << "Usage: kagami ci <github|jenkins|azure|gitlab>\n";
+    return 0;
+  }
+  auto result = cli::ciRecipe(name);
+  if (!result.error.empty())
+    std::cerr << "kagami ci: " << result.error << "\n";
+  if (result.exitCode == 0)
+    std::cout << result.output;
   return result.exitCode;
 }
 
@@ -863,6 +908,9 @@ int main(int argc, char** argv) {
   }
   if (cmd == "config") {
     return cmdConfig(argc, argv);
+  }
+  if (cmd == "ci") {
+    return cmdCi(argc, argv);
   }
   if (cmd == "--help" || cmd == "-h" || cmd == "help") {
     printUsage();

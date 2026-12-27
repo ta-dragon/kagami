@@ -95,6 +95,22 @@ add_test(NAME CliAnalyze.UsageError
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-usage.json
           --format xml --jobs 1)
 set_tests_properties(CliAnalyze.UsageError PROPERTIES WILL_FAIL TRUE)
+add_test(NAME CliAnalyze.GateFailure
+  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+          --out ${CMAKE_CURRENT_BINARY_DIR}/cli-gate-failure.json
+          --format json --jobs 1 --gate-max-defects 0)
+set_tests_properties(CliAnalyze.GateFailure PROPERTIES WILL_FAIL TRUE)
+add_test(NAME CliAnalyze.GateUsageError
+  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+          --out ${CMAKE_CURRENT_BINARY_DIR}/cli-gate-usage.json
+          --format json --jobs 1 --gate-max-defects -2)
+set_tests_properties(CliAnalyze.GateUsageError PROPERTIES WILL_FAIL TRUE)
+add_test(NAME CliCi.Github
+  COMMAND kagami ci github)
+set_tests_properties(CliCi.Github PROPERTIES PASS_REGULAR_EXPRESSION "GitHub Actions")
+add_test(NAME CliCi.Unknown
+  COMMAND kagami ci unknown)
+set_tests_properties(CliCi.Unknown PROPERTIES WILL_FAIL TRUE)
 
 # T-60 Store-backed command dispatch smoke tests.
 add_test(NAME CliStore.ReportSuccess

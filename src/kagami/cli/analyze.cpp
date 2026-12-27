@@ -62,6 +62,107 @@ std::string errorList(const std::vector<backend::ParallelError>& errors) {
 
 } // namespace
 
+GateResult evaluateGate(const kagami::report::Report& report, const GateOptions& options) {
+  GateResult out;
+  if (options.maxDefects < -1 || options.maxHighDefects < -1 || options.maxIntegrity3Defects < -1) {
+    out.exitCode = 3;
+    out.error = "gate limits must be -1 or >=0";
+    return out;
+  }
+  if (!report.error.empty()) {
+    out.exitCode = 2;
+    out.error = report.error;
+    return out;
+  }
+  if (options.maxDefects < 0 && options.maxHighDefects < 0 && options.maxIntegrity3Defects < 0)
+    return out; // gate unset: preserve the T-59 no-gate behavior
+
+  out.reportedDefects = report.defectsReported;
+  for (const analysis::AnalysisResult& result : report.results) {
+    for (const analysis::Defect& defect : result.defects) {
+      if (defect.impact == analysis::Impact::High)
+        ++out.highDefects;
+      if (defect.integrity >= 3)
+        ++out.integrity3Defects;
+    }
+  }
+
+  bool failed = false;
+  std::string violations;
+  if (options.maxDefects >= 0 && out.reportedDefects > static_cast<size_t>(options.maxDefects)) {
+    failed = true;
+    violations += "defects: " + std::to_string(out.reportedDefects) + " > limit " +
+                  std::to_string(options.maxDefects) + "\n";
+  }
+  if (options.maxHighDefects >= 0 &&
+      out.highDefects > static_cast<size_t>(options.maxHighDefects)) {
+    failed = true;
+    violations += "high: " + std::to_string(out.highDefects) + " > limit " +
+                  std::to_string(options.maxHighDefects) + "\n";
+  }
+  if (options.maxIntegrity3Defects >= 0 &&
+      out.integrity3Defects > static_cast<size_t>(options.maxIntegrity3Defects)) {
+    failed = true;
+    violations += "integrity3: " + std::to_string(out.integrity3Defects) + " > limit " +
+                  std::to_string(options.maxIntegrity3Defects) + "\n";
+  }
+  if (failed) {
+    out.exitCode = 1;
+    out.output = "gate failed:\n" + violations;
+    return out;
+  }
+
+  out.output = "gate passed: defects=" + std::to_string(out.reportedDefects) +
+               " high=" + std::to_string(out.highDefects) +
+               " integrity3=" + std::to_string(out.integrity3Defects) + "\n";
+  return out;
+}
+
+CiResult ciRecipe(const std::string& name) {
+  CiResult out;
+  if (name == "github") {
+    out.output =
+        "GitHub Actions (v0)\n"
+        "steps:\n"
+        "  - run: kagami analyze <DIR> --out <REPORT> --format sarif --gate-max-defects 0\n"
+        "  - uses: github/codeql-action/upload-sarif@v3\n"
+        "    with:\n"
+        "      sarif_file: <REPORT>\n"
+        "exit codes: 0=pass, 1=gate failure, 2=analysis error, 3=usage error\n";
+    return out;
+  }
+  if (name == "jenkins") {
+    out.output = "Jenkins pipeline (v0)\n"
+                 "stage('KAGAMI') {\n"
+                 "  sh 'kagami analyze <DIR> --out <REPORT> --format sarif --gate-max-defects 0'\n"
+                 "}\n"
+                 "exit codes: 0=pass, 1=gate failure, 2=analysis error, 3=usage error\n";
+    return out;
+  }
+  if (name == "azure") {
+    out.output =
+        "Azure DevOps (v0)\n"
+        "steps:\n"
+        "- script: kagami analyze <DIR> --out <REPORT> --format sarif --gate-max-defects 0\n"
+        "  displayName: KAGAMI quality gate\n"
+        "exit codes: 0=pass, 1=gate failure, 2=analysis error, 3=usage error\n";
+    return out;
+  }
+  if (name == "gitlab") {
+    out.output = "GitLab CI (v0)\n"
+                 "kagami:\n"
+                 "  script:\n"
+                 "    - kagami analyze <DIR> --out <REPORT> --format sarif --gate-max-defects 0\n"
+                 "  artifacts:\n"
+                 "    paths: [<REPORT>]\n"
+                 "exit codes: 0=pass, 1=gate failure, 2=analysis error, 3=usage error\n";
+    return out;
+  }
+  out.exitCode = 3;
+  out.error = "unknown CI recipe: " + name;
+  return out;
+}
+
 bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
   return addDefaultCheckers<
       kagami::checkers::BackwardBufferOverflowChecker, kagami::checkers::CompareBeforeAssignChecker,
@@ -98,6 +199,12 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   if (options.minIntegrity < 1 || options.minIntegrity > 4) {
     out.exitCode = 3;
     out.error = "min-integrity must be in 1..4";
+    return out;
+  }
+  if (options.gate.maxDefects < -1 || options.gate.maxHighDefects < -1 ||
+      options.gate.maxIntegrity3Defects < -1) {
+    out.exitCode = 3;
+    out.error = "gate limits must be -1 or >=0";
     return out;
   }
 
@@ -157,6 +264,23 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     out.error = errorList(analyzed.errors);
     return out;
   }
+
+  auto gate = evaluateGate(report, options.gate);
+  out.gateReportedDefects = gate.reportedDefects;
+  out.gateHighDefects = gate.highDefects;
+  out.gateIntegrity3Defects = gate.integrity3Defects;
+  out.gateOutput = gate.output;
+  if (gate.exitCode == 3) {
+    out.exitCode = 3;
+    out.error = gate.error;
+    return out;
+  }
+  if (gate.exitCode == 2) {
+    out.exitCode = 2;
+    out.error = gate.error;
+    return out;
+  }
+  out.exitCode = gate.exitCode;
   return out;
 }
 
