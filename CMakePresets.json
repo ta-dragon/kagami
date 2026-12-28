@@ -1,15 +1,12 @@
 {
   "version": 6,
-  "cmakeMinimumRequired": { "major": 3, "26": 0 },
+  "cmakeMinimumRequired": { "major": 3, "minor": 26, "patch": 0 },
   "configurePresets": [
     {
       "name": "default",
       "displayName": "VS2022 x64",
       "generator": "Visual Studio 17 2022",
-      "binaryDir": "${sourceDir}/build",
-      "cacheVariables": {
-        "KAGAMI_LLVM_ROOT": "C:/Program Files/LLVM"
-      }
+      "binaryDir": "${sourceDir}/build"
     },
     {
       "name": "ninja",
@@ -17,8 +14,7 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build-ninja",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "KAGAMI_LLVM_ROOT": "C:/Program Files/LLVM"
+        "CMAKE_BUILD_TYPE": "Debug"
       }
     }
   ],
@@ -28,6 +24,7 @@
   ],
   "testPresets": [
     { "name": "default", "configurePreset": "default", "configuration": "Debug",
-      "output": { "outputOnFailure": true } }
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" } }
   ]
 }

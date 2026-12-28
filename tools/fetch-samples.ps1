@@ -42,16 +42,19 @@ if (-not (Test-Path (Join-Path $zlibDst "deflate.c"))) {
 # --- sqlite amalgamation -----------------------------------------------------
 $sqliteDst = Join-Path $Dest "sqlite"
 if (-not (Test-Path (Join-Path $sqliteDst "sqlite3.c"))) {
-  Write-Host "==> fetching sqlite amalgamation"
-  $page = (Invoke-WebRequest -UseBasicParsing "https://www.sqlite.org/download.html").Content
-  # The download page is a table: rows look like
-  #   PRODUCT,3.55.0,2026/sqlite-amalgamation-3550000.zip,<size>,<sha>
-  $m = [regex]::Match($page, '(\d{4})/(sqlite-amalgamation-[^,\s"''<>]+\.zip)')
-  if (-not $m.Success) { throw "sqlite amalgamation link not found on download page" }
-  $url = "https://www.sqlite.org/$($m.Groups[1].Value)/$($m.Groups[2].Value)"
-  Write-Host "    $url"
+  # Same pinned release as the product dependency (cmake/Versions.cmake).
+  $pins = Get-Content -Raw (Join-Path (Split-Path $PSCommandPath -Parent) "..\cmake\Versions.cmake")
+  $pin = @{}
+  foreach ($m in [regex]::Matches($pins, 'set\((KAGAMI_SQLITE_\w+) "([^"]*)"\)')) {
+    $pin[$m.Groups[1].Value] = $m.Groups[2].Value
+  }
+  Write-Host "==> fetching sqlite amalgamation $($pin.KAGAMI_SQLITE_VERSION)"
+  $url = "https://www.sqlite.org/$($pin.KAGAMI_SQLITE_YEAR)/sqlite-amalgamation-$($pin.KAGAMI_SQLITE_NUMBER).zip"
   $sqlZip = Join-Path $tmp "sqlite.zip"
-  Invoke-WebRequest $url -OutFile $sqlZip
+  Invoke-WebRequest -UseBasicParsing $url -OutFile $sqlZip
+  if ((Get-FileHash $sqlZip -Algorithm SHA256).Hash -ne $pin.KAGAMI_SQLITE_SHA256) {
+    throw "sqlite amalgamation hash mismatch: $url"
+  }
   Expand-Archive $sqlZip -DestinationPath $tmp -Force
   if (Test-Path $sqliteDst) { Remove-Item $sqliteDst -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $sqliteDst | Out-Null

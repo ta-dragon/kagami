@@ -1,7 +1,14 @@
+if(NOT WIN32)
+  find_package(Threads REQUIRED)
+endif()
+
 add_library(kagami_sqlite STATIC
-  ${CMAKE_SOURCE_DIR}/samples/external/sqlite/sqlite3.c)
+  ${sqlite_amalgamation_SOURCE_DIR}/sqlite3.c)
 target_include_directories(kagami_sqlite PUBLIC
-  ${CMAKE_SOURCE_DIR}/samples/external/sqlite)
+  ${sqlite_amalgamation_SOURCE_DIR})
+if(NOT WIN32)
+  target_link_libraries(kagami_sqlite PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+endif()
 
 add_library(kagami_core STATIC
   kagami/analysis/budget.cpp
@@ -69,14 +76,12 @@ add_library(kagami_core STATIC
 
 target_include_directories(kagami_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/kagami
-  ${CMAKE_CURRENT_BINARY_DIR}/kagami
-  ${CMAKE_SOURCE_DIR}/samples/external/sqlite)
+  ${CMAKE_CURRENT_BINARY_DIR}/kagami)
 target_link_libraries(kagami_core PUBLIC kagami_sqlite)
 if(WIN32)
   target_link_libraries(kagami_core PUBLIC ws2_32)
 endif()
 if(NOT WIN32)
-  find_package(Threads REQUIRED)
   target_link_libraries(kagami_core PUBLIC Threads::Threads)
 endif()
 
@@ -84,7 +89,7 @@ configure_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/kagami/core/version.h.in
   ${CMAKE_CURRENT_BINARY_DIR}/kagami/core/version.h)
 
-if(KAGAMI_CLANG_C_INCLUDE_DIR AND KAGAMI_LIBCLANG_LIBRARY AND KAGAMI_LIBCLANG_DLL)
+if(KAGAMI_HAVE_LIBCLANG)
   target_sources(kagami_core PRIVATE kagami/frontend/clang_frontend.cpp)
   target_include_directories(kagami_core PUBLIC ${KAGAMI_CLANG_C_INCLUDE_DIR})
   target_link_libraries(kagami_core PUBLIC ${KAGAMI_LIBCLANG_LIBRARY})

@@ -4,38 +4,41 @@ on:
   push:
   pull_request:
 
+# Windows only: the sources are not Linux-buildable yet (tests/review/support.h
+# uses <process.h>, _getpid and _popen), so there is no Linux job.
+
 jobs:
-  windows-msvc:
-    runs-on: windows-latest
+  # A fresh clone must configure, build and pass the tests on its own.
+  clean-build:
+    runs-on: windows-2022 # the preset needs the Visual Studio 17 2022 generator
     steps:
       - uses: actions/checkout@v4
-
-      - name: Ensure LLVM (libclang)
+      - uses: ./.github/actions/setup-llvm
+      - name: Clean-clone build and test
         shell: pwsh
-        run: |
-          if (-not (Test-Path 'C:\Program Files\LLVM\lib\libclang.lib')) {
-            choco install llvm -y --no-progress
-          }
-          if (-not (Test-Path 'C:\Program Files\LLVM\lib\libclang.lib')) {
-            Write-Error "LLVM (libclang) not found"
-          }
+        run: ./tools/check-clean-build.ps1 -WorkRoot $env:RUNNER_TEMP
 
-      - name: Configure
-        run: >
-          cmake -S . -B build
-          -G "Visual Studio 17 2022" -A x64
-          -DKAGAMI_LLVM_ROOT="C:/Program Files/LLVM"
-
-      - name: Build
-        run: cmake --build build --config Debug --parallel
+  # Adds what needs external input or extra tools: real-project samples,
+  # fuzzing and the format check.
+  windows-msvc:
+    needs: clean-build
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-llvm
 
       - name: Fetch samples (zlib / cJSON / sqlite)
         shell: pwsh
         run: ./tools/fetch-samples.ps1
 
+      - name: Configure
+        run: cmake --preset default
+
+      - name: Build
+        run: cmake --build --preset default --parallel
+
       - name: Test
-        working-directory: build
-        run: ctest -C Debug --output-on-failure
+        run: ctest --preset default -E sqlite
 
       - name: Fuzz smoke (60s)
         shell: pwsh
@@ -48,6 +51,7 @@ jobs:
       - name: Format check
         shell: pwsh
         run: |
-          $cf = 'C:\Program Files\LLVM\bin\clang-format.exe'
+          $cf = "$env:KAGAMI_LLVM_ROOT\bin\clang-format.exe"
           $files = git ls-files -- 'src/*.cpp' 'src/*.h' 'src/*.in' 'tests/*.cpp' 'tools/fuzz/*.cpp' 'tools/fuzz/*.h'
           & $cf --dry-run -Werror $files
+          if ($LASTEXITCODE -ne 0) { Write-Error "clang-format: files need formatting" }

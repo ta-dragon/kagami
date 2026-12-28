@@ -1,0 +1,45 @@
+name: Setup pinned LLVM (Windows)
+description: >
+  Installs the LLVM release pinned in cmake/Versions.cmake and sets
+  KAGAMI_LLVM_ROOT. The runner's preinstalled LLVM is not used.
+
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: pwsh
+      run: |
+        $pins = Get-Content -Raw cmake/Versions.cmake
+        foreach ($n in 'KAGAMI_LLVM_VERSION', 'KAGAMI_LLVM_WIN64_SHA256') {
+          if ($pins -notmatch "set\($n `"([^`"]+)`"\)") { throw "$n not found in cmake/Versions.cmake" }
+          "$n=$($Matches[1])" >> $env:GITHUB_OUTPUT
+        }
+
+    - id: cache
+      uses: actions/cache@v4
+      with:
+        path: C:\llvm-pinned
+        key: llvm-win64-${{ steps.pin.outputs.KAGAMI_LLVM_VERSION }}-${{ steps.pin.outputs.KAGAMI_LLVM_WIN64_SHA256 }}
+
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      env:
+        VERSION: ${{ steps.pin.outputs.KAGAMI_LLVM_VERSION }}
+        SHA256: ${{ steps.pin.outputs.KAGAMI_LLVM_WIN64_SHA256 }}
+      run: |
+        $name = "clang+llvm-$env:VERSION-x86_64-pc-windows-msvc.tar.xz"
+        $archive = Join-Path $env:RUNNER_TEMP 'llvm.tar.xz'
+        curl.exe -sSfL -o $archive "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:VERSION/$name"
+        if ($LASTEXITCODE) { throw "download failed: $name" }
+        if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:SHA256) { throw "hash mismatch: $name" }
+        New-Item -ItemType Directory -Force C:\llvm-pinned | Out-Null
+        # Only what the build and the format check need.
+        & "$env:SystemRoot\System32\tar.exe" -xf $archive -C C:\llvm-pinned --strip-components=1 `
+          '*/include/clang-c' '*/lib/libclang.lib' '*/lib/clang' `
+          '*/bin/libclang.dll' '*/bin/clang.exe' '*/bin/clang-format.exe'
+        if ($LASTEXITCODE) { throw "extraction failed" }
+
+    - shell: pwsh
+      run: |
+        'KAGAMI_LLVM_ROOT=C:\llvm-pinned' >> $env:GITHUB_ENV
+        & C:\llvm-pinned\bin\clang.exe --version

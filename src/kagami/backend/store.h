@@ -15,8 +15,8 @@
 //   - The analysis::Defect overload stores the T-01 subset (id, fingerprint,
 //     checker id, integrity, impact, state, snapshot ids, occurrence count).
 //   - v0 limitations: no event/location/rule row APIs yet; those tables are
-//     schema-only until their tasks. SQLite comes from the in-tree
-//     samples/external/sqlite amalgamation.
+//     schema-only until their tasks. SQLite is the pinned
+//     amalgamation fetched by CMake (cmake/Versions.cmake).
 
 #pragma once
 
