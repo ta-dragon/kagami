@@ -1,16 +1,27 @@
 // KAGAMI — CFG builder v0 (Phase 0).
 //
 // Builds a structured control-flow graph per function from the TU-IR.
-// Handles if / while / do-while / for / switch (with fallthrough) /
-// break / continue / return / goto / label / calls that never return
-// (exit, abort, ...). Gotos are resolved after the build. try/catch is not
-// modelled: the IR does not carry it yet.
+// Handles if / while / do-while / for / range-for / switch (with fallthrough)
+// / break / continue / return / goto / label / try / catch / throw / calls
+// that never return (exit, abort, noreturn declarations). Gotos are resolved
+// after the build.
+//
+// Exceptions: inside a try, a statement that may throw (call, throw, new)
+// starts its own block ("try.stmt"), and the block BEFORE it gets an
+// "exception" edge to each handler, so a handler sees the earlier state.
+// Exception edges come after the normal ones (first edge = true branch).
+// Without a catch(...) they also reach the next enclosing try. A try with
+// nothing visible that throws keeps one edge from its entry to each handler.
+//
+// Loops whose condition is a literal have no impossible edge: a true literal
+// has no "exit" edge, do-while(false) has no back edge.
 
 #pragma once
 
 #include "ir/ir.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,10 +46,17 @@ struct Cfg {
   ir::Node* function = nullptr;
   std::vector<CfgBlock> blocks;
   std::vector<std::string> notes;
+  /// Block that runs off the end of the body (it may itself be unreachable).
+  std::optional<unsigned> fallthroughExit;
 };
 
 /// Build the CFG of a Function IR node (nullptr body: single closed block).
 std::unique_ptr<Cfg> buildCfg(ir::Node* functionDecl);
+
+/// Flag same-TU functions that can never return (every path ends in a
+/// noreturn call, a throw or an endless loop) and the DeclRefs naming them.
+/// Member calls are left alone: they may dispatch virtually.
+void inferNoReturn(const ir::TranslationUnit& tu);
 
 /// Human-readable dump.
 std::string dumpCfgText(const Cfg& cfg);

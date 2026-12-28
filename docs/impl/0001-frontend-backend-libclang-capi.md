@@ -52,6 +52,8 @@
 | **range-for のループ変数** | `VarDecl` の子に合成された `*__begin1` が現れる → 取り込まず `ImplicitValueInit` を与える |
 | **特殊化の実引数** | `struct X<false>` の実引数式は record cursor の直接の子 |
 | **式 cursor の同一性** | 到達経路で `data[0]`(親 decl)が変わる → 照合は `data[1]`(Stmt*)と kind。decl は canonical cursor の `data[0]` を ID の鍵にする |
+| **noreturn** | 判定 API がない(`clang_getCursorAvailability` は無関係)。`__attribute__((noreturn))` と `__declspec(noreturn)` は**関数型の綴り**の末尾に出るだけで属性子も pretty print にも出ないことがある。`_Noreturn` と `[[noreturn]]` は型に出ず、属性子(トークンはマクロ経由だと空)+ `clang_getCursorPrettyPrinted` で確認する。属性を持つ再宣言はどれか 1 つなので declId 単位で合成してから DeclRef に反映 |
+| **マクロ展開内のリテラル** | `clang_tokenize` が空、または定義位置からの余分なトークンを返し、`IntegerLiteral.intValue` が信用できない(C の stdbool `true` は 0 になる)。CFG の定数条件はトークンが数字で始まる場合だけ採用 |
 | **演算子種** | `clang_getCursorBinaryOperatorKind` / `UnaryOperatorKind`(T-74 でトークン切り出しを廃止。上の tokenize 行の回避策は不要になった) |
 
 ### デバッグ facility

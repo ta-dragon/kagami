@@ -2,6 +2,7 @@
 
 #include "core/path.h"
 #include "ir/ir_dump.h" // walkPreorder
+#include "midend/cfg.h" // inferNoReturn
 
 #include <clang-c/Index.h>
 
@@ -247,6 +248,61 @@ bool isPolymorphic(CXType t, int depth = 0) {
   return ctx.found;
 }
 
+bool endsWith(const std::string& s, const std::string& tail) {
+  return s.size() >= tail.size() && s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
+}
+
+/// [[noreturn]], _Noreturn, __attribute__((noreturn)), __declspec(noreturn)
+/// on this declaration (docs/impl/0001, "noreturn").
+bool declaredNoReturn(CXCursor decl) {
+  // GNU and declspec forms become part of the function type.
+  const CXType type = clang_getCursorType(decl);
+  if (endsWith(cxstr(clang_getTypeSpelling(type)), "__attribute__((noreturn))") &&
+      cxstr(clang_getTypeSpelling(clang_getResultType(type))).find("noreturn") == std::string::npos)
+    return true;
+  // The keyword and [[...]] forms are only visible as attributes. Their tokens
+  // are empty under macros, and function templates print without them, so both
+  // the token and the pretty-printed declaration are read.
+  struct Attrs {
+    bool any = false;
+    bool noreturn = false;
+  } attrs;
+  clang_visitChildren(
+      decl,
+      +[](CXCursor child, CXCursor, CXClientData data) -> CXChildVisitResult {
+        if (!clang_isAttribute(clang_getCursorKind(child)))
+          return CXChildVisit_Continue;
+        auto& found = *static_cast<Attrs*>(data);
+        found.any = true;
+        const CXTranslationUnit unit = clang_Cursor_getTranslationUnit(child);
+        CXToken* tokens = nullptr;
+        unsigned n = 0;
+        clang_tokenize(unit, clang_getCursorExtent(child), &tokens, &n);
+        if (n > 0) {
+          const std::string first = cxstr(clang_getTokenSpelling(unit, tokens[0]));
+          found.noreturn = found.noreturn || first == "noreturn" || first == "_Noreturn";
+        }
+        if (tokens)
+          clang_disposeTokens(unit, tokens, n);
+        return CXChildVisit_Continue;
+      },
+      &attrs);
+  if (!attrs.any || attrs.noreturn)
+    return attrs.noreturn;
+  CXPrintingPolicy policy = clang_getCursorPrintingPolicy(decl);
+  clang_PrintingPolicy_setProperty(policy, CXPrintingPolicy_TerseOutput, 1);
+  const std::string text = cxstr(clang_getCursorPrettyPrinted(decl, policy));
+  clang_PrintingPolicy_dispose(policy);
+  const std::string head = text.substr(0, text.find('{'));
+  return head.find("_Noreturn ") != std::string::npos ||
+         head.find("[[noreturn]]") != std::string::npos ||
+         head.find("[[_Noreturn]]") != std::string::npos;
+}
+
+bool isFunctionCursor(CXCursorKind k) {
+  return k == CXCursor_FunctionDecl || k == CXCursor_CXXMethod || k == CXCursor_FunctionTemplate;
+}
+
 bool isExprOrStmt(CXCursorKind k) { return clang_isExpression(k) || clang_isStatement(k); }
 
 /// Identity of an expression/statement cursor: the underlying Stmt pointer
@@ -434,6 +490,11 @@ class Lowering {
       if (it != declNodes_.end())
         ref->refId = it->second->id;
     }
+    // Any redeclaration may carry noreturn, so flags are applied last.
+    for (ir::Node* f : functions_)
+      f->isNoReturn = noReturn_.count(f->declId) != 0;
+    for (ir::Node* ref : refs_)
+      ref->isNoReturn = noReturn_.count(ref->declId) != 0;
     return n;
   }
 
@@ -477,6 +538,8 @@ class Lowering {
   std::unordered_map<int, ir::Node*> declNodes_; ///< declId → node (definition wins)
   std::unordered_map<const void*, int> declIds_; ///< canonical Decl* → declId
   std::vector<ir::Node*> refs_;                  ///< DeclRef/MemberRef awaiting refId
+  std::vector<ir::Node*> functions_;             ///< Function nodes (noreturn pass)
+  std::unordered_set<int> noReturn_;             ///< declIds declared noreturn
   std::unordered_set<StmtKey, StmtKeyHash> lowered_;
   std::unordered_set<StmtKey, StmtKeyHash> skipped_; ///< compiler-synthesized subtrees
   std::unordered_map<CXType, ir::Type*, TypeHash, TypeEq> typeMemo_;
@@ -486,6 +549,15 @@ class Lowering {
       return -1;
     CXCursor canon = clang_getCanonicalCursor(decl);
     return declIds_.emplace(canon.data[0], static_cast<int>(declIds_.size())).first->second;
+  }
+
+  /// Record a referenced function (or the template it instantiates) as noreturn.
+  void noteNoReturn(CXCursor decl, int declId) {
+    if (declId < 0 || noReturn_.count(declId) || !isFunctionCursor(clang_getCursorKind(decl)))
+      return;
+    const CXCursor pattern = clang_getSpecializedCursorTemplate(decl);
+    if (declaredNoReturn(decl) || (!clang_Cursor_isNull(pattern) && declaredNoReturn(pattern)))
+      noReturn_.insert(declId);
   }
 
   void declare(CXCursor c, ir::Node* n) {
@@ -785,6 +857,9 @@ class Lowering {
     n->type = lowerType(clang_getCursorType(c));
     setFunctionRole(n, c);
     declare(c, n);
+    functions_.push_back(n);
+    if (declaredNoReturn(c))
+      noReturn_.insert(n->declId);
     const bool ctor = clang_getCursorKind(c) == CXCursor_Constructor ||
                       clang_getTemplateCursorKind(c) == CXCursor_Constructor;
     std::string member; // set by the MemberRef preceding a member initializer
@@ -1275,6 +1350,7 @@ class Lowering {
       if (clang_getCursorKind(ref) == CXCursor_FieldDecl)
         n->name = cxstr(clang_getCursorSpelling(ref));
       n->declId = declIdOf(ref);
+      noteNoReturn(ref, n->declId);
       refs_.push_back(n);
       lowerChildren(n, c); // base expression
       return n;
@@ -1289,7 +1365,9 @@ class Lowering {
       auto* n = mk(K::DeclRef, c);
       n->name = cxstr(clang_getCursorSpelling(c));
       n->type = lowerType(clang_getCursorType(c));
-      n->declId = declIdOf(clang_getCursorReferenced(c));
+      const CXCursor ref = clang_getCursorReferenced(c);
+      n->declId = declIdOf(ref);
+      noteNoReturn(ref, n->declId);
       refs_.push_back(n);
       for (CXCursor child : childrenOf(c))
         lowerUnevaluated(n, child); // explicit template arguments
@@ -1456,6 +1534,7 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
   res.tu.root = lowering.run(tuCursor);
   res.tu.droppedChildren = lowering.countDropped(tuCursor);
   res.tu.unhandledKinds = std::move(lowering.unhandled);
+  midend::inferNoReturn(res.tu); // same-TU wrappers, before anyone builds a CFG
   res.coverage.assign(covSet.begin(), covSet.end());
   std::sort(res.coverage.begin(), res.coverage.end());
 

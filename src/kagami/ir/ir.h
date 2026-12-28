@@ -180,6 +180,9 @@ struct Node {
   bool isEntry = false;              ///< Function: known program entry point
   bool isExported = false;           ///< Function: external/public reachability root
   bool isInternal = false;           ///< Function: static/anonymous-namespace candidate
+  /// Never returns: Function, and DeclRef/MemberRef naming one. Set from the
+  /// declaration; midend::inferNoReturn adds same-TU inferred functions.
+  bool isNoReturn = false;
 
   /// Identity of the declaration this node declares or references: one id
   /// per canonical clang declaration, unique within the TU, so shadowed
