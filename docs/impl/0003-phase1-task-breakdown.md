@@ -181,7 +181,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-73 | R03: CFG の辺の修正 | `tests/review/r03_test.cpp` | — | [x] |
 | T-73a | R03 の残り: `try`→`catch`・range-for の辺、`[[noreturn]]`/`_Noreturn` の属性判定 | `tests/cfg_test.cpp` | T-73,T-74 | [ ] |
 | T-74 | R04: frontend の lowering 欠落の修正 | `tests/review/r04_test.cpp` | — | [ ] |
-| T-75 | R05,R26: 偽の成功とパス正規化 | `tests/review/r05_test.cpp`、`tests/review/r26_test.cpp` | — | [ ] |
+| T-75 | R05,R26: 偽の成功とパス正規化 | `tests/review/r05_test.cpp`、`tests/review/r26_test.cpp` | — | [x] |
 | T-76 | R16,R17: fingerprint v2 と DB スキーマ | `tests/review/r16_test.cpp`、`tests/review/r17_test.cpp` | — | [ ] |
 | T-77 | R13,R24: 整数の幅・値域と executor の修正 | `tests/review/r13_test.cpp`、`tests/review/r24_test.cpp` | — | [ ] |
 | T-78 | R06: 独立コーパスと指標の是正 | `tests/review/r06_test.cpp` | — | [ ] |
@@ -189,7 +189,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-80 | R07,R08,R09,R11: checker の移行(型・所有権・NULL・未初期化) | `tests/review/r07_test.cpp`、`tests/review/r08_test.cpp`、`tests/review/r09_test.cpp`、`tests/review/r11_test.cpp` | T-79 | [ ] |
 | T-81 | R15: システムヘッダ・重複・位置 | `tests/review/r15_test.cpp` | T-74,T-75 | [ ] |
 | T-82 | R22: ビルド情報の取り込み | `tests/review/r22_test.cpp` | T-75,T-76 | [ ] |
-| T-83 | R01: analyze 結果の保存と E2E | `tests/review/r01_test.cpp` | T-75,T-76 | [ ] |
+| T-83 | R01: analyze 結果の保存と E2E(R05 の残り: TU の状態を保存し、失敗 TU の既存 defect を fixed にしない) | `tests/review/r01_test.cpp` | T-75,T-76 | [ ] |
 
 **計 73 タスク(S: 39 / M: 34)**。checker 25 件 = defect 23(T-22…T-42)+ unused 2(T-67)。
 
