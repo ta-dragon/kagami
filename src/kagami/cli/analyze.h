@@ -29,6 +29,7 @@
 #pragma once
 
 #include "analysis/checker.h"
+#include "core/tu_status.h"
 
 #include <cstddef>
 #include <string>
@@ -46,10 +47,12 @@ struct GateOptions {
   int maxDefects = -1;           ///< whole-report reported-defect limit
   int maxHighDefects = -1;       ///< whole-report High-impact defect limit
   int maxIntegrity3Defects = -1; ///< whole-report integrity>=3 defect limit
+  bool allowPartial = false;     ///< T-75 --allow-partial: judge despite incomplete TUs
 };
 
 struct GateResult {
-  int exitCode = 0; ///< 0 = pass/unset, 1 = gate failure, 2 = report error, 3 = bad options
+  /// 0 = pass/unset, 1 = gate failure, 2 = report error or inconclusive, 3 = bad options
+  int exitCode = 0;
   size_t reportedDefects = 0;
   size_t highDefects = 0;
   size_t integrity3Defects = 0;
@@ -79,13 +82,14 @@ struct DiffHunk {
   int endLine = 0;
 };
 
-/// v0 diff-aware options. ref is a label only (git ref resolution lands
-/// later); hunks are explicit v0 input. Empty ref/hunks/functionScope is a
+/// Diff-aware options. analyzeDir resolves a ref without explicit hunks through
+/// git diff (T-75); filterDiffAware itself only applies hunks. Empty ref/hunks/functionScope is a
 /// no-op, preserving the T-59 report. Function scope requires named hunks.
 struct DiffAwareOptions {
   std::string ref;
   std::vector<DiffHunk> hunks;
   bool functionScope = false;
+  bool resolved = false; ///< hunks came from git: an empty list filters everything
 };
 
 struct DiffAwareResult {
@@ -124,8 +128,10 @@ struct AnalyzeResult {
   size_t gateReportedDefects = 0;
   size_t gateHighDefects = 0;
   size_t gateIntegrity3Defects = 0;
-  size_t defectsDiffFiltered = 0; ///< T-63 defects removed by the diff-aware filter
-  std::string diffOutput;         ///< deterministic diff-aware summary; empty for no-op
+  size_t defectsDiffFiltered = 0;            ///< T-63 defects removed by the diff-aware filter
+  std::string diffOutput;                    ///< deterministic diff-aware summary; empty for no-op
+  std::vector<core::TuRecord> incompleteTus; ///< partial/failed TUs (T-75)
+  std::string tuOutput;                      ///< one block per incomplete TU
 };
 
 AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerRegistry& registry);

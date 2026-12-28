@@ -2,6 +2,8 @@
 
 #include "backend/suppress.h"
 
+#include "core/path.h"
+
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -34,17 +36,10 @@ bool bindText(sqlite3_stmt* stmt, int index, const std::string& value, sqlite3* 
   return true;
 }
 
-std::string normalizePath(std::string path) {
-  std::replace(path.begin(), path.end(), '\\', '/');
-  while (path.rfind("./", 0) == 0)
-    path = path.substr(2);
-  return path;
-}
-
 bool fileMatches(const SuppressionRule& rule, const std::string& file) {
   if (rule.file.empty())
     return true; // project-wide v0 rule
-  return normalizePath(rule.file) == normalizePath(file);
+  return core::samePath(rule.file, file);
 }
 
 bool lineMatches(const SuppressionRule& rule, int line) {

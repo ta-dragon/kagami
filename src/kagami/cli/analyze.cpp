@@ -3,6 +3,8 @@
 #include "cli/analyze.h"
 
 #include "backend/parallel.h"
+#include "cli/git_diff.h"
+#include "core/path.h"
 #include "report/html.h"
 #include "report/json.h"
 #include "report/sarif.h"
@@ -36,7 +38,9 @@
 #include <filesystem>
 #include <initializer_list>
 #include <memory>
+#include <set>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 
 namespace kagami::cli {
@@ -55,11 +59,62 @@ template <typename... Checkers> bool addDefaultCheckers(analysis::CheckerRegistr
   return ok;
 }
 
-std::string errorList(const std::vector<backend::ParallelError>& errors) {
-  std::string out = "TU analysis errors:";
-  for (const backend::ParallelError& error : errors)
-    out += "\n" + error.path + ": " + error.message;
+std::string tuSummary(const std::vector<core::TuRecord>& tus) {
+  std::string out;
+  for (const core::TuRecord& tu : tus) {
+    out += "TU " + std::string(core::tuStatusName(tu.status)) + ": " + tu.file + "\n";
+    if (!tu.diagnostics.empty())
+      out += "  " + core::formatDiagnostic(tu.diagnostics.front()) + "\n";
+    if (tu.diagnostics.size() > 1)
+      out += "  (" + std::to_string(tu.diagnostics.size() - 1) + " more diagnostics)\n";
+  }
   return out;
+}
+
+/// Rewrite every path of the report to its project-relative form.
+void relativizeReport(report::Report& report, const std::string& root) {
+  std::unordered_map<std::string, std::string> cache;
+  auto relative = [&](std::string& file) {
+    if (file.empty())
+      return;
+    auto [it, inserted] = cache.emplace(file, std::string());
+    if (inserted)
+      it->second = core::projectRelative(file, root);
+    file = it->second;
+  };
+  for (analysis::AnalysisResult& result : report.results) {
+    relative(result.file);
+    for (analysis::Defect& defect : result.defects) {
+      relative(defect.location.file);
+      for (analysis::DefectEvent& event : defect.events)
+        relative(event.loc.file);
+    }
+  }
+  for (core::TuRecord& tu : report.incompleteTus) {
+    relative(tu.file);
+    for (core::TuDiagnostic& diagnostic : tu.diagnostics)
+      relative(diagnostic.file);
+  }
+  report::canonicalizeReport(report);
+}
+
+/// Bind each explicit hunk to one analyzed file: a relative path is looked up
+/// under the project root first, then under the current directory. Returns the
+/// first spelling that names no analyzed TU or header.
+std::string resolveHunkFiles(std::vector<DiffHunk>& hunks, const std::string& root,
+                             const std::vector<std::string>& analyzed) {
+  std::set<std::string> known;
+  for (const std::string& file : analyzed)
+    known.insert(core::pathKey(file));
+  for (DiffHunk& hunk : hunks) {
+    if (known.count(core::pathKey(hunk.file, root)))
+      hunk.file = core::absolutePath(hunk.file, root);
+    else if (known.count(core::pathKey(hunk.file)))
+      hunk.file = core::absolutePath(hunk.file);
+    else
+      return hunk.file;
+  }
+  return {};
 }
 
 } // namespace
@@ -79,6 +134,7 @@ GateResult evaluateGate(const kagami::report::Report& report, const GateOptions&
   if (options.maxDefects < 0 && options.maxHighDefects < 0 && options.maxIntegrity3Defects < 0)
     return out; // gate unset: preserve the T-59 no-gate behavior
 
+  const bool incomplete = !report.incompleteTus.empty();
   out.reportedDefects = report.defectsReported;
   for (const analysis::AnalysisResult& result : report.results) {
     for (const analysis::Defect& defect : result.defects) {
@@ -108,15 +164,24 @@ GateResult evaluateGate(const kagami::report::Report& report, const GateOptions&
     violations += "integrity3: " + std::to_string(out.integrity3Defects) + " > limit " +
                   std::to_string(options.maxIntegrity3Defects) + "\n";
   }
+  const std::string tus = std::to_string(report.incompleteTus.size());
+  if (incomplete && !options.allowPartial) {
+    out.exitCode = 2;
+    out.output = "gate inconclusive: " + tus + " TU(s) not complete\n" + violations;
+    return out;
+  }
   if (failed) {
     out.exitCode = 1;
     out.output = "gate failed:\n" + violations;
     return out;
   }
 
-  out.output = "gate passed: defects=" + std::to_string(out.reportedDefects) +
-               " high=" + std::to_string(out.highDefects) +
-               " integrity3=" + std::to_string(out.integrity3Defects) + "\n";
+  out.output = incomplete ? "gate inconclusive (--allow-partial, " + tus +
+                                " TU(s) not complete), within limits: "
+                          : std::string("gate passed: ");
+  out.output += "defects=" + std::to_string(out.reportedDefects) +
+                " high=" + std::to_string(out.highDefects) +
+                " integrity3=" + std::to_string(out.integrity3Defects) + "\n";
   return out;
 }
 
@@ -171,8 +236,26 @@ bool validDiffLocation(const analysis::SourceLocation& loc) {
   return loc.line > 0 && !loc.file.empty();
 }
 
+/// Path comparison keys, cached per filter run: the same few files are looked
+/// up for every event.
+std::unordered_map<std::string, std::string>& fileKeys() {
+  thread_local std::unordered_map<std::string, std::string> cache;
+  return cache;
+}
+
+const std::string& fileKey(const std::string& file) {
+  auto [it, inserted] = fileKeys().emplace(file, std::string());
+  if (inserted)
+    it->second = core::pathKey(file);
+  return it->second;
+}
+
+bool sameFile(const std::string& a, const std::string& b) {
+  return !a.empty() && !b.empty() && fileKey(a) == fileKey(b);
+}
+
 bool lineHunkMatches(const kagami::cli::DiffHunk& hunk, const analysis::SourceLocation& loc) {
-  if (!validDiffLocation(loc) || loc.file != hunk.file)
+  if (!validDiffLocation(loc) || !sameFile(loc.file, hunk.file))
     return false;
   return hunk.startLine <= loc.line && loc.line <= hunk.endLine;
 }
@@ -197,7 +280,7 @@ bool functionResultMatches(const analysis::AnalysisResult& result,
   if (result.function.empty())
     return false;
   for (const auto& hunk : options.hunks) {
-    if (hunk.file == result.file && hunk.function == result.function)
+    if (hunk.function == result.function && sameFile(hunk.file, result.file))
       return true;
   }
   return false;
@@ -206,7 +289,7 @@ bool functionResultMatches(const analysis::AnalysisResult& result,
 bool functionDefectMatches(const analysis::AnalysisResult& result, const analysis::Defect& defect,
                            const kagami::cli::DiffAwareOptions& options) {
   for (const auto& hunk : options.hunks) {
-    if (hunk.file != result.file && hunk.file != defect.location.file)
+    if (!sameFile(hunk.file, result.file) && !sameFile(hunk.file, defect.location.file))
       continue;
     if (!defect.function.empty() && defect.function == hunk.function)
       return true;
@@ -215,7 +298,8 @@ bool functionDefectMatches(const analysis::AnalysisResult& result, const analysi
 }
 
 bool diffActive(const kagami::cli::DiffAwareOptions& options) {
-  return !options.ref.empty() || !options.hunks.empty() || options.functionScope;
+  return !options.ref.empty() || !options.hunks.empty() || options.functionScope ||
+         options.resolved;
 }
 
 } // namespace
@@ -224,7 +308,7 @@ DiffAwareResult validateDiffAware(const DiffAwareOptions& options) {
   DiffAwareResult out;
   if (!diffActive(options))
     return out;
-  if (options.hunks.empty()) {
+  if (options.hunks.empty() && !options.resolved) {
     out.exitCode = 3;
     out.error = options.functionScope ? "diff-aware function hunks required in v0"
                                       : "diff-aware hunks required in v0";
@@ -265,6 +349,7 @@ DiffAwareResult filterDiffAware(kagami::report::Report& report, const DiffAwareO
   if (!diffActive(options))
     return out; // no diff-aware options: preserve the T-56 report unchanged
 
+  fileKeys().clear();
   size_t remaining = 0;
   for (analysis::AnalysisResult& result : report.results) {
     const bool wholeFunction = options.functionScope && functionResultMatches(result, options);
@@ -337,7 +422,11 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     out.error = "gate limits must be -1 or >=0";
     return out;
   }
-  auto diffValidation = validateDiffAware(options.diffAware);
+  DiffAwareOptions diffAware = options.diffAware;
+  const bool fromGit =
+      !diffAware.ref.empty() && diffAware.hunks.empty() && !diffAware.functionScope;
+  diffAware.resolved = diffAware.resolved || fromGit;
+  auto diffValidation = validateDiffAware(diffAware);
   if (diffValidation.exitCode != 0) {
     out.exitCode = diffValidation.exitCode;
     out.error = diffValidation.error;
@@ -345,14 +434,25 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   }
 
   std::error_code ec;
-  if (!std::filesystem::is_directory(std::filesystem::path(options.dir), ec) || ec) {
+  if (!std::filesystem::is_directory(core::toFsPath(options.dir), ec) || ec) {
     out.exitCode = 3;
     out.error = "scan directory is not a directory: " + options.dir;
     return out;
   }
 
+  const std::string root = core::absolutePath(options.dir);
+  if (fromGit) {
+    GitDiffResult git = gitDiffHunks(root, diffAware.ref);
+    if (!git.error.empty()) {
+      out.exitCode = 3;
+      out.error = git.error;
+      return out;
+    }
+    diffAware.hunks = std::move(git.hunks);
+  }
+
   backend::ParallelOptions parallel;
-  parallel.dir = options.dir;
+  parallel.dir = root;
   parallel.extensions = options.extensions;
   parallel.clangArgs = options.clangArgs;
   parallel.jobs = options.jobs;
@@ -367,6 +467,21 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     return out;
   }
 
+  if (!fromGit) {
+    // Files that carry a finding count as analyzed too (#line, generated code).
+    for (const analysis::AnalysisResult& result : analyzed.results) {
+      analyzed.files.push_back(result.file);
+      for (const analysis::Defect& defect : result.defects)
+        analyzed.files.push_back(defect.location.file);
+    }
+    const std::string unmatched = resolveHunkFiles(diffAware.hunks, root, analyzed.files);
+    if (!unmatched.empty()) {
+      out.exitCode = 3;
+      out.error = "diff hunk file matches no analyzed TU or header: " + unmatched;
+      return out;
+    }
+  }
+
   report::ReportOptions reportOptions;
   reportOptions.minIntegrity = options.minIntegrity;
   auto report = report::makeReport(analyzed.results, reportOptions);
@@ -378,7 +493,8 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     return out;
   }
 
-  auto diff = filterDiffAware(report, options.diffAware);
+  report.incompleteTus = std::move(analyzed.incompleteTus);
+  auto diff = filterDiffAware(report, diffAware);
   out.defectsDiffFiltered = diff.defectsFiltered;
   out.diffOutput = diff.output;
   if (diff.exitCode != 0) {
@@ -388,6 +504,10 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   }
   out.defectsReported = report.defectsReported;
   out.defectsFiltered = report.defectsFiltered;
+
+  relativizeReport(report, root);
+  out.incompleteTus = report.incompleteTus;
+  out.tuOutput = tuSummary(report.incompleteTus);
 
   std::string saveError;
   bool saved = false;
@@ -407,28 +527,19 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   }
 
   out.reportPath = options.out;
-  if (!analyzed.errors.empty()) {
-    out.exitCode = 2;
-    out.error = errorList(analyzed.errors);
-    return out;
-  }
-
   auto gate = evaluateGate(report, options.gate);
   out.gateReportedDefects = gate.reportedDefects;
   out.gateHighDefects = gate.highDefects;
   out.gateIntegrity3Defects = gate.integrity3Defects;
   out.gateOutput = gate.output;
-  if (gate.exitCode == 3) {
-    out.exitCode = 3;
-    out.error = gate.error;
-    return out;
-  }
-  if (gate.exitCode == 2) {
-    out.exitCode = 2;
-    out.error = gate.error;
-    return out;
-  }
   out.exitCode = gate.exitCode;
+  out.error = gate.error;
+  if (!report.incompleteTus.empty() && !options.gate.allowPartial && out.exitCode < 2) {
+    out.exitCode = 2; // no gate configured: an incomplete TU is still a failure
+    out.error = "analysis incomplete (see --allow-partial)";
+  } else if (out.exitCode == 2 && out.error.empty()) {
+    out.error = "analysis incomplete (see --allow-partial)";
+  }
   return out;
 }
 

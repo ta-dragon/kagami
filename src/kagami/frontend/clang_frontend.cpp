@@ -1,5 +1,7 @@
 #include "frontend/clang_frontend.h"
 
+#include "core/path.h"
+
 #include <clang-c/Index.h>
 
 #include <cctype>
@@ -11,6 +13,9 @@
 #include <unordered_set>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <system_error>
 
 namespace kagami::frontend {
 namespace {
@@ -1094,6 +1099,14 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
   ParseResult res;
   std::unordered_set<uint32_t> covSet;
 
+  std::error_code ec;
+  const std::filesystem::path fsPath = core::toFsPath(path);
+  if (std::filesystem::is_regular_file(fsPath, ec) && !std::ifstream(fsPath, std::ios::binary)) {
+    res.error = "cannot read " + path;
+    res.errors.push_back({"fatal", path, 0, 0, "cannot read file"});
+    return res;
+  }
+
   CXIndex index = clang_createIndex(0, 0);
 
   std::vector<const char*> args;
@@ -1109,6 +1122,7 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
       index, path.c_str(), args.data(), static_cast<int>(args.size()), nullptr, 0, flags);
   if (!tu) {
     res.error = "clang_parseTranslationUnit failed: " + path;
+    res.errors.push_back({"fatal", path, 0, 0, "clang_parseTranslationUnit failed"});
     clang_disposeIndex(index);
     return res;
   }
@@ -1179,9 +1193,31 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
     }
     diag.message = cxstr(clang_formatDiagnostic(d, clang_defaultDiagnosticDisplayOptions()));
     diag.loc = locOfLocation(clang_getDiagnosticLocation(d));
+    if (diag.severity == ir::Diagnostic::Severity::Error ||
+        diag.severity == ir::Diagnostic::Severity::Fatal) {
+      const bool fatal = diag.severity == ir::Diagnostic::Severity::Fatal;
+      res.errors.push_back({fatal ? "fatal" : "error", diag.loc.file,
+                            static_cast<int>(diag.loc.line), static_cast<int>(diag.loc.col),
+                            cxstr(clang_getDiagnosticSpelling(d))});
+    }
     clang_disposeDiagnostic(d);
     res.tu.diagnostics.push_back(std::move(diag));
   }
+
+  res.status = core::TuStatus::Complete;
+  for (const core::TuDiagnostic& error : res.errors) {
+    if (error.severity == "fatal")
+      res.status = core::TuStatus::Failed;
+    else if (res.status == core::TuStatus::Complete)
+      res.status = core::TuStatus::Partial;
+  }
+  res.files.push_back(path);
+  clang_getInclusions(
+      tu,
+      +[](CXFile file, CXSourceLocation*, unsigned, CXClientData data) {
+        static_cast<std::vector<std::string>*>(data)->push_back(cxstr(clang_getFileName(file)));
+      },
+      &res.files);
 
   clang_disposeTranslationUnit(tu);
   clang_disposeIndex(index);

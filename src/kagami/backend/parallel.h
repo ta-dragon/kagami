@@ -54,6 +54,8 @@ struct ParallelResult {
   std::vector<std::string> tus;                  ///< sorted TU work list (empty on global error)
   std::vector<analysis::AnalysisResult> results; ///< canonical aggregate
   std::vector<ParallelError> errors;             ///< sorted per-TU errors
+  std::vector<core::TuRecord> incompleteTus;     ///< partial/failed TUs, path order (T-75)
+  std::vector<std::string> files;                ///< sorted TUs and included files
   size_t functionsAnalyzed = 0;
   bool budgetExhausted = false; ///< OR of per-TU partial results
   std::string error;            ///< global scan/pool error

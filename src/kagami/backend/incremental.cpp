@@ -2,6 +2,8 @@
 
 #include "backend/incremental.h"
 
+#include "core/path.h"
+
 #include "backend/fingerprint.h"
 
 #include <sqlite3.h>
@@ -40,15 +42,8 @@ bool bindText(sqlite3_stmt* stmt, int index, const std::string& value, sqlite3* 
   return true;
 }
 
-std::string normalizePath(std::string path) {
-  std::replace(path.begin(), path.end(), '\\', '/');
-  while (path.rfind("./", 0) == 0)
-    path = path.substr(2);
-  return path;
-}
-
 std::string languageFor(const std::string& path) {
-  const std::string ext = std::filesystem::path(path).extension().string();
+  const std::string ext = core::fromFsPath(core::toFsPath(path).extension());
   if (ext == ".c")
     return "c";
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx")
@@ -162,14 +157,14 @@ IncrementalResult incrementalScan(Store& store, const IncrementalOptions& option
   }
   std::map<std::string, CompilationUnitRecord> existing;
   for (const CompilationUnitRecord& row : rows) {
-    const std::string key = normalizePath(row.sourcePath);
+    const std::string key = core::normalizePath(row.sourcePath);
     if (existing.find(key) == existing.end())
       existing[key] = row;
   }
 
   for (const std::string& path : paths) {
-    const std::string normalized = normalizePath(path);
-    std::ifstream in(path, std::ios::binary);
+    const std::string normalized = core::projectRelative(path, options.dir);
+    std::ifstream in(core::toFsPath(path), std::ios::binary);
     if (!in) {
       result.error = "cannot read " + path;
       return result;

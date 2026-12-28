@@ -2,6 +2,8 @@
 
 #include "report/sarif.h"
 
+#include "core/path.h"
+
 #include "backend/fingerprint.h"
 
 #include <algorithm>
@@ -159,11 +161,18 @@ bool validLocation(const analysis::SourceLocation& loc) {
   return !loc.file.empty() && loc.line > 0;
 }
 
+std::string artifactLocationJson(const std::string& file) {
+  JsonObject artifact;
+  const std::string uri = core::pathToUri(file);
+  artifact.stringField("uri", uri);
+  if (!core::isAbsolutePath(core::normalizePath(file)))
+    artifact.stringField("uriBaseId", "%SRCROOT%");
+  return artifact.finish();
+}
+
 std::string physicalLocationJson(const analysis::SourceLocation& loc) {
   JsonObject physical;
-  JsonObject artifact;
-  artifact.stringField("uri", loc.file);
-  physical.rawField("artifactLocation", artifact.finish());
+  physical.rawField("artifactLocation", artifactLocationJson(loc.file));
   JsonObject region;
   region.intField("startLine", loc.line);
   region.intField("startColumn", loc.column > 0 ? loc.column : 1);
@@ -282,6 +291,31 @@ std::string resultJson(const analysis::Defect& defect) {
   return result.finish();
 }
 
+/// One invocation reporting every TU that could not be fully parsed.
+std::string invocationJson(const std::vector<core::TuRecord>& tus) {
+  std::vector<std::string> notifications;
+  for (const core::TuRecord& tu : tus) {
+    std::string text = tu.file + ": " + core::tuStatusName(tu.status);
+    for (const core::TuDiagnostic& d : tu.diagnostics)
+      text += "\n" + core::formatDiagnostic(d);
+    JsonObject message;
+    message.stringField("text", text);
+    JsonObject physical;
+    physical.rawField("artifactLocation", artifactLocationJson(tu.file));
+    JsonObject location;
+    location.rawField("physicalLocation", physical.finish());
+    JsonObject notification;
+    notification.stringField("level", "error");
+    notification.rawField("message", message.finish());
+    notification.rawField("locations", jsonArray({location.finish()}));
+    notifications.push_back(notification.finish());
+  }
+  JsonObject invocation;
+  invocation.boolField("executionSuccessful", false);
+  invocation.rawField("toolExecutionNotifications", jsonArray(notifications));
+  return invocation.finish();
+}
+
 std::string toolJson(const SarifOptions& options, const std::map<std::string, std::string>& rules) {
   std::vector<std::string> documents;
   for (const auto& [id, document] : rules)
@@ -296,7 +330,7 @@ std::string toolJson(const SarifOptions& options, const std::map<std::string, st
 }
 
 bool writeText(const std::string& path, const std::string& text, std::string& error) {
-  const std::filesystem::path output(path);
+  const std::filesystem::path output = core::toFsPath(path);
   std::error_code ec;
   if (output.has_parent_path()) {
     std::filesystem::create_directories(output.parent_path(), ec);
@@ -349,6 +383,15 @@ SarifResult sarifToJson(const Report& report, const SarifOptions& options) {
     automation.stringField("id", options.snapshotId);
     run.rawField("automationDetails", automation.finish());
   }
+  if (!report.incompleteTus.empty())
+    run.rawField("invocations", jsonArray({invocationJson(report.incompleteTus)}));
+  JsonObject rootDescription;
+  rootDescription.stringField("text", "project root (analyzed directory)");
+  JsonObject sourceRoot;
+  sourceRoot.rawField("description", rootDescription.finish());
+  JsonObject baseIds;
+  baseIds.rawField("%SRCROOT%", sourceRoot.finish());
+  run.rawField("originalUriBaseIds", baseIds.finish());
   run.rawField("results", jsonArray(results));
 
   JsonObject root;

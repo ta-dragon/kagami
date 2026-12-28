@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "core/tu_status.h"
 #include "ir/ir.h"
 
 #include <string>
@@ -22,6 +23,10 @@ struct ParseResult {
   bool ok = false;
   std::string error;
   ir::TranslationUnit tu;
+  /// T-75: how far the parse got, and the error/fatal diagnostics behind it.
+  core::TuStatus status = core::TuStatus::Failed;
+  std::vector<core::TuDiagnostic> errors;
+  std::vector<std::string> files; ///< main file and every included file
   /// Coverage tokens (ns<<24 | kind) for the fuzz harness: ns 1=cursor kind,
   /// 2=CXType kind, 3=IR node kind. Sorted; empty when nothing collected.
   std::vector<uint32_t> coverage;

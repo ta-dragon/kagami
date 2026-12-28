@@ -2,6 +2,8 @@
 
 #include "cli/report.h"
 
+#include "core/path.h"
+
 #include "report/html.h"
 #include "report/json.h"
 #include "report/sarif.h"
@@ -179,7 +181,7 @@ bool deleteSnapshot(backend::Store& store, const std::string& id) {
 }
 
 bool writeText(const std::string& path, const std::string& text, std::string& error) {
-  const std::filesystem::path output(path);
+  const std::filesystem::path output = core::toFsPath(path);
   std::error_code ec;
   if (output.has_parent_path()) {
     std::filesystem::create_directories(output.parent_path(), ec);

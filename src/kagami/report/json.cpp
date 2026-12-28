@@ -2,6 +2,8 @@
 
 #include "report/json.h"
 
+#include "core/path.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -59,6 +61,38 @@ void canonicalize(Report& report) {
                        return analysis::defectToJson(a) < analysis::defectToJson(b);
                      });
   }
+}
+
+std::string quoted(const std::string& value) {
+  static const char hex[] = "0123456789abcdef";
+  std::string out = "\"";
+  for (unsigned char c : value) {
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += static_cast<char>(c);
+    } else if (c < 0x20) {
+      out += "\\u00";
+      out += hex[c >> 4];
+      out += hex[c & 0xf];
+    } else {
+      out += static_cast<char>(c);
+    }
+  }
+  return out + "\"";
+}
+
+std::string tuRowJson(const core::TuRecord& tu) {
+  std::string out = "{\n\"function\": \"\",\n\"file\": " + quoted(tu.file) +
+                    ",\n\"defects\": [],\n\"status\": " + quoted(core::tuStatusName(tu.status)) +
+                    ",\n\"diagnostics\": [";
+  for (size_t i = 0; i < tu.diagnostics.size(); ++i) {
+    const core::TuDiagnostic& d = tu.diagnostics[i];
+    out += i ? ",\n  " : "\n  ";
+    out += "{\"severity\": " + quoted(d.severity) + ", \"file\": " + quoted(d.file) +
+           ", \"line\": " + std::to_string(d.line) + ", \"column\": " + std::to_string(d.column) +
+           ", \"message\": " + quoted(d.message) + "}";
+  }
+  return out + "]\n}";
 }
 
 } // namespace
@@ -121,14 +155,18 @@ Report makeReport(backend::Store& store, const ReportOptions& options) {
 std::string reportToJson(const Report& report) {
   if (!report.error.empty())
     return "";
-  if (report.results.empty())
+  std::vector<std::string> rows;
+  for (const analysis::AnalysisResult& result : report.results)
+    rows.push_back(analysis::resultToJson(result));
+  for (const core::TuRecord& tu : report.incompleteTus)
+    rows.push_back(tuRowJson(tu));
+  if (rows.empty())
     return "[]";
 
   std::string out = "[\n";
-  for (size_t i = 0; i < report.results.size(); ++i) {
-    out += "  ";
-    out += analysis::resultToJson(report.results[i]);
-    if (i + 1 < report.results.size())
+  for (size_t i = 0; i < rows.size(); ++i) {
+    out += "  " + rows[i];
+    if (i + 1 < rows.size())
       out += ",";
     out += "\n";
   }
@@ -143,7 +181,7 @@ bool saveReport(const std::string& path, const Report& report, std::string& erro
     return false;
   }
   const std::string json = reportToJson(report);
-  const std::filesystem::path output(path);
+  const std::filesystem::path output = core::toFsPath(path);
   std::error_code ec;
   if (output.has_parent_path()) {
     std::filesystem::create_directories(output.parent_path(), ec);

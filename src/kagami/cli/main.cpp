@@ -114,13 +114,14 @@ void printAnalyzeUsage() {
                "  --min-integrity <1-4> report integrity filter\n"
                "  --jobs <N>           1=sequential, 0=auto, N=workers (default: 1)\n"
                "  --style-only         lint/style checkers only (no symbolic execution)\n"
-               "  --diff-aware <REF>         diff-aware line filter (v0 needs --diff-hunk)\n"
+               "  --diff-aware <REF>         changed lines only (git diff, or --diff-hunk)\n"
                "  --diff-aware-func          function-scope filter (v0 needs --diff-function)\n"
                "  --diff-hunk <FILE|START|END>  inclusive line hunk (repeatable, v0)\n"
                "  --diff-function <FILE|FUNCTION>  function hunk (repeatable, v0)\n"
                "  --gate-max-defects <N>     whole-report defect limit (-1 = unset)\n"
                "  --gate-max-high <N>        whole-report High defect limit (-1 = unset)\n"
                "  --gate-max-integrity3 <N>  integrity>=3 defect limit (-1 = unset)\n"
+               "  --allow-partial      exit 0/1 even if a TU did not parse completely\n"
                "  --extension <EXT>    additional TU extension (repeatable)\n"
                "  --clang-arg <ARG>    forwarded frontend argument (repeatable)\n"
                "  --help, -h           this message\n";
@@ -436,6 +437,8 @@ int cmdAnalyze(int argc, char** argv) {
         return 3;
       }
       options.jobs = parsed;
+    } else if (arg == "--allow-partial") {
+      options.gate.allowPartial = true;
     } else if (arg == "--style-only") {
       options.styleOnly = true;
     } else if (arg == "--diff-aware") {
@@ -500,7 +503,8 @@ int cmdAnalyze(int argc, char** argv) {
   auto result = cli::analyzeDir(options, registry);
   if (!result.error.empty())
     std::cerr << "kagami analyze: " << result.error << "\n";
-  if (result.exitCode == 0 || result.exitCode == 1) {
+  std::cout << result.tuOutput;
+  if (!result.reportPath.empty()) {
     std::cout << "analyze: " << result.functionsAnalyzed << " functions, " << result.defectsReported
               << " defects reported, " << result.defectsFiltered << " filtered\n"
               << "report: " << result.reportPath << "\n";
@@ -1161,10 +1165,9 @@ int cmdParse(int argc, char** argv) {
 
 } // namespace
 
-int main(int argc, char** argv) {
-#ifdef _WIN32
-  SetUnhandledExceptionFilter(crashFilter);
-#endif
+namespace {
+
+int run(int argc, char** argv) {
   if (argc < 2) {
     printUsage();
     return 3;
@@ -1218,3 +1221,34 @@ int main(int argc, char** argv) {
   printUsage();
   return 3;
 }
+
+} // namespace
+
+#ifdef _WIN32
+// Wide entry point: argv reaches the program as UTF-8, whatever the codepage.
+int wmain(int argc, wchar_t** wargv) {
+  SetUnhandledExceptionFilter(crashFilter);
+  std::vector<std::string> args;
+  for (int i = 0; i < argc; ++i) {
+    const int size = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, nullptr, 0, nullptr, nullptr);
+    std::string arg(size > 0 ? size : 1, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, arg.data(), size, nullptr, nullptr);
+    arg.resize(arg.size() - 1);
+    args.push_back(std::move(arg));
+  }
+  std::vector<char*> argv;
+  for (std::string& arg : args)
+    argv.push_back(arg.data());
+  argv.push_back(nullptr);
+  const UINT codepage = GetConsoleOutputCP(); // 0 when there is no console
+  if (codepage)
+    SetConsoleOutputCP(CP_UTF8);
+  const int code = run(argc, argv.data());
+  std::cout.flush();
+  if (codepage)
+    SetConsoleOutputCP(codepage);
+  return code;
+}
+#else
+int main(int argc, char** argv) { return run(argc, argv); }
+#endif

@@ -56,9 +56,30 @@ kagami analyze [snapshot-id]
   --enable <groups>        enable groups(style,modernize,performance,security,…)
   --diff-aware <REF>       diff hunk 内のイベントのみ報告(行レベル)
   --diff-aware-func        diff で触れた関数内の全 defect を報告
+  --diff-hunk <FILE|START|END>   行範囲を直接指定(繰り返し可)
+  --diff-function <FILE|FUNCTION> 関数を直接指定(繰り返し可)
+  --allow-partial          解析できなかった TU があっても終了コード 0/1 にする
   --header-filter <REGEX>  触发 TU 一致でヘッダ報告を filter
   --warnings-as-errors     指定 glob の checker を error 化(gate 反映)
 ```
+
+**TU の状態**: 各 TU は `complete`(error 診断なし)、`partial`(error 診断あり)、
+`failed`(fatal 診断、AST なし、読み取り不可)のいずれか。`complete` でない TU は
+ファイル名と診断を CLI・JSON・SARIF・HTML に出力し、他の TU の解析は続ける。
+gate は `gate inconclusive` となり、`gate passed` は出力しない。`--allow-partial`
+を付けると終了コードは 0/1 に戻る(TU の一覧は出力する)。
+なお libclang の KeepGoing 解析では、見つからない `#include` は error(`partial`)になる。
+
+**差分指定**: `--diff-aware <REF>` に `--diff-hunk` がなければ
+`git diff --unified=0 <REF>` と未追跡ファイル(全行)から範囲を得る。git はシェルを
+介さず起動し、`-` で始まる REF は拒否する。`--diff-aware-func` は
+`--diff-function` の指定が必要。明示した `--diff-hunk` / `--diff-function` の
+ファイルが解析対象の TU・ヘッダに一つもなければ終了コード 3。
+相対パスは解析ディレクトリ、次にカレントディレクトリの順で解決する。
+
+**パス**: 引数・内部表現・出力は UTF-8。比較は区切り(`/` `\`)を区別せず、
+Windows では大文字・小文字も区別しない。レポート内のパスは解析ディレクトリからの
+相対パス(外側のファイルは絶対パス)で、区切りは `/`。
 
 ```console
 $ kagami analyze snap-20261224-1830-a1b2 --jobs 16
@@ -334,6 +355,12 @@ p = find_node(key);
 | fix 候補 | `results[].fixes[]`(artifactChanges、テキスト編集) |
 | fixable rule | `rules[].properties.fixable` |
 | snapshot | `runs[].automationDetails.id` |
+| パス | `artifactLocation.uri` は RFC 3986 の相対参照(percent-encoded)+ `uriBaseId: %SRCROOT%`。解析ディレクトリ外は `file:` URI |
+| 解析できなかった TU | `runs[].invocations[].executionSuccessful=false` と `toolExecutionNotifications[]` |
+
+JSON レポートは関数ごとの行の配列。`complete` でない TU は、`defects: []` に
+`status` と `diagnostics[]{severity,file,line,column,message}` を加えた行を末尾に追加する
+(全 TU が `complete` なら出力は変わらない)。
 
 - GitHub Code Scanning / Advanced Security にそのままアップロード可能。
 - `kagami fix --export-fixes <YAML>` は clang-tidy の `--export-fixes` 互換形式で修正を出力。
@@ -402,8 +429,10 @@ gates:
 |---|---|
 | 0 | 成功(gate 通過、または gate 未設定) |
 | 1 | 解析成功・gate 失敗 |
-| 2 | 解析エラー(TU 失敗を含む) |
+| 2 | 解析エラー(`partial` / `failed` の TU を含む。`--allow-partial` で 0/1) |
 | 3 | 使用方法/設定エラー |
+
+複数に該当する場合の優先順位は 3 > 2 > 1 > 0。
 
 ---
 

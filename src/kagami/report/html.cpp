@@ -2,6 +2,8 @@
 
 #include "report/html.h"
 
+#include "core/path.h"
+
 #include <filesystem>
 #include <fstream>
 #include <system_error>
@@ -51,8 +53,22 @@ void appendResult(std::string& html, const analysis::AnalysisResult& result) {
   html += "</section>\n";
 }
 
+void appendIncompleteTus(std::string& html, const std::vector<core::TuRecord>& tus) {
+  if (tus.empty())
+    return;
+  html += "<section class=\"incomplete\">\n<h2>Incomplete translation units: " +
+          std::to_string(tus.size()) + "</h2>\n<ul>\n";
+  for (const core::TuRecord& tu : tus) {
+    html += "<li>" + htmlEscape(tu.file) + " (" + core::tuStatusName(tu.status) + ")<pre>";
+    for (const core::TuDiagnostic& d : tu.diagnostics)
+      html += htmlEscape(core::formatDiagnostic(d)) + "\n";
+    html += "</pre></li>\n";
+  }
+  html += "</ul>\n</section>\n";
+}
+
 bool writeText(const std::string& path, const std::string& text, std::string& error) {
-  const std::filesystem::path output(path);
+  const std::filesystem::path output = core::toFsPath(path);
   std::error_code ec;
   if (output.has_parent_path()) {
     std::filesystem::create_directories(output.parent_path(), ec);
@@ -107,6 +123,8 @@ HtmlResult htmlToHtml(const Report& report, const HtmlOptions& options) {
   html += "<p>Defects: " + std::to_string(out.defects) + "</p>\n";
   html += "<p>Filtered: " + std::to_string(canonical.defectsFiltered) + "</p>\n";
   html += "</section>\n";
+
+  appendIncompleteTus(html, canonical.incompleteTus);
 
   for (const analysis::AnalysisResult& result : canonical.results)
     appendResult(html, result);

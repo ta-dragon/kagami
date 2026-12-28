@@ -10,6 +10,8 @@ add_library(kagami_core STATIC
   kagami/analysis/defect.cpp
   kagami/analysis/driver.cpp
   kagami/cli/analyze.cpp
+  kagami/cli/git_diff.cpp
+  kagami/core/path.cpp
   kagami/cli/report.cpp
   kagami/cli/triage.cpp
   kagami/backend/determinism.cpp

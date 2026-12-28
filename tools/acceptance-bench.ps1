@@ -40,7 +40,10 @@ for ($index = 0; $index -lt $projects.Count; ++$index) {
   $projectPath = Join-Path $Root $projectName
   $fullReport = Join-Path $tempRoot ("full-$index.json")
   $fullArgs = @('analyze', $projectPath, '--out', $fullReport, '--format', 'json',
-                '--jobs', [string]$Jobs)
+                '--jobs', [string]$Jobs,
+                # Timing benchmark: zlib's POSIX/legacy contrib TUs do not parse
+                # on Windows; they are listed, not treated as a failed run.
+                '--allow-partial')
   if (-not $Fast) {
     $fullArgs += '--clang-arg'
     $fullArgs += '-I' + $projectPath

@@ -2,6 +2,8 @@
 
 #include "capture/manifest.h"
 
+#include "core/path.h"
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -311,7 +313,7 @@ Manifest manifestFromScan(const std::vector<ScanEntry>& entries, ToolchainInfo t
     id << "tu-" << std::setw(4) << std::setfill('0') << (i + 1);
     unit.id = id.str();
     unit.source = paths[i];
-    const std::string ext = std::filesystem::path(paths[i]).extension().string();
+    const std::string ext = core::fromFsPath(core::toFsPath(paths[i]).extension());
     unit.language = ext == ".c" ? "c" : "c++";
     manifest.compilationUnits.push_back(std::move(unit));
   }
@@ -352,7 +354,7 @@ std::string manifestToJson(const Manifest& manifest) {
 
 Manifest loadManifest(const std::string& path) {
   Manifest manifest;
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(core::toFsPath(path), std::ios::binary);
   if (!in) {
     manifest.error = "cannot open " + path;
     return manifest;
@@ -484,7 +486,7 @@ Manifest loadManifest(const std::string& path) {
 
 bool saveManifest(const Manifest& manifest, const std::string& path, std::string& error) {
   error.clear();
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  std::ofstream out(core::toFsPath(path), std::ios::binary | std::ios::trunc);
   if (!out) {
     error = "cannot write " + path;
     return false;
