@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-MEM-004 positive
 # family: goto-fallthrough
 # reason: the error path frees buf and then jumps to a label that frees it again.

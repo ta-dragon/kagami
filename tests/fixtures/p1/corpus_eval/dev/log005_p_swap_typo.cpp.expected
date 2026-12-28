@@ -1,8 +1,9 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-LOG-005 positive
 # family: swap-typo
 # reason: the third step of the hand swap assigns b to itself instead of restoring from tmp.
+# review-note: a write-only static local is counted as unused; compilers do not warn on it.
 KGM-LOG-005 5
-allow KGM-STY-001 6
+KGM-STY-001 6

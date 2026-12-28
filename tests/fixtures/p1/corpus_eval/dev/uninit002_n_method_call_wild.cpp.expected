@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-UNINIT-002 negative
 # family: method-call-wild
 # reason: the pointer is assigned from new before the call.

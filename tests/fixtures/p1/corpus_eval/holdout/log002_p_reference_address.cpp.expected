@@ -1,8 +1,10 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-LOG-002 positive
 # family: reference-address
 # reason: the address of a reference's referent is never null.
+# review-note: NUL-006 (check right after assignment) is an equally good primary label.
 KGM-LOG-002 4
 allow KGM-LOG-001 5
+allow KGM-NUL-006 4

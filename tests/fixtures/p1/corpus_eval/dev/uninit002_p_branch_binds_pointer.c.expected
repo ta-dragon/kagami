@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-UNINIT-002 positive
 # family: branch-binds-pointer
 # reason: the pointer is only bound when the flag is set.

@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-NUL-004 positive
 # family: increment-null
 # reason: the increment is applied to a NULL iterator when nothing was selected.

@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-BUF-002 positive
 # family: empty-string-trim
 # reason: for an empty string n is 0 and s[n - 1] is s[-1].

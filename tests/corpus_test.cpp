@@ -354,6 +354,8 @@ TEST(CorpusEval, EveryCaseIsLabeledAndSplitByFamily) {
       EXPECT_EQ(label.origin, "hand-written") << path;
       EXPECT_FALSE(label.author.empty()) << path;
       EXPECT_FALSE(label.reviewer.empty()) << path;
+      EXPECT_NE(label.reviewer, "pending") << path;
+      EXPECT_NE(label.reviewer, label.author) << path << ": the author cannot be the reviewer";
       EXPECT_FALSE(label.reason.empty()) << path;
       ASSERT_FALSE(label.family.empty()) << path;
       EXPECT_NE(registry.findById(label.target), nullptr) << path << ": " << label.target;

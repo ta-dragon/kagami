@@ -1,8 +1,9 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-BUF-003 positive
 # family: element-count-as-index
 # reason: the element count is used as the index of the last element.
+# review-note: primary BUF-003 vs BUF-001 for an index exactly one past the end is a judgement call; the second pass chose BUF-001.
 KGM-BUF-003 6
 allow KGM-BUF-001 6

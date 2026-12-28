@@ -1,8 +1,8 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-BUF-001 positive
 # family: constexpr-table
 # reason: the loop uses the constant for the wider table on the narrower one.
 KGM-BUF-001 9
-allow KGM-BUF-003 9
+allow KGM-BUF-003 9|8

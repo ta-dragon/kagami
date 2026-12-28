@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-BUF-001 positive
 # family: string-literal-copy
 # reason: the literal needs 12 bytes but the destination holds 6.

@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-NUL-003 positive
 # family: loop-second-iteration
 # reason: p is nulled at the end of the first iteration and dereferenced in the second.

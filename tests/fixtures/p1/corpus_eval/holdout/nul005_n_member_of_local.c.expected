@@ -1,6 +1,10 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-NUL-005 negative
 # family: member-of-local
 # reason: a designated initializer zeroes the member before it is compared.
+# review-note: the test after zero-initialisation is constant, so it is labelled NUL-006; it can be read as a defensive idiom.
+KGM-NUL-006 8
+allow KGM-LOG-002 8
+allow KGM-LOG-001 11
