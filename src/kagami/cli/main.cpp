@@ -17,6 +17,11 @@
 #include "ir/ir_dump.h"
 #include "midend/cfg.h"
 
+#include <sqlite3.h>
+#ifdef KAGAMI_HAVE_CLANG
+#include <clang-c/Index.h>
+#endif
+
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -1172,6 +1177,14 @@ int main(int argc, char** argv) {
   const std::string cmd = argv[1];
   if (cmd == "version") {
     std::cout << KAGAMI_VERSION_STRING << "\n";
+#ifdef KAGAMI_HAVE_CLANG
+    const CXString llvm = clang_getClangVersion();
+    std::cout << "LLVM: " << clang_getCString(llvm) << "\n";
+    clang_disposeString(llvm);
+#else
+    std::cout << "LLVM: none (built without libclang)\n";
+#endif
+    std::cout << "SQLite: " << sqlite3_libversion() << "\n";
     return 0;
   }
   if (cmd == "serve") {
