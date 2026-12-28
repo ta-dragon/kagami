@@ -21,6 +21,14 @@ const ir::Node* unwrapNode(const ir::Node* n) {
   return n;
 }
 
+bool isArray(const ir::Node& var) {
+  if (!var.type)
+    return false;
+  const ir::Type::Kind k = var.type->canonicalKind;
+  return k == ir::Type::Kind::ConstantArray || k == ir::Type::Kind::IncompleteArray ||
+         k == ir::Type::Kind::Array;
+}
+
 struct Ctx {
   std::map<std::string, bool> inited; ///< local → initialized
   std::set<std::string> reported;     ///< first-read-per-symbol dedup
@@ -77,6 +85,10 @@ void checkReadName(const ir::Node& ref, Ctx& ctx) {
 
 /// Read checks inside an expression subtree.
 void checkReadTree(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda) {
+    for (const ir::Node* r : n.refCaptures)
+      ctx.inited[r->name] = true; // the lambda may initialize it
+  }
   const ir::Node* u = unwrapNode(&n);
   if (u->kind == ir::Node::Kind::DeclRef)
     checkReadName(*u, ctx);
@@ -87,9 +99,20 @@ void checkReadTree(const ir::Node& n, Ctx& ctx) {
 }
 
 void walk(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda) {
+    checkReadTree(n, ctx);
+    return;
+  }
   // Variable declaration.
   if (n.kind == ir::Node::Kind::Var && !n.name.empty()) {
     const ir::Node* init = n.kids.empty() ? nullptr : n.kids.front();
+    // Arrays are storage, not a scalar value: element-wise initialization is
+    // not tracked, so they are never reported.
+    if (isArray(n)) {
+      if (init)
+        checkReadTree(*init, ctx);
+      return;
+    }
     if (init)
       checkReadTree(*init, ctx); // reads inside the initializer
     ctx.inited[n.name] = (init != nullptr);

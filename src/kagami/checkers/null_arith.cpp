@@ -53,9 +53,11 @@ PState stateOf(const Ctx& ctx, const std::string& name) {
 /// Pointer state produced by an RHS expression.
 PState ptrStateOf(const ir::Node& rhs, const Ctx& ctx) {
   const ir::Node* u = unwrapNode(&rhs);
+  if (ir::isNullConstant(u))
+    return PState::Null;
+  if (u->kind == ir::Node::Kind::New)
+    return PState::NonNull;
   if (u->kind == ir::Node::Kind::IntegerLiteral) {
-    if (u->intValue && *u->intValue == 0)
-      return PState::Null;
     return PState::Unknown;
   }
   if (u->kind == ir::Node::Kind::Unary && u->opSpelling == "&")
@@ -101,7 +103,17 @@ void checkOperand(const ir::Node& operand, const ir::SourceLocation& loc, Ctx& c
 }
 
 /// Arithmetic sites inside a subtree: Binary +/- and Unary ++/--.
+void walk(const ir::Node& n, Ctx& ctx);
+
 void checkArithTree(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda) {
+    for (const ir::Node* r : n.refCaptures)
+      ctx.ptrs.erase(r->name); // the lambda may reassign it
+  }
+  if (n.kind == ir::Node::Kind::Conditional) {
+    walk(n, ctx); // arms see the facts of the condition
+    return;
+  }
   if (n.kind == ir::Node::Kind::Binary && n.kids.size() == 2 &&
       (n.opSpelling == "+" || n.opSpelling == "-")) {
     checkOperand(*n.kids[0], n.loc, ctx);
@@ -139,8 +151,8 @@ std::optional<Fact> extractFact(const ir::Node& cond) {
     const ir::Node* a = unwrapNode(u->kids[0]);
     const ir::Node* b = unwrapNode(u->kids[1]);
     const ir::Node* ptr = nullptr;
-    bool aZero = a && a->kind == ir::Node::Kind::IntegerLiteral && a->intValue && *a->intValue == 0;
-    bool bZero = b && b->kind == ir::Node::Kind::IntegerLiteral && b->intValue && *b->intValue == 0;
+    bool aZero = ir::isNullConstant(a);
+    bool bZero = ir::isNullConstant(b);
     if (a && a->kind == ir::Node::Kind::DeclRef && bZero)
       ptr = a;
     else if (b && b->kind == ir::Node::Kind::DeclRef && aZero)
@@ -152,6 +164,22 @@ std::optional<Fact> extractFact(const ir::Node& cond) {
 }
 
 void walk(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda) {
+    for (const ir::Node* r : n.refCaptures)
+      ctx.ptrs.erase(r->name); // the lambda may reassign it
+  }
+  if (n.kind == ir::Node::Kind::Try && !n.kids.empty()) {
+    // A handler starts from the state before the try and does not flow on.
+    auto entry_ptrs = ctx.ptrs;
+    walk(*n.kids.front(), ctx);
+    auto after_ptrs = ctx.ptrs;
+    for (size_t i = 1; i < n.kids.size(); ++i) {
+      ctx.ptrs = entry_ptrs;
+      walk(*n.kids[i], ctx);
+    }
+    ctx.ptrs = after_ptrs;
+    return;
+  }
   if (n.kind == ir::Node::Kind::Var && !n.name.empty() && !n.kids.empty()) {
     const ir::Node* init = n.kids.front();
     checkArithTree(*init, ctx);
@@ -186,7 +214,8 @@ void walk(const ir::Node& n, Ctx& ctx) {
   }
   if (n.kind == ir::Node::Kind::Return && !n.kids.empty())
     ctx.events.push_back(makeEvent(ctx, "assign", "return", n.kids.front()->loc));
-  if (n.kind == ir::Node::Kind::If && n.kids.size() >= 2) {
+  if ((n.kind == ir::Node::Kind::If || n.kind == ir::Node::Kind::Conditional) &&
+      n.kids.size() >= 2) {
     checkArithTree(*n.kids[0], ctx);
     std::optional<Fact> fact = extractFact(*n.kids[0]);
     auto env0 = ctx.ptrs;

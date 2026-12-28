@@ -71,6 +71,15 @@ std::string calleeOf(const ir::Node& call) {
   return "";
 }
 
+/// Operand released by `free(p)` or `delete p`; nullptr for other nodes.
+const ir::Node* releasedOperand(const ir::Node& n) {
+  if (n.kind == ir::Node::Kind::Delete)
+    return n.kids.empty() ? nullptr : n.kids.front();
+  if (n.kind == ir::Node::Kind::Call && calleeOf(n) == "free" && n.kids.size() >= 2)
+    return n.kids[1];
+  return nullptr;
+}
+
 /// Token referenced by a variable ("" when none).
 std::string tokenOfVar(const Ctx& ctx, const std::string& name) {
   auto it = ctx.ptrs.find(name);
@@ -80,6 +89,8 @@ std::string tokenOfVar(const Ctx& ctx, const std::string& name) {
 /// Token produced by an RHS expression ("" when none/unknown).
 std::string tokenOfRhs(const ir::Node& rhs, Ctx& ctx, const std::string& target) {
   const ir::Node* u = unwrapNode(&rhs);
+  if (u && u->kind == ir::Node::Kind::New && !u->isPlacement)
+    return allocObject(*u, ctx);
   if (u && u->kind == ir::Node::Kind::Call) {
     std::string callee = calleeOf(*u);
     if (callee == "malloc" || callee == "calloc") {
@@ -119,7 +130,23 @@ void reportLeak(const std::string& token, const HeapInfo& info, Ctx& ctx) {
   ctx.defects.push_back(std::move(d));
 }
 
+/// A lambda that captures a pointer may release or keep it: ownership escapes.
+void escapeCaptures(const ir::Node& lambda, Ctx& ctx) {
+  for (const std::vector<ir::Node*>* list : {&lambda.kids, &lambda.refCaptures}) {
+    for (const ir::Node* k : *list) {
+      const ir::Node* u = unwrapNode(k);
+      if (!u || u->kind != ir::Node::Kind::DeclRef)
+        continue;
+      auto h = ctx.heap.find(tokenOfVar(ctx, u->name));
+      if (h != ctx.heap.end())
+        h->second.freed = true;
+    }
+  }
+}
+
 void walk(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda)
+    escapeCaptures(n, ctx);
   // Assignment-like: Var init or Binary =.
   std::string target;
   const ir::Node* rhs = nullptr;
@@ -143,6 +170,8 @@ void walk(const ir::Node& n, Ctx& ctx) {
   }
   if (rhs) {
     const ir::Node* ru = unwrapNode(rhs);
+    if (ru && ru->kind == ir::Node::Kind::Lambda)
+      escapeCaptures(*ru, ctx);
     // free(p) is a Call statement — handled below; here the RHS may
     // itself be a call whose result is stored.
     if (ru && ru->kind == ir::Node::Kind::Call) {
@@ -162,23 +191,21 @@ void walk(const ir::Node& n, Ctx& ctx) {
     }
     std::string token = tokenOfRhs(*rhs, ctx, target);
     ctx.ptrs[target] = token;
-    ctx.events.push_back(makeEvent(ctx, "assign", target, "", rhs->loc));
+    ctx.events.push_back(
+        makeEvent(ctx, token.empty() ? "assign" : "alloc", target, token, rhs->loc));
     return;
   }
 
   // free(p) statement.
-  if (n.kind == ir::Node::Kind::Call) {
-    std::string callee = calleeOf(n);
-    if (callee == "free" && n.kids.size() >= 2) {
-      const ir::Node* arg = unwrapNode(n.kids[1]);
-      if (arg && arg->kind == ir::Node::Kind::DeclRef && !arg->name.empty()) {
-        std::string token = tokenOfVar(ctx, arg->name);
-        if (!token.empty()) {
-          auto h = ctx.heap.find(token);
-          if (h != ctx.heap.end())
-            h->second.freed = true;
-          ctx.events.push_back(makeEvent(ctx, "free", arg->name, token, n.loc));
-        }
+  if (const ir::Node* released = releasedOperand(n)) {
+    const ir::Node* arg = unwrapNode(released);
+    if (arg && arg->kind == ir::Node::Kind::DeclRef && !arg->name.empty()) {
+      std::string token = tokenOfVar(ctx, arg->name);
+      if (!token.empty()) {
+        auto h = ctx.heap.find(token);
+        if (h != ctx.heap.end())
+          h->second.freed = true;
+        ctx.events.push_back(makeEvent(ctx, "free", arg->name, token, n.loc));
       }
     }
   }

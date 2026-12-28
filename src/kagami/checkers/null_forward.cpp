@@ -54,15 +54,17 @@ PtrState stateOf(const Ctx& ctx, const std::string& name) {
 /// Is this literal the integer 0?
 bool isZeroLit(const ir::Node& n) {
   const ir::Node* u = unwrapNode(&n);
-  return u->kind == ir::Node::Kind::IntegerLiteral && u->intValue && *u->intValue == 0;
+  return ir::isNullConstant(u);
 }
 
 /// Pointer state produced by an RHS expression.
 PtrState ptrStateOf(const ir::Node& rhs, const Ctx& ctx) {
   const ir::Node* u = unwrapNode(&rhs);
+  if (ir::isNullConstant(u))
+    return PtrState::Null;
+  if (u->kind == ir::Node::Kind::New)
+    return PtrState::NonNull;
   if (u->kind == ir::Node::Kind::IntegerLiteral) {
-    if (u->intValue && *u->intValue == 0)
-      return PtrState::Null;
     return PtrState::Unknown; // non-zero int into a pointer: odd, stay safe
   }
   if (u->kind == ir::Node::Kind::Unary && u->opSpelling == "&")
@@ -159,7 +161,17 @@ std::optional<Fact> extractFact(const ir::Node& cond) {
 
 /// Deref checks inside an expression subtree (used for initializers
 /// and assignment RHS, which the walk visits without descending).
+void walk(const ir::Node& n, Ctx& ctx);
+
 void checkDerefTree(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda) {
+    for (const ir::Node* r : n.refCaptures)
+      ctx.ptrs.erase(r->name); // the lambda may reassign it
+  }
+  if (n.kind == ir::Node::Kind::Conditional) {
+    walk(n, ctx); // arms see the facts of the condition
+    return;
+  }
   if (n.kind == ir::Node::Kind::Unary && n.opSpelling == "*" && !n.kids.empty())
     checkDerefStar(n, ctx);
   if (n.kind == ir::Node::Kind::MemberRef && !n.kids.empty())
@@ -172,6 +184,22 @@ void checkDerefTree(const ir::Node& n, Ctx& ctx) {
 
 /// Statement walk with pointer states + branch facts.
 void walk(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda) {
+    for (const ir::Node* r : n.refCaptures)
+      ctx.ptrs.erase(r->name); // the lambda may reassign it
+  }
+  if (n.kind == ir::Node::Kind::Try && !n.kids.empty()) {
+    // A handler starts from the state before the try and does not flow on.
+    auto entry_ptrs = ctx.ptrs;
+    walk(*n.kids.front(), ctx);
+    auto after_ptrs = ctx.ptrs;
+    for (size_t i = 1; i < n.kids.size(); ++i) {
+      ctx.ptrs = entry_ptrs;
+      walk(*n.kids[i], ctx);
+    }
+    ctx.ptrs = after_ptrs;
+    return;
+  }
   if (n.kind == ir::Node::Kind::Var && !n.name.empty() && !n.kids.empty()) {
     const ir::Node* init = n.kids.front();
     checkDerefTree(*init, ctx);
@@ -211,7 +239,8 @@ void walk(const ir::Node& n, Ctx& ctx) {
   if (n.kind == ir::Node::Kind::Return && !n.kids.empty()) {
     ctx.events.push_back(makeEvent(ctx, "assign", "return", n.kids.front()->loc));
   }
-  if (n.kind == ir::Node::Kind::If && n.kids.size() >= 2) {
+  if ((n.kind == ir::Node::Kind::If || n.kind == ir::Node::Kind::Conditional) &&
+      n.kids.size() >= 2) {
     // Condition derefs first (if (*p) ...).
     checkDerefTree(*n.kids[0], ctx);
     std::optional<Fact> fact = extractFact(*n.kids[0]);

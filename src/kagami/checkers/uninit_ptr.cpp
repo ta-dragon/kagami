@@ -21,6 +21,14 @@ const ir::Node* unwrapNode(const ir::Node* n) {
   return n;
 }
 
+bool isArray(const ir::Node& var) {
+  if (!var.type)
+    return false;
+  const ir::Type::Kind k = var.type->canonicalKind;
+  return k == ir::Type::Kind::ConstantArray || k == ir::Type::Kind::IncompleteArray ||
+         k == ir::Type::Kind::Array;
+}
+
 struct Ctx {
   std::map<std::string, bool> inited; ///< local → initialized
   std::set<std::string> reported;     ///< first-use-per-symbol dedup
@@ -77,6 +85,10 @@ void checkUseName(const std::string& name, const ir::SourceLocation& loc, Ctx& c
 /// Pointer-use sites inside an expression subtree: deref bases and
 /// member bases.
 void checkUseTree(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda) {
+    for (const ir::Node* r : n.refCaptures)
+      ctx.inited[r->name] = true; // the lambda may initialize it
+  }
   if (n.kind == ir::Node::Kind::Unary && n.opSpelling == "*" && !n.kids.empty()) {
     const ir::Node* base = unwrapNode(n.kids.front());
     if (base && base->kind == ir::Node::Kind::DeclRef)
@@ -103,9 +115,20 @@ std::string calleeOf(const ir::Node& call) {
 }
 
 void walk(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda) {
+    checkUseTree(n, ctx);
+    return;
+  }
   // Variable declaration.
   if (n.kind == ir::Node::Kind::Var && !n.name.empty()) {
     const ir::Node* init = n.kids.empty() ? nullptr : n.kids.front();
+    // Arrays are storage, not a scalar value: element-wise initialization is
+    // not tracked, so they are never reported.
+    if (isArray(n)) {
+      if (init)
+        checkUseTree(*init, ctx);
+      return;
+    }
     if (init)
       checkUseTree(*init, ctx); // pointer uses inside the initializer
     ctx.inited[n.name] = (init != nullptr);

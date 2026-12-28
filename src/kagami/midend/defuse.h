@@ -29,6 +29,7 @@ struct DefUsePoint {
   DefUseKind kind = DefUseKind::Use;
   std::string symbol;
   const ir::Node* node = nullptr; ///< assigning / reading node
+  int declId = -1;                ///< identity of the symbol (ir::Node::declId)
 };
 
 std::string kindName(DefUseKind k);

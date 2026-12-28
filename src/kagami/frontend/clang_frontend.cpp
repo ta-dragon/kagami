@@ -1,5 +1,7 @@
 #include "frontend/clang_frontend.h"
 
+#include "ir/ir_dump.h" // walkPreorder
+
 #include <clang-c/Index.h>
 
 #include <cctype>
@@ -7,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -27,27 +30,8 @@ std::string cxstr(CXString s) {
 }
 
 // ---------------------------------------------------------------------------
-// Cursor / type hashing
+// Type hashing
 // ---------------------------------------------------------------------------
-
-struct CursorHash {
-  size_t operator()(const CXCursor& c) const {
-    auto h = std::hash<int>{}(static_cast<int>(c.kind));
-    const auto mix = [&h](uintptr_t v) {
-      h ^= std::hash<uintptr_t>{}(v) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-    };
-    mix(reinterpret_cast<uintptr_t>(c.data[0]));
-    mix(reinterpret_cast<uintptr_t>(c.data[1]));
-    mix(reinterpret_cast<uintptr_t>(c.data[2]));
-    return h;
-  }
-};
-
-struct CursorEq {
-  bool operator()(const CXCursor& a, const CXCursor& b) const {
-    return clang_equalCursors(a, b) != 0;
-  }
-};
 
 struct TypeHash {
   size_t operator()(const CXType& t) const {
@@ -204,6 +188,76 @@ ir::Type::Kind mapTypeKind(CXTypeKind k) {
     return K::Unresolved;
   }
 }
+
+/// Canonical facts for a type (T-74): kind, signedness, pointer-ness.
+void setCanonicalInfo(ir::Type& type, CXType canon) {
+  type.canonicalKind = mapTypeKind(canon.kind);
+  type.isPointer = canon.kind == CXType_Pointer || canon.kind == CXType_BlockPointer;
+  CXType value = canon;
+  if (canon.kind == CXType_Enum)
+    value = clang_getCanonicalType(clang_getEnumDeclIntegerType(clang_getTypeDeclaration(canon)));
+  switch (value.kind) {
+  case CXType_Char_S:
+  case CXType_SChar:
+  case CXType_Short:
+  case CXType_Int:
+  case CXType_Long:
+  case CXType_LongLong:
+  case CXType_Int128:
+  case CXType_Float:
+  case CXType_Double:
+  case CXType_LongDouble:
+    type.isSigned = true;
+    break;
+  case CXType_WChar: // 16-bit (MSVC) wchar_t is unsigned; 32-bit is signed
+    type.isSigned = clang_Type_getSizeOf(value) > 2;
+    break;
+  default:
+    break;
+  }
+}
+
+/// A class with a virtual method, directly or in a base: typeid evaluates it.
+bool isPolymorphic(CXType t, int depth = 0) {
+  CXCursor decl = clang_getTypeDeclaration(clang_getCanonicalType(t));
+  CXCursor def = clang_getCursorDefinition(decl);
+  if (clang_Cursor_isNull(def) || depth > 16)
+    return false;
+  struct Ctx {
+    bool found;
+    int depth;
+  } ctx{false, depth};
+  clang_visitChildren(
+      def,
+      +[](CXCursor child, CXCursor, CXClientData data) -> CXChildVisitResult {
+        auto& c = *static_cast<Ctx*>(data);
+        CXCursorKind k = clang_getCursorKind(child);
+        if (((k == CXCursor_CXXMethod || k == CXCursor_Destructor) &&
+             clang_CXXMethod_isVirtual(child)) ||
+            (k == CXCursor_CXXBaseSpecifier &&
+             isPolymorphic(clang_getCursorType(child), c.depth + 1)))
+          c.found = true;
+        return c.found ? CXChildVisit_Break : CXChildVisit_Continue;
+      },
+      &ctx);
+  return ctx.found;
+}
+
+bool isExprOrStmt(CXCursorKind k) { return clang_isExpression(k) || clang_isStatement(k); }
+
+/// Identity of an expression/statement cursor: the underlying Stmt pointer
+/// (data[0], the parent decl, differs between ways of reaching the cursor).
+struct StmtKey {
+  const void* stmt;
+  int kind;
+  bool operator==(const StmtKey& o) const { return stmt == o.stmt && kind == o.kind; }
+};
+struct StmtKeyHash {
+  size_t operator()(const StmtKey& k) const {
+    return std::hash<const void*>{}(k.stmt) ^ static_cast<size_t>(k.kind);
+  }
+};
+StmtKey stmtKey(CXCursor c) { return {c.data[1], static_cast<int>(c.kind)}; }
 
 std::string cursorKindNameBuf(CXCursorKind k) {
   switch (k) {
@@ -369,21 +423,76 @@ class Lowering {
       if (auto* kid = lowerCursor(child))
         n->kids.push_back(kid);
     }
+    // References are resolved once every declaration has a node, so forward
+    // references need no on-demand lowering.
+    for (ir::Node* ref : refs_) {
+      auto it = declNodes_.find(ref->declId);
+      if (it != declNodes_.end())
+        ref->refId = it->second->id;
+    }
     return n;
   }
+
+  /// Count expression/statement cursors that lowering never visited.
+  unsigned countDropped(CXCursor tuCursor) {
+    struct Ctx {
+      Lowering* self;
+      unsigned dropped;
+    } ctx{this, 0};
+    clang_visitChildren(
+        tuCursor,
+        +[](CXCursor child, CXCursor, CXClientData data) -> CXChildVisitResult {
+          auto& c = *static_cast<Ctx*>(data);
+          CXCursorKind k = clang_getCursorKind(child);
+          // Declarations that hold no runtime code.
+          if (isSkippedChild(k) || k == CXCursor_ParmDecl || k == CXCursor_FieldDecl ||
+              k == CXCursor_EnumConstantDecl || k == CXCursor_TypedefDecl ||
+              k == CXCursor_TypeAliasTemplateDecl || clang_isAttribute(k))
+            return CXChildVisit_Continue;
+          if (c.self->skipped_.count(stmtKey(child)))
+            return CXChildVisit_Continue;
+          if (isExprOrStmt(k) && !c.self->lowered_.count(stmtKey(child))) {
+            if (kagamiTrace()) {
+              ir::SourceLocation l = c.self->locOf(child);
+              trace("[dropped] kind=%d %s\n", static_cast<int>(k), l.str().c_str());
+            }
+            ++c.dropped;
+          }
+          return CXChildVisit_Recurse;
+        },
+        &ctx);
+    return ctx.dropped;
+  }
+
+  std::map<std::string, unsigned> unhandled;
 
  private:
   ir::Arena& arena_;
   CXTranslationUnit tu_;
-  std::unordered_set<uint32_t>* cov_; ///< Fuzz coverage sink (may be null)
-  std::unordered_map<CXCursor, ir::Node*, CursorHash, CursorEq> declNodes_;
+  std::unordered_set<uint32_t>* cov_;            ///< Fuzz coverage sink (may be null)
+  std::unordered_map<int, ir::Node*> declNodes_; ///< declId → node (definition wins)
+  std::unordered_map<const void*, int> declIds_; ///< canonical Decl* → declId
+  std::vector<ir::Node*> refs_;                  ///< DeclRef/MemberRef awaiting refId
+  std::unordered_set<StmtKey, StmtKeyHash> lowered_;
+  std::unordered_set<StmtKey, StmtKeyHash> skipped_; ///< compiler-synthesized subtrees
   std::unordered_map<CXType, ir::Type*, TypeHash, TypeEq> typeMemo_;
-  /// USR → node for definitions lowered on demand from DeclRefExpr. The
-  /// cursor returned by clang_getCursorDefinition is not identical to the
-  /// cursor seen during TU traversal, so declNodes_ alone misses and every
-  /// reference would re-lower the whole callee body (quadratic blowup —
-  /// found on sqlite3.c by the sample/fuzz pipeline).
-  std::unordered_map<std::string, ir::Node*> defMemo_;
+
+  int declIdOf(CXCursor decl) {
+    if (clang_Cursor_isNull(decl) || !clang_isDeclaration(clang_getCursorKind(decl)))
+      return -1;
+    CXCursor canon = clang_getCanonicalCursor(decl);
+    return declIds_.emplace(canon.data[0], static_cast<int>(declIds_.size())).first->second;
+  }
+
+  void declare(CXCursor c, ir::Node* n) {
+    n->declId = declIdOf(c);
+    if (n->declId < 0)
+      return;
+    if (clang_isCursorDefinition(c))
+      declNodes_[n->declId] = n;
+    else
+      declNodes_.emplace(n->declId, n);
+  }
 
   // --- helpers -------------------------------------------------------------
 
@@ -411,73 +520,25 @@ class Lowering {
     return out;
   }
 
-  std::string tokenText(CXCursor c) {
+  std::vector<std::string> tokensOf(CXCursor c) {
     CXSourceRange r = clang_getCursorExtent(c);
     CXToken* tokens = nullptr;
     unsigned n = 0;
     clang_tokenize(tu_, r, &tokens, &n);
-    std::string out;
-    for (unsigned i = 0; i < n; ++i) {
-      out += cxstr(clang_getTokenSpelling(tu_, tokens[i]));
-    }
+    std::vector<std::string> out;
+    out.reserve(n);
+    for (unsigned i = 0; i < n; ++i)
+      out.push_back(cxstr(clang_getTokenSpelling(tu_, tokens[i])));
     if (tokens)
       clang_disposeTokens(tu_, tokens, n);
     return out;
   }
 
-  /// Operator text from the token span ADJACENT to the child cursors.
-  /// clang_getCursorSpelling on operator cursors can internally tokenize the
-  /// whole extent (the entire subexpression for nested operators) → O(n²) on
-  /// big TUs (sqlite3.c). The adjacent span is one or two tokens:
-  ///   binary:  between end(child[0]) and start(child[1])
-  ///   unary:   prefix → before child[0]; postfix → after child[0]
-  std::string opTextAdjacent(CXCursor c, const std::vector<CXCursor>& kids) {
-    CXSourceLocation s{}, e{};
-    bool have = false;
-    if (kids.size() >= 2) {
-      s = clang_getRangeEnd(clang_getCursorExtent(kids[0]));
-      e = clang_getRangeStart(clang_getCursorExtent(kids[1]));
-      have = true;
-    } else if (kids.size() == 1) {
-      CXSourceRange ext = clang_getCursorExtent(c);
-      CXSourceRange kx = clang_getCursorExtent(kids[0]);
-      if (clang_equalLocations(clang_getRangeStart(ext), clang_getRangeStart(kx))) {
-        // Postfix: extent starts at the operand ("x++"), operator after.
-        s = clang_getRangeEnd(kx);
-        e = clang_getRangeEnd(ext);
-      } else {
-        // Prefix: operator before the operand ("&x", "!x", "-x").
-        s = clang_getRangeStart(ext);
-        e = clang_getRangeStart(kx);
-      }
-      have = true;
-    }
-    if (have) {
-      CXSourceRange r = clang_getRange(s, e);
-      if (trace_) {
-        unsigned sl = 0, sc = 0, el = 0, ec = 0;
-        clang_getPresumedLocation(s, nullptr, &sl, &sc);
-        clang_getPresumedLocation(e, nullptr, &el, &ec);
-        std::fprintf(stderr, "[optext] kids=%d s=%u:%u e=%u:%u\n", static_cast<int>(kids.size()),
-                     sl, sc, el, ec);
-      }
-      CXToken* tokens = nullptr;
-      unsigned n = 0;
-      clang_tokenize(tu_, r, &tokens, &n);
-      std::string out;
-      for (unsigned i = 0; i < n && i < 3; ++i) {
-        // clang_tokenize's range is end-INCLUSIVE for the token at e: the
-        // token sitting at e is the next operand, not the operator.
-        if (clang_equalLocations(clang_getTokenLocation(tu_, tokens[i]), e))
-          break;
-        out += cxstr(clang_getTokenSpelling(tu_, tokens[i]));
-      }
-      if (tokens)
-        clang_disposeTokens(tu_, tokens, n);
-      if (!out.empty())
-        return out;
-    }
-    return cxstr(clang_getCursorSpelling(c)); // fallback
+  std::string tokenText(CXCursor c) {
+    std::string out;
+    for (const std::string& t : tokensOf(c))
+      out += t;
+    return out;
   }
 
   std::string gotoLabelName(CXCursor c) {
@@ -558,6 +619,8 @@ class Lowering {
       type->name = type->spelling;
     }
 
+    setCanonicalInfo(*type, clang_getCanonicalType(t));
+
     // Size/align queries: only for types whose CANONICAL kind is a known
     // object type. Error types (undeclared identifiers), bound member
     // function types and other unexposed/dependent shapes crash
@@ -607,6 +670,7 @@ class Lowering {
           type->sizeBytes = static_cast<unsigned>(sz);
         if (al > 0)
           type->alignBytes = static_cast<unsigned>(al);
+        type->bitWidth = type->sizeBytes * 8;
       }
     }
     return type;
@@ -618,18 +682,34 @@ class Lowering {
 
   void lowerChildList(ir::Node* n, const std::vector<CXCursor>& kids) {
     for (CXCursor child : kids) {
-      CXCursorKind ck = clang_getCursorKind(child);
-      if (isSkippedChild(ck))
+      if (isSkippedChild(clang_getCursorKind(child)))
         continue;
-      if (isDeclKind(ck)) {
-        // A child that is an already-mapped decl is a reference, not a nested
-        // declaration (e.g. DeclRefExpr -> referenced decl).
-        if (declNodes_.find(child) != declNodes_.end())
-          continue;
-      }
       if (auto* kid = lowerCursor(child))
         n->kids.push_back(kid);
     }
+  }
+
+  static void markUnevaluated(ir::Node* n) {
+    for (ir::Node* k : ir::walkPreorder(n))
+      k->isUnevaluated = true;
+  }
+
+  void lowerUnevaluated(ir::Node* n, CXCursor child) {
+    if (isSkippedChild(clang_getCursorKind(child)))
+      return;
+    if (auto* kid = lowerCursor(child)) {
+      markUnevaluated(kid);
+      n->unevaluatedKids.push_back(kid);
+    }
+  }
+
+  /// First expression child of a cursor, or the null cursor.
+  CXCursor firstExpr(const std::vector<CXCursor>& kids) {
+    for (CXCursor child : kids) {
+      if (clang_isExpression(clang_getCursorKind(child)))
+        return child;
+    }
+    return clang_getNullCursor();
   }
 
   // --- declarations ----------------------------------------------------------
@@ -653,19 +733,42 @@ class Lowering {
     }
   }
 
+  /// Function kids: ParmVar..., MemberInit/base initializer..., Compound.
   ir::Node* lowerFunction(CXCursor c) {
     auto* n = mk(ir::Node::Kind::Function, c);
     n->name = cxstr(clang_getCursorSpelling(c));
     n->type = lowerType(clang_getCursorType(c));
     setFunctionRole(n, c);
-    declNodes_[c] = n;
+    declare(c, n);
+    const bool ctor = clang_getCursorKind(c) == CXCursor_Constructor ||
+                      clang_getTemplateCursorKind(c) == CXCursor_Constructor;
+    std::string member; // set by the MemberRef preceding a member initializer
     for (CXCursor child : childrenOf(c)) {
       CXCursorKind ck = clang_getCursorKind(child);
       if (ck == CXCursor_ParmDecl || ck == CXCursor_CompoundStmt) {
         if (auto* kid = lowerCursor(child))
           n->kids.push_back(kid);
+      } else if (ck == CXCursor_MemberRef) {
+        member = cxstr(clang_getCursorSpelling(child));
+      } else if (clang_isStatement(ck)) {
+        // Function-try-block: keep the "body is a Compound" shape.
+        auto* body = mk(ir::Node::Kind::Compound, child);
+        if (auto* kid = lowerCursor(child))
+          body->kids.push_back(kid);
+        n->kids.push_back(body);
+      } else if (clang_isExpression(ck)) {
+        if (ctor && !member.empty()) {
+          auto* init = mk(ir::Node::Kind::MemberInit, child);
+          init->name = member;
+          lowerChildList(init, {child});
+          n->kids.push_back(init);
+        } else if (ctor && (ck == CXCursor_CallExpr || ck == CXCursor_UnexposedExpr)) {
+          lowerChildList(n, {child}); // base-class / delegating initializer
+        } else {
+          lowerUnevaluated(n, child); // noexcept(...) and similar
+        }
+        member.clear();
       }
-      // Other children (mem-init lists, etc.) are skipped in v0.
     }
     return n;
   }
@@ -674,24 +777,15 @@ class Lowering {
     auto* n = mk(ir::Node::Kind::Record, c);
     n->name = cxstr(clang_getCursorSpelling(c));
     n->type = lowerType(clang_getCursorType(c));
-    declNodes_[c] = n;
+    declare(c, n);
     for (CXCursor child : childrenOf(c)) {
       CXCursorKind ck = clang_getCursorKind(child);
-      switch (ck) {
-      case CXCursor_FieldDecl:
-      case CXCursor_StructDecl:
-      case CXCursor_UnionDecl:
-      case CXCursor_ClassDecl:
-      case CXCursor_CXXMethod:
-      case CXCursor_Constructor:
-      case CXCursor_Destructor:
-      case CXCursor_ConversionFunction:
-        if (auto* kid = lowerCursor(child))
-          n->kids.push_back(kid);
-        break;
-      default:
-        break;
-      }
+      if (clang_isExpression(ck))
+        lowerUnevaluated(n, child); // arguments of a specialization
+      if (isSkippedChild(ck) || !clang_isDeclaration(ck))
+        continue;
+      if (auto* kid = lowerCursor(child))
+        n->kids.push_back(kid);
     }
     return n;
   }
@@ -705,46 +799,195 @@ class Lowering {
       if (ck == want)
         return lowerCursor(child);
     }
-    if (asRecord)
-      return lowerRecord(c);
-    auto* n = mk(ir::Node::Kind::Function, c);
+    return asRecord ? lowerRecord(c) : lowerFunction(c);
+  }
+
+  /// Var kids: the initializer (plus the size expression of a VLA). Constant
+  /// array bounds and decltype operands go to unevaluatedKids.
+  void lowerVarChildren(ir::Node* n, CXCursor c) {
+    std::vector<CXCursor> kids = childrenOf(c);
+    const bool hasInit = !clang_Cursor_isNull(clang_Cursor_getVarDeclInitializer(c));
+    const bool vla = clang_getCanonicalType(clang_getCursorType(c)).kind == CXType_VariableArray;
+    size_t init = kids.size();
+    for (size_t i = 0; hasInit && i < kids.size(); ++i) {
+      if (clang_isExpression(clang_getCursorKind(kids[i])))
+        init = i; // the initializer is the last expression child
+    }
+    for (size_t i = 0; i < kids.size(); ++i) {
+      if (!clang_isExpression(clang_getCursorKind(kids[i])) || i == init || vla)
+        lowerChildList(n, {kids[i]});
+      else
+        lowerUnevaluated(n, kids[i]);
+    }
+  }
+
+  /// A variable the language itself initializes (range-for, catch).
+  ir::Node* lowerImplicitVar(CXCursor c) {
+    auto* n = mk(ir::Node::Kind::Var, c);
     n->name = cxstr(clang_getCursorSpelling(c));
     n->type = lowerType(clang_getCursorType(c));
-    setFunctionRole(n, c);
-    declNodes_[c] = n;
+    n->isImplicit = true;
+    declare(c, n);
+    auto* init = mk(ir::Node::Kind::ImplicitValueInit, c);
+    init->type = n->type;
+    init->isImplicit = true;
+    n->kids.push_back(init);
     for (CXCursor child : childrenOf(c)) {
-      CXCursorKind ck = clang_getCursorKind(child);
-      if (ck == CXCursor_ParmDecl || ck == CXCursor_CompoundStmt) {
-        if (auto* kid = lowerCursor(child))
-          n->kids.push_back(kid);
-      }
+      if (isExprOrStmt(clang_getCursorKind(child)))
+        skipped_.insert(stmtKey(child)); // synthesized `*__begin1`
     }
     return n;
   }
 
-  // --- cursor dispatch -----------------------------------------------------
+  // --- expressions with their own node kinds ---------------------------------
 
-  bool trace_ = [] {
-    static const bool on = std::getenv("KAGAMI_TRACE") != nullptr;
-    return on;
-  }();
+  ir::Node* lowerNew(CXCursor c) {
+    auto* n = mk(ir::Node::Kind::New, c);
+    n->type = lowerType(clang_getCursorType(c));
+    const auto kids = childrenOf(c);
+    const auto toks = tokensOf(c);
+    size_t i = 0;
+    while (i < toks.size() && toks[i] != "new")
+      ++i;
+    ++i;
+    if (i < toks.size() && toks[i] == "(") {
+      // Placement syntax. A pointer argument means the caller supplies the
+      // storage; `new (std::nothrow) T` still allocates.
+      CXCursor arg = firstExpr(kids);
+      if (!clang_Cursor_isNull(arg))
+        n->isPlacement = clang_getCanonicalType(clang_getCursorType(arg)).kind == CXType_Pointer;
+      for (int depth = 0; i < toks.size(); ++i) {
+        depth += toks[i] == "(" ? 1 : toks[i] == ")" ? -1 : 0;
+        if (depth == 0)
+          break;
+      }
+      ++i;
+    }
+    for (int depth = 0; i < toks.size(); ++i) {
+      if (toks[i] == "[" && depth == 0) {
+        n->isArrayForm = true;
+        break;
+      }
+      if (toks[i] == "{" || toks[i] == "(" && depth == 0 && i > 0 && toks[i - 1] != "new")
+        break;
+      depth += toks[i] == "<" ? 1 : toks[i] == ">" ? -1 : 0;
+    }
+    lowerChildList(n, kids);
+    return n;
+  }
+
+  /// `[...]` introducer → default by-reference flag and explicit `&x` names.
+  void parseCaptures(const std::vector<std::string>& toks, bool& defaultRef,
+                     std::unordered_set<std::string>& refNames) {
+    if (toks.empty() || toks[0] != "[")
+      return;
+    int depth = 0;
+    for (size_t i = 0; i < toks.size(); ++i) {
+      const std::string& t = toks[i];
+      if (t == "[" || t == "(" || t == "{") {
+        ++depth;
+      } else if (t == "]" || t == ")" || t == "}") {
+        if (--depth == 0)
+          break;
+      } else if (depth == 1 && t == "&" && (toks[i - 1] == "[" || toks[i - 1] == ",") &&
+                 i + 1 < toks.size()) {
+        if (toks[i + 1] == "," || toks[i + 1] == "]")
+          defaultRef = true;
+        else
+          refNames.insert(toks[i + 1]);
+      }
+    }
+  }
+
+  ir::Node* lowerLambda(CXCursor c) {
+    auto* n = mk(ir::Node::Kind::Lambda, c);
+    n->type = lowerType(clang_getCursorType(c));
+    auto* fn = mk(ir::Node::Kind::Function, c);
+    fn->name = "lambda@" + std::to_string(fn->loc.line) + ":" + std::to_string(fn->loc.col);
+    fn->declId = static_cast<int>(declIds_.size());
+    declIds_.emplace(fn, fn->declId);
+    n->lambdaFn = fn;
+
+    bool defaultRef = false;
+    std::unordered_set<std::string> refNames;
+    parseCaptures(tokensOf(c), defaultRef, refNames);
+
+    std::vector<std::pair<std::string, CXCursor>> explicitRefs;
+    for (CXCursor child : childrenOf(c)) {
+      CXCursorKind ck = clang_getCursorKind(child);
+      if (ck == CXCursor_ParmDecl || ck == CXCursor_CompoundStmt) {
+        if (auto* kid = lowerCursor(child))
+          fn->kids.push_back(kid);
+      } else if (ck == CXCursor_VariableRef) {
+        const std::string name = cxstr(clang_getCursorSpelling(child));
+        if (refNames.count(name))
+          explicitRefs.emplace_back(name, child);
+      } else if (clang_isExpression(ck)) {
+        lowerChildList(n, {child}); // by-value copy / init-capture operands
+      }
+    }
+    for (auto& [name, ref] : explicitRefs)
+      addRefCapture(n, name, clang_getCursorReferenced(ref), ref);
+    if (defaultRef)
+      collectImplicitRefCaptures(n, c);
+    return n;
+  }
+
+  void addRefCapture(ir::Node* lambda, const std::string& name, CXCursor decl, CXCursor at) {
+    const int id = declIdOf(decl);
+    for (const ir::Node* r : lambda->refCaptures) {
+      if (r->declId == id)
+        return;
+    }
+    auto* ref = mk(ir::Node::Kind::DeclRef, at);
+    ref->name = name;
+    ref->type = lowerType(clang_getCursorType(decl));
+    ref->declId = id;
+    ref->isImplicit = true;
+    refs_.push_back(ref);
+    lambda->refCaptures.push_back(ref);
+  }
+
+  /// `[&]`: every enclosing local the body names is captured by reference.
+  void collectImplicitRefCaptures(ir::Node* n, CXCursor c) {
+    struct Ctx {
+      Lowering* self;
+      ir::Node* lambda;
+      unsigned begin, end;
+    } ctx{this, n, 0, 0};
+    CXSourceRange ext = clang_getCursorExtent(c);
+    ctx.begin = locOfLocation(clang_getRangeStart(ext)).offset;
+    ctx.end = locOfLocation(clang_getRangeEnd(ext)).offset;
+    clang_visitChildren(
+        c,
+        +[](CXCursor child, CXCursor, CXClientData data) -> CXChildVisitResult {
+          auto& x = *static_cast<Ctx*>(data);
+          if (clang_getCursorKind(child) != CXCursor_DeclRefExpr)
+            return CXChildVisit_Recurse;
+          CXCursor d = clang_getCursorReferenced(child);
+          CXCursorKind dk = clang_getCursorKind(d);
+          if ((dk == CXCursor_VarDecl || dk == CXCursor_ParmDecl) &&
+              clang_getCursorLinkage(d) == CXLinkage_NoLinkage) {
+            const unsigned at = locOfLocation(clang_getCursorLocation(d)).offset;
+            if (at < x.begin || at > x.end) // declared outside the lambda
+              x.self->addRefCapture(x.lambda, cxstr(clang_getCursorSpelling(child)), d, child);
+          }
+          return CXChildVisit_Continue;
+        },
+        &ctx);
+  }
+
+  // --- cursor dispatch -----------------------------------------------------
 
   ir::Node* lowerCursor(CXCursor c) {
     using K = ir::Node::Kind;
-    cov(1, clang_getCursorKind(c));
-    if (trace_) {
-      std::fprintf(stderr, "[lower] kind=%d name=%s\n", static_cast<int>(clang_getCursorKind(c)),
-                   cxstr(clang_getCursorSpelling(c)).c_str());
-    }
-    switch (clang_getCursorKind(c)) {
-    case CXCursor_TranslationUnit: {
-      auto* n = mk(K::TranslationUnit, c);
-      for (CXCursor child : childrenOf(c)) {
-        if (auto* kid = lowerCursor(child))
-          n->kids.push_back(kid);
-      }
-      return n;
-    }
+    const CXCursorKind kind = clang_getCursorKind(c);
+    cov(1, kind);
+    trace("[lower] kind=%d name=%s\n", static_cast<int>(kind),
+          kagamiTrace() ? cxstr(clang_getCursorSpelling(c)).c_str() : "");
+    if (isExprOrStmt(kind))
+      lowered_.insert(stmtKey(c));
+    switch (kind) {
     case CXCursor_FunctionDecl:
     case CXCursor_CXXMethod:
     case CXCursor_Constructor:
@@ -757,22 +1000,22 @@ class Lowering {
       auto* n = mk(K::ParmVar, c);
       n->name = cxstr(clang_getCursorSpelling(c));
       n->type = lowerType(clang_getCursorType(c));
-      declNodes_[c] = n;
+      declare(c, n);
       return n;
     }
     case CXCursor_VarDecl: {
       auto* n = mk(K::Var, c);
       n->name = cxstr(clang_getCursorSpelling(c));
       n->type = lowerType(clang_getCursorType(c));
-      declNodes_[c] = n;
-      lowerChildren(n, c); // initializer
+      declare(c, n);
+      lowerVarChildren(n, c);
       return n;
     }
     case CXCursor_FieldDecl: {
       auto* n = mk(K::Field, c);
       n->name = cxstr(clang_getCursorSpelling(c));
       n->type = lowerType(clang_getCursorType(c));
-      declNodes_[c] = n;
+      declare(c, n);
       return n;
     }
     case CXCursor_StructDecl:
@@ -785,7 +1028,7 @@ class Lowering {
       auto* n = mk(K::Enum, c);
       n->name = cxstr(clang_getCursorSpelling(c));
       n->type = lowerType(clang_getCursorType(c));
-      declNodes_[c] = n;
+      declare(c, n);
       for (CXCursor child : childrenOf(c)) {
         if (clang_getCursorKind(child) == CXCursor_EnumConstantDecl) {
           if (auto* kid = lowerCursor(child))
@@ -799,27 +1042,21 @@ class Lowering {
       n->name = cxstr(clang_getCursorSpelling(c));
       n->type = lowerType(clang_getCursorType(c));
       n->intValue = clang_getEnumConstantDeclValue(c);
-      declNodes_[c] = n;
+      declare(c, n);
       return n;
     }
     case CXCursor_TypedefDecl: {
       auto* n = mk(K::Typedef, c);
       n->name = cxstr(clang_getCursorSpelling(c));
       n->type = lowerType(clang_getCursorType(c));
-      declNodes_[c] = n;
+      declare(c, n);
       return n;
     }
-    case CXCursor_Namespace: {
-      auto* n = mk(K::Namespace, c);
-      n->name = cxstr(clang_getCursorSpelling(c));
-      declNodes_[c] = n;
-      lowerChildren(n, c);
-      return n;
-    }
+    case CXCursor_Namespace:
     case CXCursor_LinkageSpec: {
-      auto* n = mk(K::LinkageSpec, c);
+      auto* n = mk(kind == CXCursor_Namespace ? K::Namespace : K::LinkageSpec, c);
       n->name = cxstr(clang_getCursorSpelling(c));
-      declNodes_[c] = n;
+      declare(c, n);
       lowerChildren(n, c);
       return n;
     }
@@ -834,24 +1071,11 @@ class Lowering {
     case CXCursor_DoStmt:
     case CXCursor_ForStmt:
     case CXCursor_SwitchStmt: {
-      K k = K::Unexposed;
-      switch (clang_getCursorKind(c)) {
-      case CXCursor_IfStmt:
-        k = K::If;
-        break;
-      case CXCursor_WhileStmt:
-        k = K::While;
-        break;
-      case CXCursor_DoStmt:
-        k = K::DoWhile;
-        break;
-      case CXCursor_ForStmt:
-        k = K::For;
-        break;
-      default:
-        k = K::Switch;
-        break;
-      }
+      K k = kind == CXCursor_IfStmt      ? K::If
+            : kind == CXCursor_WhileStmt ? K::While
+            : kind == CXCursor_DoStmt    ? K::DoWhile
+            : kind == CXCursor_ForStmt   ? K::For
+                                         : K::Switch;
       auto* n = mk(k, c);
       lowerChildren(n, c);
       return n;
@@ -875,19 +1099,10 @@ class Lowering {
     case CXCursor_ReturnStmt:
     case CXCursor_BreakStmt:
     case CXCursor_ContinueStmt: {
-      K k = K::Return;
-      switch (clang_getCursorKind(c)) {
-      case CXCursor_ReturnStmt:
-        k = K::Return;
-        break;
-      case CXCursor_BreakStmt:
-        k = K::Break;
-        break;
-      default:
-        k = K::Continue;
-        break;
-      }
-      auto* n = mk(k, c);
+      auto* n = mk(kind == CXCursor_ReturnStmt  ? K::Return
+                   : kind == CXCursor_BreakStmt ? K::Break
+                                                : K::Continue,
+                   c);
       lowerChildren(n, c); // return value expression
       return n;
     }
@@ -909,31 +1124,91 @@ class Lowering {
     }
     case CXCursor_NullStmt:
       return mk(K::NullStmt, c);
+    case CXCursor_CXXTryStmt: {
+      auto* n = mk(K::Try, c);
+      lowerChildren(n, c);
+      return n;
+    }
+    case CXCursor_CXXCatchStmt: {
+      auto* n = mk(K::Catch, c);
+      for (CXCursor child : childrenOf(c)) {
+        if (clang_getCursorKind(child) == CXCursor_VarDecl)
+          n->kids.push_back(lowerImplicitVar(child));
+        else
+          lowerChildList(n, {child});
+      }
+      return n;
+    }
+    case CXCursor_CXXForRangeStmt: {
+      auto* n = mk(K::ForRange, c);
+      for (CXCursor child : childrenOf(c)) {
+        if (clang_getCursorKind(child) == CXCursor_VarDecl)
+          n->kids.push_back(lowerImplicitVar(child));
+        else
+          lowerChildList(n, {child});
+      }
+      return n;
+    }
     // --- expressions -----------------------------------------------------
     case CXCursor_BinaryOperator:
     case CXCursor_CompoundAssignOperator: {
       auto* n = mk(K::Binary, c);
-      auto kids = childrenOf(c);
-      n->opSpelling = opTextAdjacent(c, kids);
+      n->opSpelling =
+          cxstr(clang_getBinaryOperatorKindSpelling(clang_getCursorBinaryOperatorKind(c)));
       n->type = lowerType(clang_getCursorType(c));
-      lowerChildList(n, kids);
+      lowerChildren(n, c);
       return n;
     }
     case CXCursor_UnaryOperator: {
       auto* n = mk(K::Unary, c);
-      auto kids = childrenOf(c);
-      n->opSpelling = opTextAdjacent(c, kids);
+      n->opSpelling =
+          cxstr(clang_getUnaryOperatorKindSpelling(clang_getCursorUnaryOperatorKind(c)));
       n->type = lowerType(clang_getCursorType(c));
-      lowerChildList(n, kids);
+      lowerChildren(n, c);
+      return n;
+    }
+    case CXCursor_ConditionalOperator: {
+      auto* n = mk(K::Conditional, c);
+      n->type = lowerType(clang_getCursorType(c));
+      lowerChildren(n, c);
       return n;
     }
     case CXCursor_UnaryExpr: {
-      // sizeof / alignof (libclang name for UnaryExprOrTypeTraitExpr).
+      // sizeof / alignof / noexcept (libclang name for the trait exprs).
       auto* n = mk(K::SizeOf, c);
-      auto kids = childrenOf(c);
-      n->opSpelling = opTextAdjacent(c, kids);
+      const auto toks = tokensOf(c);
+      n->opSpelling = toks.empty() ? "sizeof" : toks.front();
       n->type = lowerType(clang_getCursorType(c));
-      lowerChildList(n, kids);
+      for (CXCursor child : childrenOf(c))
+        lowerUnevaluated(n, child);
+      return n;
+    }
+    case CXCursor_CXXNewExpr:
+      return lowerNew(c);
+    case CXCursor_CXXDeleteExpr: {
+      auto* n = mk(K::Delete, c);
+      const auto toks = tokensOf(c);
+      for (size_t i = 0; i + 1 < toks.size(); ++i) {
+        if (toks[i] == "delete") {
+          n->isArrayForm = toks[i + 1] == "[";
+          break;
+        }
+      }
+      lowerChildren(n, c);
+      return n;
+    }
+    case CXCursor_CXXThrowExpr: {
+      auto* n = mk(K::Throw, c);
+      lowerChildren(n, c);
+      return n;
+    }
+    case CXCursor_LambdaExpr:
+      return lowerLambda(c);
+    case CXCursor_CXXNullPtrLiteralExpr:
+    case CXCursor_GNUNullExpr: {
+      auto* n = mk(K::NullLiteral, c);
+      n->type = lowerType(clang_getCursorType(c));
+      n->intValue = 0;
       return n;
     }
     case CXCursor_CallExpr: {
@@ -945,18 +1220,11 @@ class Lowering {
     case CXCursor_MemberRefExpr: {
       auto* n = mk(K::MemberRef, c);
       n->type = lowerType(clang_getCursorType(c));
-      for (CXCursor child : childrenOf(c)) {
-        if (clang_getCursorKind(child) == CXCursor_FieldDecl) {
-          n->name = cxstr(clang_getCursorSpelling(child));
-        }
-      }
-      if (n->name.empty()) {
-        // No children exposed (LLVM 23): resolve the member via definition.
-        CXCursor def = clang_getCursorDefinition(c);
-        if (clang_getCursorKind(def) == CXCursor_FieldDecl) {
-          n->name = cxstr(clang_getCursorSpelling(def));
-        }
-      }
+      CXCursor ref = clang_getCursorReferenced(c);
+      if (clang_getCursorKind(ref) == CXCursor_FieldDecl)
+        n->name = cxstr(clang_getCursorSpelling(ref));
+      n->declId = declIdOf(ref);
+      refs_.push_back(n);
       lowerChildren(n, c); // base expression
       return n;
     }
@@ -970,47 +1238,10 @@ class Lowering {
       auto* n = mk(K::DeclRef, c);
       n->name = cxstr(clang_getCursorSpelling(c));
       n->type = lowerType(clang_getCursorType(c));
-      auto kids = childrenOf(c);
-      for (CXCursor child : kids) {
-        if (isDeclKind(clang_getCursorKind(child))) {
-          auto it = declNodes_.find(child);
-          if (it != declNodes_.end()) {
-            n->refId = it->second->id;
-            break;
-          }
-        }
-      }
-      if (n->refId < 0) {
-        // LLVM 23 libclang exposes no children on DeclRefExpr; resolve via
-        // the cursor definition instead. Cheap path first: the def cursor
-        // usually matches a decl already lowered during TU traversal.
-        // Otherwise memoize by USR — the def cursor is not identical to the
-        // traversal cursor, so without the memo every reference would
-        // re-lower the whole callee body (quadratic blowup — found on
-        // sqlite3.c by the sample/fuzz pipeline).
-        CXCursor def = clang_getCursorDefinition(c);
-        CXCursorKind dk = clang_getCursorKind(def);
-        if (dk != CXCursor_NoDeclFound && dk != CXCursor_InvalidCode &&
-            dk != CXCursor_NotImplemented) {
-          auto it = declNodes_.find(def);
-          if (it != declNodes_.end()) {
-            n->refId = it->second->id;
-          } else {
-            std::string usr = cxstr(clang_getCursorUSR(def));
-            auto memo = defMemo_.find(usr);
-            if (!usr.empty() && memo != defMemo_.end()) {
-              n->refId = memo->second->id;
-            } else if (isDeclKind(dk)) {
-              // Forward reference: lower the definition now.
-              if (auto* dn = lowerCursor(def)) {
-                n->refId = dn->id;
-                if (!usr.empty())
-                  defMemo_[usr] = dn;
-              }
-            }
-          }
-        }
-      }
+      n->declId = declIdOf(clang_getCursorReferenced(c));
+      refs_.push_back(n);
+      for (CXCursor child : childrenOf(c))
+        lowerUnevaluated(n, child); // explicit template arguments
       return n;
     }
     case CXCursor_IntegerLiteral: {
@@ -1072,11 +1303,21 @@ class Lowering {
     }
     default: {
       auto* n = mk(K::Unexposed, c);
-      n->name = cursorKindNameBuf(clang_getCursorKind(c));
-      // Preserve structure for opaque expressions/statements when possible.
-      CXCursorKind ck = clang_getCursorKind(c);
-      if (ck == CXCursor_UnexposedExpr || ck == CXCursor_UnexposedStmt) {
-        lowerChildren(n, c);
+      n->name = cursorKindNameBuf(kind);
+      const auto kids = childrenOf(c);
+      // typeid(expr) evaluates its operand only for polymorphic classes.
+      CXCursor operand = firstExpr(kids);
+      const bool unevaluated = kind == CXCursor_RequiresExpr ||
+                               (kind == CXCursor_CXXTypeidExpr && !clang_Cursor_isNull(operand) &&
+                                !isPolymorphic(clang_getCursorType(operand)));
+      // A single-child UnexposedExpr is a transparent implicit-cast wrapper.
+      if (!(kind == CXCursor_UnexposedExpr && kids.size() == 1))
+        ++unhandled[n->name];
+      if (unevaluated) {
+        for (CXCursor child : kids)
+          lowerUnevaluated(n, child);
+      } else {
+        lowerChildList(n, kids);
       }
       return n;
     }
@@ -1153,6 +1394,8 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
 
   Lowering lowering(*res.tu.arena, tu, &covSet);
   res.tu.root = lowering.run(tuCursor);
+  res.tu.droppedChildren = lowering.countDropped(tuCursor);
+  res.tu.unhandledKinds = std::move(lowering.unhandled);
   res.coverage.assign(covSet.begin(), covSet.end());
   std::sort(res.coverage.begin(), res.coverage.end());
 

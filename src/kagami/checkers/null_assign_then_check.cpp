@@ -58,9 +58,11 @@ PState stateOf(const Ctx& ctx, const std::string& name) {
 /// Pointer state produced by an RHS expression (T-25 scheme).
 PState ptrStateOf(const ir::Node& rhs, const Ctx& ctx) {
   const ir::Node* u = unwrapNode(&rhs);
+  if (ir::isNullConstant(u))
+    return PState::Null;
+  if (u->kind == ir::Node::Kind::New)
+    return PState::NonNull;
   if (u->kind == ir::Node::Kind::IntegerLiteral) {
-    if (u->intValue && *u->intValue == 0)
-      return PState::Null;
     return PState::Unknown;
   }
   if (u->kind == ir::Node::Kind::Unary && u->opSpelling == "&")
@@ -101,9 +103,7 @@ std::optional<Shape> nullShape(const ir::Node& cond) {
       u->kids.size() == 2) {
     const ir::Node* a = unwrapNode(u->kids[0]);
     const ir::Node* b = unwrapNode(u->kids[1]);
-    auto zeroLit = [](const ir::Node* n) {
-      return n->kind == ir::Node::Kind::IntegerLiteral && n->intValue && *n->intValue == 0;
-    };
+    auto zeroLit = [](const ir::Node* n) { return ir::isNullConstant(n); };
     if (a && a->kind == ir::Node::Kind::DeclRef && !a->name.empty() && zeroLit(b))
       return Shape{a->name, u->opSpelling == "==" ? Shape::Eq0 : Shape::Neq0};
     if (b && b->kind == ir::Node::Kind::DeclRef && !b->name.empty() && zeroLit(a))

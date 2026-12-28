@@ -59,6 +59,15 @@ std::string calleeOf(const ir::Node& call) {
   return "";
 }
 
+/// Operand released by `free(p)` or `delete p`; nullptr for other nodes.
+const ir::Node* releasedOperand(const ir::Node& n) {
+  if (n.kind == ir::Node::Kind::Delete)
+    return n.kids.empty() ? nullptr : n.kids.front();
+  if (n.kind == ir::Node::Kind::Call && calleeOf(n) == "free" && n.kids.size() >= 2)
+    return n.kids[1];
+  return nullptr;
+}
+
 std::string tokenOfVar(const Ctx& ctx, const std::string& name) {
   auto it = ctx.ptrs.find(name);
   return it == ctx.ptrs.end() ? std::string() : it->second;
@@ -67,6 +76,11 @@ std::string tokenOfVar(const Ctx& ctx, const std::string& name) {
 /// Token produced by an RHS expression.
 std::string tokenOfRhs(const ir::Node& rhs, Ctx& ctx) {
   const ir::Node* u = unwrapNode(&rhs);
+  if (u && u->kind == ir::Node::Kind::New && !u->isPlacement) {
+    std::string token = "heap" + std::to_string(++ctx.counter);
+    ctx.heap[token] = HeapInfo{u->loc, false};
+    return token;
+  }
   if (u && u->kind == ir::Node::Kind::Call) {
     std::string callee = calleeOf(*u);
     if (callee == "malloc" || callee == "calloc" || callee == "realloc") {
@@ -138,6 +152,22 @@ void checkUseTree(const ir::Node& n, Ctx& ctx) {
 }
 
 void walk(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Try && !n.kids.empty()) {
+    // A handler starts from the state before the try and does not flow on.
+    auto entry_ptrs = ctx.ptrs;
+    auto entry_heap = ctx.heap;
+    walk(*n.kids.front(), ctx);
+    auto after_ptrs = ctx.ptrs;
+    auto after_heap = ctx.heap;
+    for (size_t i = 1; i < n.kids.size(); ++i) {
+      ctx.ptrs = entry_ptrs;
+      ctx.heap = entry_heap;
+      walk(*n.kids[i], ctx);
+    }
+    ctx.ptrs = after_ptrs;
+    ctx.heap = after_heap;
+    return;
+  }
   // Assignment-like: Var init or Binary =.
   std::string target;
   const ir::Node* rhs = nullptr;
@@ -170,18 +200,15 @@ void walk(const ir::Node& n, Ctx& ctx) {
 
   // free(p) statement: mark the token freed; the variable keeps it
   // (dangling) so later uses resolve.
-  if (n.kind == ir::Node::Kind::Call) {
-    std::string callee = calleeOf(n);
-    if (callee == "free" && n.kids.size() >= 2) {
-      const ir::Node* arg = unwrapNode(n.kids[1]);
-      if (arg && arg->kind == ir::Node::Kind::DeclRef && !arg->name.empty()) {
-        std::string token = tokenOfVar(ctx, arg->name);
-        if (!token.empty()) {
-          auto h = ctx.heap.find(token);
-          if (h != ctx.heap.end())
-            h->second.freed = true;
-          ctx.events.push_back(makeEvent(ctx, "free", arg->name, token, n.loc));
-        }
+  if (const ir::Node* released = releasedOperand(n)) {
+    const ir::Node* arg = unwrapNode(released);
+    if (arg && arg->kind == ir::Node::Kind::DeclRef && !arg->name.empty()) {
+      std::string token = tokenOfVar(ctx, arg->name);
+      if (!token.empty()) {
+        auto h = ctx.heap.find(token);
+        if (h != ctx.heap.end())
+          h->second.freed = true;
+        ctx.events.push_back(makeEvent(ctx, "free", arg->name, token, n.loc));
       }
     }
   }

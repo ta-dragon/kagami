@@ -58,9 +58,17 @@ void collectEdges(const ir::Node& node, const ir::TranslationUnit& tu, size_t fr
 
   if (node.kind == ir::Node::Kind::Function)
     return; // nested Function bodies are outside the v0 call graph
-  for (ir::Node* kid : node.kids) {
-    if (kid)
-      collectEdges(*kid, tu, from, index, edges);
+  for (const std::vector<ir::Node*>* list : {&node.kids, &node.unevaluatedKids}) {
+    for (ir::Node* kid : *list) {
+      if (kid)
+        collectEdges(*kid, tu, from, index, edges);
+    }
+  }
+  if (node.lambdaFn) {
+    for (ir::Node* kid : node.lambdaFn->kids) {
+      if (kid)
+        collectEdges(*kid, tu, from, index, edges);
+    }
   }
 }
 
