@@ -8,8 +8,8 @@
 //     metadata (project/captureHash/toolchain/statsJson) with length-prefixed
 //     fields. Run-local snapshot.id/createdAt are excluded.
 //   - Defect rows are canonicalized by fingerprint, checker id, integrity,
-//     impact, state and occurrence count. Row id, snapshot ids, first/last
-//     snapshot ids are excluded as run-local DB identity. Empty fingerprints
+//     impact and state. Row id, snapshot ids, first/last snapshot ids and the
+//     occurrence count are excluded as DB identity and history. Empty fingerprints
 //     are ignored (the same v0 convention as T-51 snapshot compare).
 //   - Canonical defect records are sorted lexicographically without
 //     deduplication; duplicate records remain significant. The sorted

@@ -2,10 +2,13 @@
 
 #include "backend/snapshot.h"
 
+#include "core/path.h"
+
 #include <sqlite3.h>
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <utility>
 
 namespace kagami::backend {
@@ -51,6 +54,28 @@ bool insertInSnapshot(Store& store, DefectRecord record, const std::string& snap
   return store.insertDefect(record);
 }
 
+/// Was `file` fully analyzed by the target? Its units are those of either
+/// snapshot that are the file or include it; a unit the target no longer has
+/// counts as removed, not as failed.
+bool analyzedCompletely(const std::string& file, const std::vector<CompilationUnitRecord>& base,
+                        const std::vector<CompilationUnitRecord>& target) {
+  std::set<std::string> units;
+  for (const auto* list : {&base, &target}) {
+    for (const CompilationUnitRecord& unit : *list) {
+      const auto isFile = [&](const std::string& other) { return core::samePath(file, other); };
+      if (isFile(unit.sourcePath) ||
+          std::any_of(unit.includes.begin(), unit.includes.end(), isFile))
+        units.insert(unit.sourcePath);
+    }
+  }
+  for (const CompilationUnitRecord& unit : target) {
+    // A file no unit is known to reach (e.g. #line) needs every unit.
+    if (unit.status != core::TuStatus::Complete && (units.empty() || units.count(unit.sourcePath)))
+      return false;
+  }
+  return true;
+}
+
 } // namespace
 
 bool createSnapshot(Store& store, const SnapshotRecord& snapshot,
@@ -74,7 +99,7 @@ bool saveSnapshot(Store& store, const SnapshotRecord& snapshot,
       return false;
     for (CompilationUnitRecord unit : units) {
       unit.snapshotId = snapshot.id;
-      if (!store.insertCompilationUnit(unit))
+      if (!store.insertCompilationUnit(unit) || !store.insertUnitDetail(unit))
         return false;
     }
     for (size_t i = 0; i < results.size(); ++i) {
@@ -84,6 +109,9 @@ bool saveSnapshot(Store& store, const SnapshotRecord& snapshot,
       for (const analysis::Defect& defect : results[i].defects) {
         DefectRecord record = toRecord(defect);
         record.resultOrdinal = ordinal;
+        record.snapshotId = snapshot.id;
+        if (!store.carryIssueHistory(record))
+          return false;
         if (!insertInSnapshot(store, std::move(record), snapshot.id))
           return false;
       }
@@ -108,7 +136,7 @@ SnapshotDiff compareSnapshots(Store& store, const std::string& baseSnapshot,
   const auto base = find(baseSnapshot);
   const auto target = find(targetSnapshot);
   if (base == snapshots.end() || target == snapshots.end()) {
-    diff.error = "snapshot not found";
+    diff.error = "snapshot not found: " + (base == snapshots.end() ? baseSnapshot : targetSnapshot);
     return diff;
   }
   if (base->fingerprintScheme != target->fingerprintScheme) {
@@ -149,7 +177,26 @@ SnapshotDiff compareSnapshots(Store& store, const std::string& baseSnapshot,
     }
   };
   surplus(targetGroups, baseGroups, diff.added);
-  surplus(baseGroups, targetGroups, diff.fixed);
+  std::vector<DefectRecord> gone;
+  surplus(baseGroups, targetGroups, gone);
+  for (const auto& [fingerprint, rows] : targetGroups) {
+    const auto match = baseGroups.find(fingerprint);
+    const size_t common =
+        match == baseGroups.end() ? 0 : std::min(rows.size(), match->second.size());
+    diff.unchanged.insert(diff.unchanged.end(), rows.begin(), rows.begin() + common);
+  }
+
+  const auto baseUnits = store.listUnitDetails(baseSnapshot);
+  const auto targetUnits = store.listUnitDetails(targetSnapshot);
+  if (!store.error.empty()) {
+    diff.error = store.error;
+    return diff;
+  }
+  for (DefectRecord& record : gone) {
+    auto& list = analyzedCompletely(record.location.file, baseUnits, targetUnits) ? diff.fixed
+                                                                                  : diff.unknown;
+    list.push_back(std::move(record));
+  }
   return diff;
 }
 

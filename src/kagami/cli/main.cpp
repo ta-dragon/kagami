@@ -8,6 +8,7 @@
 #include "analysis/corpus.h"
 #include "backend/incremental.h"
 #include "cli/analyze.h"
+#include "cli/database.h"
 #include "cli/report.h"
 #include "cli/triage.h"
 #include "core/version.h"
@@ -22,6 +23,7 @@
 #include <clang-c/Index.h>
 #endif
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -83,18 +85,20 @@ void printUsage() {
                "\n"
                "Usage:\n"
                "  kagami version\n"
-               "  kagami analyze <DIR> --out <PATH> [--format json|html|sarif]\n"
+               "  kagami analyze <DIR> [--out <PATH>] [--format json|html|sarif]\n"
                "  kagami corpus <DIR> [--jobs N]\n"
-               "  kagami incremental <DIR> --db <PATH> --snapshot <ID>\n"
-               "  kagami report [snapshot-id] --db <PATH> --out <PATH>\n"
+               "  kagami incremental <DIR> --snapshot <ID>\n"
+               "  kagami report [snapshot-id] [--out <PATH>]\n"
                "  kagami snapshot list|show|delete|export ...\n"
                "  kagami diff <BASE...TARGET> [--format table|json]\n"
-               "  kagami triage list|set|log ... --db <PATH>\n"
+               "  kagami triage list|set|log ...\n"
                "  kagami rules list|show|set ...\n"
                "  kagami config show|validate <PATH>\n"
                "  kagami ci <github|jenkins|azure|gitlab>\n"
                "  kagami serve [snapshot-id] [--port <N>] [--once]\n"
                "  kagami parse <file> [options] [clang args...]\n"
+               "\n"
+               "Database (all commands): --db <PATH>, else <--project>/.kagami/kagami.db\n"
                "\n"
                "Options:\n"
                "  --ir          text IR dump (default)\n"
@@ -110,11 +114,16 @@ void printUsage() {
 
 void printAnalyzeUsage() {
   std::cout << "Usage:\n"
-               "  kagami analyze <DIR> --out <PATH> [options]\n"
+               "  kagami analyze <DIR> [options]\n"
                "\n"
                "Options:\n"
                "  --dir <DIR>          scan root (or pass DIR positionally)\n"
-               "  --out <PATH>         exact JSON/HTML/SARIF report path (required)\n"
+               "  --out <PATH>         exact JSON/HTML/SARIF report path\n"
+               "                       (required with --no-store)\n"
+               "  --db <PATH>          database (default: <project>/.kagami/kagami.db)\n"
+               "  --project <DIR>      project root (default: the scan root)\n"
+               "  --snapshot <ID>      snapshot id (default: snap-<UTC time>-<hex>)\n"
+               "  --no-store           do not save a snapshot\n"
                "  --format <FORMAT>    json (default), html, or sarif\n"
                "  --min-integrity <1-4> report integrity filter\n"
                "  --jobs <N>           1=sequential, 0=auto, N=workers (default: 1)\n"
@@ -134,11 +143,11 @@ void printAnalyzeUsage() {
 
 void printIncrementalUsage() {
   std::cout << "Usage:\n"
-               "  kagami incremental <DIR> --db <PATH> --snapshot <ID>\n"
+               "  kagami incremental <DIR> --snapshot <ID>\n"
                "\n"
                "Options:\n"
                "  --dir <DIR>          scan root (or pass DIR positionally)\n"
-               "  --db <PATH>          SQLite store (default :memory:)\n"
+               "  --db <PATH>          database (default: <project>/.kagami/kagami.db)\n"
                "  --snapshot <ID>      incremental snapshot id\n"
                "  --extension <EXT>    additional TU extension (repeatable)\n"
                "  --help, -h           this message\n";
@@ -163,7 +172,8 @@ void printServeUsage() {
                "  --method <GET|PATCH>  once-mode HTTP method (default: GET)\n"
                "  --request-body <JSON> once-mode PATCH JSON body\n"
                "  --request-path <PATH>  once-mode request target (default: /)\n"
-               "  --db <PATH>          SQLite store (default :memory:)\n"
+               "  --db <PATH>          database (default: <project>/.kagami/kagami.db)\n"
+               "  --project <DIR>      project root\n"
                "  --help, -h           this message\n";
 }
 
@@ -280,7 +290,8 @@ bool parseDiffHunkArg(const std::string& text, cli::DiffHunk& hunk, bool functio
 
 int cmdIncremental(int argc, char** argv) {
   backend::IncrementalOptions options;
-  std::string dbPath = ":memory:";
+  std::string dbPath;
+  std::string project;
   auto nextValue = [&](int& i, const std::string& option, std::string& value) {
     if (i + 1 >= argc) {
       std::cerr << "kagami incremental: missing value for " << option << "\n";
@@ -301,6 +312,9 @@ int cmdIncremental(int argc, char** argv) {
         return 3;
     } else if (arg == "--db") {
       if (!nextValue(i, arg, dbPath))
+        return 3;
+    } else if (arg == "--project") {
+      if (!nextValue(i, arg, project))
         return 3;
     } else if (arg == "--snapshot") {
       if (!nextValue(i, arg, options.snapshotId))
@@ -323,9 +337,11 @@ int cmdIncremental(int argc, char** argv) {
   }
 
   backend::Store store;
-  if (!store.open(dbPath)) {
-    std::cerr << "kagami incremental: " << store.error << "\n";
-    return 2;
+  std::string openError;
+  const std::string path = cli::defaultDbPath(dbPath, project, options.dir);
+  if (const int code = cli::openDatabase(store, path, true, openError)) {
+    std::cerr << "kagami incremental: " << openError << "\n";
+    return code;
   }
   auto result = incrementalScan(store, options);
   store.close();
@@ -398,6 +414,9 @@ int cmdCorpus(int argc, char** argv) {
 
 int cmdAnalyze(int argc, char** argv) {
   cli::AnalyzeOptions options;
+  std::string dbPath;
+  std::string project;
+  bool noStore = false;
   auto nextValue = [&](int& i, const std::string& option, std::string& value) {
     if (i + 1 >= argc) {
       std::cerr << "kagami analyze: missing value for " << option << "\n";
@@ -419,6 +438,17 @@ int cmdAnalyze(int argc, char** argv) {
     } else if (arg == "--out") {
       if (!nextValue(i, arg, options.out))
         return 3;
+    } else if (arg == "--db") {
+      if (!nextValue(i, arg, dbPath))
+        return 3;
+    } else if (arg == "--project") {
+      if (!nextValue(i, arg, project))
+        return 3;
+    } else if (arg == "--snapshot") {
+      if (!nextValue(i, arg, options.snapshotId))
+        return 3;
+    } else if (arg == "--no-store") {
+      noStore = true;
     } else if (arg == "--format") {
       if (!nextValue(i, arg, options.format))
         return 3;
@@ -505,14 +535,29 @@ int cmdAnalyze(int argc, char** argv) {
     std::cerr << "kagami analyze: cannot register default checkers\n";
     return 3;
   }
+  if (noStore && !options.snapshotId.empty()) {
+    std::cerr << "kagami analyze: --snapshot and --no-store exclude each other\n";
+    return 3;
+  }
+  const std::string database = cli::defaultDbPath(dbPath, project, options.dir);
+  if (!noStore && !options.dir.empty())
+    options.db = database;
+  std::string settingsError;
+  if (!options.dir.empty() && !cli::applyRuleSettings(database, registry, settingsError)) {
+    std::cerr << "kagami analyze: " << settingsError << "\n";
+    return 2;
+  }
   auto result = cli::analyzeDir(options, registry);
   if (!result.error.empty())
     std::cerr << "kagami analyze: " << result.error << "\n";
   std::cout << result.tuOutput;
-  if (!result.reportPath.empty()) {
+  if (!result.snapshotId.empty())
+    std::cout << "snapshot: " << result.snapshotId << "\n";
+  if (result.completed) {
     std::cout << "analyze: " << result.functionsAnalyzed << " functions, " << result.defectsReported
-              << " defects reported, " << result.defectsFiltered << " filtered\n"
-              << "report: " << result.reportPath << "\n";
+              << " defects reported, " << result.defectsFiltered << " filtered\n";
+    if (!result.reportPath.empty())
+      std::cout << "report: " << result.reportPath << "\n";
     if (!result.diffOutput.empty())
       std::cout << result.diffOutput;
     if (!result.gateOutput.empty())
@@ -572,18 +617,20 @@ void printTriageUsage() {
                "  kagami triage log <DEFECT-ID>\n"
                "\n"
                "Common v0 options:\n"
-               "  --db <PATH>          SQLite store (default :memory:)\n"
+               "  --db <PATH>          database (default: <project>/.kagami/kagami.db)\n"
+               "  --project <DIR>      project root\n"
                "  --help, -h           this message\n";
 }
 
 void printStoreUsage() {
   std::cout << "Usage:\n"
-               "  kagami report [snapshot-id] --db <PATH> --out <PATH>\n"
+               "  kagami report [snapshot-id|latest] [--out <PATH>]\n"
                "  kagami snapshot list|show|delete|export ...\n"
                "  kagami diff <BASE...TARGET> [--format table|json]\n"
                "\n"
                "Common v0 options:\n"
-               "  --db <PATH>          SQLite store (default :memory:)\n"
+               "  --db <PATH>          database (default: <project>/.kagami/kagami.db)\n"
+               "  --project <DIR>      project root\n"
                "  --out <PATH>         exact output file; empty means stdout\n"
                "  --format <FORMAT>    report: html|json|sarif; diff: table|json\n"
                "  --help, -h           this message\n";
@@ -591,7 +638,8 @@ void printStoreUsage() {
 
 int cmdReport(int argc, char** argv) {
   cli::ReportCliOptions options;
-  std::string dbPath = ":memory:";
+  std::string dbPath;
+  std::string project;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--help" || arg == "-h") {
@@ -600,6 +648,9 @@ int cmdReport(int argc, char** argv) {
     }
     if (arg == "--db") {
       if (!nextArg(i, argc, argv, arg, dbPath))
+        return 3;
+    } else if (arg == "--project") {
+      if (!nextArg(i, argc, argv, arg, project))
         return 3;
     } else if (arg == "--format") {
       if (!nextArg(i, argc, argv, arg, options.format))
@@ -626,9 +677,11 @@ int cmdReport(int argc, char** argv) {
   }
 
   backend::Store store;
-  if (!store.open(dbPath)) {
-    std::cerr << "kagami report: " << store.error << "\n";
-    return 2;
+  std::string openError;
+  if (const int code =
+          cli::openDatabase(store, cli::defaultDbPath(dbPath, project), false, openError)) {
+    std::cerr << "kagami report: " << openError << "\n";
+    return code;
   }
   auto result = cli::report(store, options);
   store.close();
@@ -650,7 +703,8 @@ int cmdSnapshot(int argc, char** argv) {
   }
   cli::SnapshotCliOptions options;
   options.command = argv[2];
-  std::string dbPath = ":memory:";
+  std::string dbPath;
+  std::string project;
   for (int i = 3; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--help" || arg == "-h") {
@@ -659,6 +713,9 @@ int cmdSnapshot(int argc, char** argv) {
     }
     if (arg == "--db") {
       if (!nextArg(i, argc, argv, arg, dbPath))
+        return 3;
+    } else if (arg == "--project") {
+      if (!nextArg(i, argc, argv, arg, project))
         return 3;
     } else if (arg == "--json") {
       options.json = true;
@@ -695,9 +752,11 @@ int cmdSnapshot(int argc, char** argv) {
   }
 
   backend::Store store;
-  if (!store.open(dbPath)) {
-    std::cerr << "kagami snapshot: " << store.error << "\n";
-    return 2;
+  std::string openError;
+  if (const int code =
+          cli::openDatabase(store, cli::defaultDbPath(dbPath, project), false, openError)) {
+    std::cerr << "kagami snapshot: " << openError << "\n";
+    return code;
   }
   auto result = cli::snapshot(store, options);
   store.close();
@@ -740,7 +799,8 @@ int cmdDiff(int argc, char** argv) {
   options.base = spec.substr(0, separator);
   options.target = spec.substr(separator + separatorSize);
 
-  std::string dbPath = ":memory:";
+  std::string dbPath;
+  std::string project;
   for (int i = 3; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--help" || arg == "-h") {
@@ -749,6 +809,9 @@ int cmdDiff(int argc, char** argv) {
     }
     if (arg == "--db") {
       if (!nextArg(i, argc, argv, arg, dbPath))
+        return 3;
+    } else if (arg == "--project") {
+      if (!nextArg(i, argc, argv, arg, project))
         return 3;
     } else if (arg == "--format") {
       if (!nextArg(i, argc, argv, arg, options.format))
@@ -763,9 +826,11 @@ int cmdDiff(int argc, char** argv) {
   }
 
   backend::Store store;
-  if (!store.open(dbPath)) {
-    std::cerr << "kagami diff: " << store.error << "\n";
-    return 2;
+  std::string openError;
+  if (const int code =
+          cli::openDatabase(store, cli::defaultDbPath(dbPath, project), false, openError)) {
+    std::cerr << "kagami diff: " << openError << "\n";
+    return code;
   }
   auto result = cli::diff(store, options);
   store.close();
@@ -792,7 +857,8 @@ int cmdTriage(int argc, char** argv) {
   }
   cli::TriageOptions options;
   options.command = command;
-  std::string dbPath = ":memory:";
+  std::string dbPath;
+  std::string project;
   for (int i = 3; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--help" || arg == "-h") {
@@ -801,6 +867,9 @@ int cmdTriage(int argc, char** argv) {
     }
     if (arg == "--db") {
       if (!nextArg(i, argc, argv, arg, dbPath))
+        return 3;
+    } else if (arg == "--project") {
+      if (!nextArg(i, argc, argv, arg, project))
         return 3;
     } else if (arg == "--state") {
       if (!nextArg(i, argc, argv, arg, options.state))
@@ -831,9 +900,11 @@ int cmdTriage(int argc, char** argv) {
   }
 
   backend::Store store;
-  if (!store.open(dbPath)) {
-    std::cerr << "kagami triage: " << store.error << "\n";
-    return 2;
+  std::string openError;
+  if (const int code =
+          cli::openDatabase(store, cli::defaultDbPath(dbPath, project), false, openError)) {
+    std::cerr << "kagami triage: " << openError << "\n";
+    return code;
   }
   auto result = cli::triage(store, options);
   store.close();
@@ -859,6 +930,8 @@ int cmdRules(int argc, char** argv) {
   }
   cli::RulesOptions options;
   options.command = command;
+  std::string dbPath;
+  std::string project;
   analysis::CheckerRegistry registry;
   if (!cli::registerDefaultCheckers(registry)) {
     std::cerr << "kagami rules: cannot register default checkers\n";
@@ -873,7 +946,13 @@ int cmdRules(int argc, char** argv) {
                    "  kagami rules set <ID> --enabled=true|false\n";
       return 0;
     }
-    if (arg == "--kind") {
+    if (arg == "--db") {
+      if (!nextArg(i, argc, argv, arg, dbPath))
+        return 3;
+    } else if (arg == "--project") {
+      if (!nextArg(i, argc, argv, arg, project))
+        return 3;
+    } else if (arg == "--kind") {
       if (!nextArg(i, argc, argv, arg, options.kind))
         return 3;
     } else if (arg == "--pack") {
@@ -929,7 +1008,28 @@ int cmdRules(int argc, char** argv) {
     }
   }
 
+  const std::string database = cli::defaultDbPath(dbPath, project);
+  std::string dbError;
+  if (!cli::applyRuleSettings(database, registry, dbError)) {
+    std::cerr << "kagami rules: " << dbError << "\n";
+    return 2;
+  }
   auto result = cli::rules(registry, options);
+  if (result.exitCode == 0 && options.command == "set") {
+    if (database == ":memory:") {
+      std::cerr << "kagami rules: cannot persist the setting in :memory:\n";
+      return 3;
+    }
+    backend::Store store;
+    if (const int code = cli::openDatabase(store, database, true, dbError)) {
+      std::cerr << "kagami rules: " << dbError << "\n";
+      return code;
+    }
+    if (!store.setRuleEnabled(options.id, options.enabled == 1)) {
+      std::cerr << "kagami rules: " << store.error << "\n";
+      return 2;
+    }
+  }
   if (!result.error.empty())
     std::cerr << "kagami rules: " << result.error << "\n";
   if (result.exitCode == 0)
@@ -990,7 +1090,8 @@ int cmdConfig(int argc, char** argv) {
 
 int cmdServe(int argc, char** argv) {
   dashboard::ServeOptions options;
-  std::string dbPath = ":memory:";
+  std::string dbPath;
+  std::string project;
   for (int i = 2; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--help" || arg == "-h") {
@@ -1023,6 +1124,9 @@ int cmdServe(int argc, char** argv) {
     } else if (arg == "--db") {
       if (!nextArg(i, argc, argv, arg, dbPath))
         return 3;
+    } else if (arg == "--project") {
+      if (!nextArg(i, argc, argv, arg, project))
+        return 3;
     } else if (!arg.empty() && arg[0] != '-' && options.snapshotId.empty()) {
       options.snapshotId = arg;
     } else {
@@ -1032,14 +1136,30 @@ int cmdServe(int argc, char** argv) {
   }
 
   backend::Store store;
-  if (!store.open(dbPath)) {
-    std::cerr << "kagami serve: " << store.error << "\n";
-    return 2;
+  std::string openError;
+  const std::string database = cli::defaultDbPath(dbPath, project);
+  if (const int code = cli::openDatabase(store, database, false, openError)) {
+    std::cerr << "kagami serve: " << openError << "\n";
+    return code;
+  }
+  if (!options.snapshotId.empty()) {
+    const std::string id =
+        options.snapshotId == "latest" ? store.latestSnapshotId() : options.snapshotId;
+    const auto ids = store.snapshotHistory();
+    if (std::find(ids.begin(), ids.end(), id) == ids.end()) {
+      std::cerr << "kagami serve: snapshot not found: " << options.snapshotId << "\n";
+      return 3;
+    }
+    options.snapshotId = id;
   }
   analysis::CheckerRegistry registry;
   if (!cli::registerDefaultCheckers(registry)) {
     std::cerr << "kagami serve: cannot register default checkers\n";
     store.close();
+    return 2;
+  }
+  if (!cli::applyRuleSettings(database, registry, openError)) {
+    std::cerr << "kagami serve: " << openError << "\n";
     return 2;
   }
   auto result = dashboard::serve(store, registry, options);

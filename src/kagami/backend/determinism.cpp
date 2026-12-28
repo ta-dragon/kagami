@@ -52,10 +52,8 @@ std::string canonicalDefect(const DefectRecord& record) {
   appendField(out, record.impact);
   appendField(out, "state");
   appendField(out, record.state);
-  appendField(out, "occurrenceCount");
-  appendField(out, std::to_string(record.occurrenceCount));
-  // record.id/snapshotId/firstSnapshotId/lastSnapshotId are run-local DB
-  // identity, not semantic analysis content, and are deliberately absent.
+  // record.id/snapshotId/firstSnapshotId/lastSnapshotId/occurrenceCount are
+  // DB identity and history, not analysis content, and are deliberately absent.
   return out;
 }
 

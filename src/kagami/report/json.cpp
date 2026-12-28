@@ -172,6 +172,14 @@ Report makeReport(backend::Store& store, const ReportOptions& options) {
   }
   if (anyFlat)
     out.results.push_back(std::move(flat));
+  for (backend::CompilationUnitRecord& unit : store.listUnitDetails(options.snapshotId)) {
+    if (unit.status != core::TuStatus::Complete)
+      out.incompleteTus.push_back({unit.sourcePath, unit.status, std::move(unit.diagnostics)});
+  }
+  if (!store.error.empty()) {
+    out.error = store.error;
+    return out;
+  }
   canonicalizeReport(out);
   return out;
 }

@@ -63,20 +63,20 @@ bool updateTriage(backend::Store& store, const backend::DefectRecord& row,
     store.error = saved;
   };
 
-  std::string where;
-  if (!row.id.empty())
-    where = "id=" + sqlLiteral(row.id);
-  else if (!row.fingerprint.empty())
-    where = "fingerprint=" + sqlLiteral(row.fingerprint);
-  else {
+  // The state belongs to the issue (fingerprint), so it reaches later snapshots.
+  bool updated = false;
+  if (!row.fingerprint.empty()) {
+    updated = store.setIssueState(row.fingerprint, options.state);
+  } else if (!row.id.empty()) {
+    const std::string update =
+        "UPDATE defect SET state=" + sqlLiteral(options.state) + " WHERE id=" + sqlLiteral(row.id);
+    updated = store.execute(update.c_str());
+  } else {
     error = "defect has no stable id";
     rollback();
     return false;
   }
-
-  const std::string update =
-      "UPDATE defect SET state=" + sqlLiteral(options.state) + " WHERE " + where;
-  if (!store.execute(update.c_str())) {
+  if (!updated) {
     error = store.error;
     rollback();
     return false;
@@ -125,7 +125,7 @@ TriageResult triage(backend::Store& store, const TriageOptions& options) {
       return out;
     }
     store.error.clear();
-    auto rows = store.listDefects();
+    auto rows = store.latestOccurrences(store.listDefects());
     if (!store.error.empty()) {
       out.exitCode = 2;
       out.error = store.error;
@@ -160,7 +160,7 @@ TriageResult triage(backend::Store& store, const TriageOptions& options) {
       return out;
     }
     store.error.clear();
-    auto rows = store.listDefects();
+    auto rows = store.latestOccurrences(store.listDefects());
     if (!store.error.empty()) {
       out.exitCode = 2;
       out.error = store.error;
@@ -174,7 +174,7 @@ TriageResult triage(backend::Store& store, const TriageOptions& options) {
       }
     }
     if (!found) {
-      out.exitCode = 2;
+      out.exitCode = 3;
       out.error = "defect not found: " + options.selector;
       return out;
     }
@@ -207,6 +207,21 @@ TriageResult triage(backend::Store& store, const TriageOptions& options) {
     for (const backend::TriageRecord& log : logs) {
       if (log.defectId == options.selector || log.id == options.selector)
         matched.push_back(log);
+    }
+    if (matched.empty()) {
+      const auto rows = store.listDefects();
+      if (!store.error.empty()) {
+        out.exitCode = 2;
+        out.error = store.error;
+        return out;
+      }
+      if (std::none_of(rows.begin(), rows.end(), [&](const auto& row) {
+            return row.id == options.selector || row.fingerprint == options.selector;
+          })) {
+        out.exitCode = 3;
+        out.error = "defect not found: " + options.selector;
+        return out;
+      }
     }
     out.output = "triage logs: " + std::to_string(matched.size()) + "\n";
     for (const backend::TriageRecord& log : matched)

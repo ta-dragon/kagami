@@ -153,10 +153,10 @@ ApiResult patchDefect(backend::Store& store, const ApiOptions& options) {
   auto result = cli::triage(store, triageOptions);
   if (result.exitCode != 0) {
     int status = 500;
-    if (result.exitCode == 3)
-      status = 400;
-    else if (result.error.find("defect not found") != std::string::npos)
+    if (result.error.find("defect not found") != std::string::npos)
       status = 404;
+    else if (result.exitCode == 3)
+      status = 400;
     return failure(result.exitCode, status, result.error);
   }
 
@@ -201,7 +201,7 @@ ApiResult defects(backend::Store& store, const ApiOptions& options) {
     return failure(3, 400, "pack/file/cwe/q filters land later");
 
   store.error.clear();
-  auto rows = store.listDefects();
+  auto rows = store.latestOccurrences(store.listDefects());
   if (!store.error.empty())
     return failure(2, 500, store.error);
 

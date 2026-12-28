@@ -110,52 +110,52 @@ endif()
 
 # T-59/T-62/T-63 executable dispatch: reports, gates, diff filters and usage errors.
 add_test(NAME CliAnalyze.Success
-  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+  COMMAND kagami analyze --no-store ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-success.json
           --format json --jobs 1)
 # T-68 style-only executable smoke: symbolic checkers are excluded.
 add_test(NAME CliAnalyze.StyleOnly
-  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+  COMMAND kagami analyze --no-store ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-style-only.json
           --format json --jobs 1 --style-only)
 set_tests_properties(CliAnalyze.StyleOnly PROPERTIES
   PASS_REGULAR_EXPRESSION "0 defects reported")
 add_test(NAME CliAnalyze.UsageError
-  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+  COMMAND kagami analyze --no-store ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-usage.json
           --format xml --jobs 1)
 set_tests_properties(CliAnalyze.UsageError PROPERTIES WILL_FAIL TRUE)
 add_test(NAME CliAnalyze.GateFailure
-  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+  COMMAND kagami analyze --no-store ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-gate-failure.json
           --format json --jobs 1 --gate-max-defects 0)
 set_tests_properties(CliAnalyze.GateFailure PROPERTIES WILL_FAIL TRUE)
 add_test(NAME CliAnalyze.GateUsageError
-  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+  COMMAND kagami analyze --no-store ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-gate-usage.json
           --format json --jobs 1 --gate-max-defects -2)
 set_tests_properties(CliAnalyze.GateUsageError PROPERTIES WILL_FAIL TRUE)
 add_test(NAME CliAnalyze.DiffSuccess
-  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+  COMMAND kagami analyze --no-store ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-diff-success.json
           --format json --jobs 1 --diff-aware main
           --diff-hunk "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli/kgm_059_bad.c|3|3")
 set_tests_properties(CliAnalyze.DiffSuccess PROPERTIES
   PASS_REGULAR_EXPRESSION "diff-aware: reported=1 filtered=0")
 add_test(NAME CliAnalyze.DiffFunctionSuccess
-  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+  COMMAND kagami analyze --no-store ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-diff-function-success.json
           --format json --jobs 1 --diff-aware-func
           --diff-function "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli/kgm_059_bad.c|bad")
 set_tests_properties(CliAnalyze.DiffFunctionSuccess PROPERTIES
   PASS_REGULAR_EXPRESSION "diff-aware: reported=1 filtered=0")
 add_test(NAME CliAnalyze.DiffUsageError
-  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+  COMMAND kagami analyze --no-store ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-diff-usage.json
           --format json --jobs 1 --diff-aware kagami-no-such-ref)
 set_tests_properties(CliAnalyze.DiffUsageError PROPERTIES WILL_FAIL TRUE)
 add_test(NAME CliAnalyze.DiffFunctionUsageError
-  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
+  COMMAND kagami analyze --no-store ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-diff-function-usage.json
           --format json --jobs 1 --diff-aware-func)
 set_tests_properties(CliAnalyze.DiffFunctionUsageError PROPERTIES WILL_FAIL TRUE)
@@ -174,14 +174,14 @@ set_tests_properties(Corpus.RunSmoke PROPERTIES
 
 # T-67 scan-mode executable smoke: the isolated unused fixture directory.
 add_test(NAME Unused.ScanSmoke
-  COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/p1/unused
+  COMMAND kagami analyze --no-store ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/p1/unused
           --out ${CMAKE_CURRENT_BINARY_DIR}/unused-scan.json
           --format json --jobs 1)
 set_tests_properties(Unused.ScanSmoke PROPERTIES PASS_REGULAR_EXPRESSION "3 defects reported")
 
 # T-65 executable serve smoke: one internal request and a usage error.
 add_test(NAME Serve.Smoke
-  COMMAND kagami serve --port 0 --once --request-path /rules)
+  COMMAND kagami serve --port 0 --once --request-path /rules --db :memory:)
 set_tests_properties(Serve.Smoke PROPERTIES PASS_REGULAR_EXPRESSION "KAGAMI Rules")
 add_test(NAME Serve.UsageError
   COMMAND kagami serve --port 70000 --once)
@@ -198,9 +198,11 @@ add_test(NAME Serve.PatchMethodError
 set_tests_properties(Serve.PatchMethodError PROPERTIES WILL_FAIL TRUE)
 
 # T-60 Store-backed command dispatch smoke tests.
-add_test(NAME CliStore.ReportSuccess
+add_test(NAME CliStore.ReportWithoutSnapshot
   COMMAND kagami report --db :memory: --format json
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-store-report.json)
+set_tests_properties(CliStore.ReportWithoutSnapshot PROPERTIES
+  PASS_REGULAR_EXPRESSION "no snapshot in the database")
 add_test(NAME CliStore.SnapshotList
   COMMAND kagami snapshot list --db :memory: --json)
 add_test(NAME CliStore.DiffUsageError

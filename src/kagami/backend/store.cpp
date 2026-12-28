@@ -4,6 +4,7 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace kagami::backend {
@@ -177,6 +178,33 @@ CREATE TRIGGER IF NOT EXISTS defect_gone AFTER DELETE ON defect BEGIN
   DELETE FROM issue WHERE fingerprint = OLD.fingerprint
     AND NOT EXISTS (SELECT 1 FROM defect WHERE fingerprint = OLD.fingerprint);
 END;
+)SQL";
+
+// T-83, additive: run on every open, so no schema version change.
+const char* kSideSchema = R"SQL(
+CREATE TABLE IF NOT EXISTS issue_state(fingerprint TEXT NOT NULL PRIMARY KEY, state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS unit_info(
+  snapshot_id TEXT NOT NULL,
+  unit_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  includes TEXT,
+  PRIMARY KEY(snapshot_id, unit_id),
+  FOREIGN KEY(snapshot_id, unit_id) REFERENCES compilation_unit(snapshot_id, id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS unit_diagnostic(
+  snapshot_id TEXT NOT NULL,
+  unit_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  severity TEXT,
+  file TEXT,
+  line INTEGER,
+  col INTEGER,
+  message TEXT,
+  PRIMARY KEY(snapshot_id, unit_id, ordinal),
+  FOREIGN KEY(snapshot_id, unit_id) REFERENCES compilation_unit(snapshot_id, id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS rule_setting(checker_id TEXT NOT NULL PRIMARY KEY,
+  enabled INTEGER NOT NULL);
 )SQL";
 
 // v0/v1 -> v2. Rows whose snapshot was never recorded keep their data under an
@@ -369,6 +397,7 @@ bool Store::open(const std::string& path) {
     return false;
   }
   db_ = db;
+  sqlite3_busy_timeout(db_, 10000); // concurrent analyses wait, not fail
   if (!prepareSchema()) {
     const std::string saved = error;
     close();
@@ -421,7 +450,7 @@ bool Store::prepareSchema() {
     if (!execute("COMMIT"))
       return fail();
   }
-  return execute("PRAGMA foreign_keys=ON");
+  return execute(kSideSchema) && execute("PRAGMA foreign_keys=ON");
 }
 
 void Store::close() {
@@ -668,6 +697,181 @@ std::vector<DefectRecord> Store::listDefects(const std::string& snapshotId) {
   if (rc != SQLITE_DONE)
     setDbError(db_, "list defects failed: ", error);
   return rows;
+}
+
+bool Store::insertUnitDetail(const CompilationUnitRecord& record) {
+  if (!db_) {
+    error = "store is not open";
+    return false;
+  }
+  std::string includes;
+  for (const std::string& file : record.includes)
+    includes += file + "\n";
+  Stmt info(db_, "INSERT INTO unit_info(snapshot_id,unit_id,status,includes) VALUES(?,?,?,?)");
+  info.text(record.snapshotId).text(record.id).text(core::tuStatusName(record.status));
+  bool ok = info.text(includes).run();
+  Stmt diagnostic(db_, "INSERT INTO unit_diagnostic(snapshot_id,unit_id,ordinal,severity,file,"
+                       "line,col,message) VALUES(?,?,?,?,?,?,?,?)");
+  int ordinal = 0;
+  for (const core::TuDiagnostic& d : record.diagnostics) {
+    diagnostic.text(record.snapshotId).text(record.id).integer(ordinal++).text(d.severity);
+    ok = ok && diagnostic.text(d.file).integer(d.line).integer(d.column).text(d.message).run();
+  }
+  if (!ok)
+    setDbError(db_, "insert unit failed: ", error);
+  return ok;
+}
+
+std::vector<CompilationUnitRecord> Store::listUnitDetails(const std::string& snapshotId) {
+  std::vector<CompilationUnitRecord> rows = listCompilationUnits(snapshotId);
+  if (!db_)
+    return rows;
+  Stmt info(db_, "SELECT status,includes FROM unit_info WHERE snapshot_id=? AND unit_id=?");
+  Stmt diagnostics(db_, "SELECT severity,file,line,col,message FROM unit_diagnostic "
+                        "WHERE snapshot_id=? AND unit_id=? ORDER BY ordinal");
+  for (CompilationUnitRecord& row : rows) {
+    info.rewind();
+    info.text(row.snapshotId).text(row.id);
+    int rc = info.step();
+    if (rc == SQLITE_ROW) {
+      const std::string status = info.column(0);
+      row.status = status == "complete"  ? core::TuStatus::Complete
+                   : status == "partial" ? core::TuStatus::Partial
+                                         : core::TuStatus::Failed;
+      row.includes = split(info.column(1), '\n');
+    }
+    diagnostics.rewind();
+    diagnostics.text(row.snapshotId).text(row.id);
+    while (rc != SQLITE_ERROR && (rc = diagnostics.step()) == SQLITE_ROW)
+      row.diagnostics.push_back({diagnostics.column(0), diagnostics.column(1),
+                                 diagnostics.columnInt(2), diagnostics.columnInt(3),
+                                 diagnostics.column(4)});
+    if (rc != SQLITE_DONE) {
+      setDbError(db_, "list units failed: ", error);
+      break;
+    }
+  }
+  return rows;
+}
+
+std::vector<std::string> Store::snapshotHistory() {
+  std::vector<std::string> ids;
+  if (!db_) {
+    error = "store is not open";
+    return ids;
+  }
+  Stmt stmt(db_, "SELECT id FROM snapshot ORDER BY rowid");
+  int rc = SQLITE_OK;
+  while ((rc = stmt.step()) == SQLITE_ROW)
+    ids.push_back(stmt.column(0));
+  if (rc != SQLITE_DONE)
+    setDbError(db_, "list snapshots failed: ", error);
+  return ids;
+}
+
+std::string Store::latestSnapshotId() {
+  if (!db_) {
+    error = "store is not open";
+    return "";
+  }
+  Stmt stmt(db_, "SELECT s.id FROM snapshot s WHERE IFNULL(s.stats_json,'')<>'' "
+                 "OR NOT EXISTS (SELECT 1 FROM compilation_unit c WHERE c.snapshot_id=s.id) "
+                 "OR EXISTS (SELECT 1 FROM \"function\" f WHERE f.snapshot_id=s.id) "
+                 "OR EXISTS (SELECT 1 FROM defect d WHERE d.snapshot_id=s.id) "
+                 "ORDER BY s.rowid DESC LIMIT 1");
+  const int rc = stmt.step();
+  if (rc == SQLITE_ROW)
+    return stmt.column(0);
+  if (rc != SQLITE_DONE)
+    setDbError(db_, "latest snapshot failed: ", error);
+  return "";
+}
+
+std::vector<DefectRecord> Store::latestOccurrences(std::vector<DefectRecord> rows) {
+  std::map<std::string, size_t> age;
+  for (const std::string& id : snapshotHistory())
+    age.emplace(id, age.size());
+  std::map<std::pair<std::string, std::string>, size_t> newest;
+  for (const DefectRecord& row : rows) {
+    size_t& best = newest[{row.id, row.fingerprint}];
+    best = std::max(best, age[row.snapshotId]);
+  }
+  std::vector<DefectRecord> out;
+  for (DefectRecord& row : rows) {
+    if (age[row.snapshotId] == newest[{row.id, row.fingerprint}])
+      out.push_back(std::move(row));
+  }
+  return out;
+}
+
+bool Store::carryIssueHistory(DefectRecord& record) {
+  if (!db_) {
+    error = "store is not open";
+    return false;
+  }
+  if (record.fingerprint.empty())
+    return true;
+  Stmt prior(db_, "SELECT d.first_snapshot_id,d.state,(SELECT COUNT(DISTINCT snapshot_id) FROM "
+                  "defect WHERE fingerprint=?1 AND snapshot_id<>?2) FROM defect d JOIN snapshot s "
+                  "ON s.id=d.snapshot_id WHERE d.fingerprint=?1 AND d.snapshot_id<>?2 "
+                  "ORDER BY s.rowid DESC LIMIT 1");
+  prior.text(record.fingerprint).text(record.snapshotId);
+  int rc = prior.step();
+  if (rc == SQLITE_ROW) {
+    if (!prior.column(0).empty())
+      record.firstSnapshotId = prior.column(0);
+    record.state = prior.column(1);
+    record.occurrenceCount = prior.columnInt(2) + 1;
+  }
+  Stmt state(db_, "SELECT state FROM issue_state WHERE fingerprint=?");
+  if (rc != SQLITE_ERROR)
+    rc = state.text(record.fingerprint).step();
+  if (rc == SQLITE_ROW)
+    record.state = state.column(0);
+  if (rc == SQLITE_ROW || rc == SQLITE_DONE)
+    return true;
+  setDbError(db_, "issue history failed: ", error);
+  return false;
+}
+
+bool Store::setIssueState(const std::string& fingerprint, const std::string& state) {
+  if (!db_) {
+    error = "store is not open";
+    return false;
+  }
+  Stmt issue(db_, "INSERT OR REPLACE INTO issue_state(fingerprint,state) VALUES(?,?)");
+  Stmt rows(db_, "UPDATE defect SET state=? WHERE fingerprint=?");
+  if (issue.text(fingerprint).text(state).run() && rows.text(state).text(fingerprint).run())
+    return true;
+  setDbError(db_, "set issue state failed: ", error);
+  return false;
+}
+
+bool Store::setRuleEnabled(const std::string& checkerId, bool enabled) {
+  if (!db_) {
+    error = "store is not open";
+    return false;
+  }
+  Stmt stmt(db_, "INSERT OR REPLACE INTO rule_setting(checker_id,enabled) VALUES(?,?)");
+  if (stmt.text(checkerId).integer(enabled ? 1 : 0).run())
+    return true;
+  setDbError(db_, "set rule failed: ", error);
+  return false;
+}
+
+std::map<std::string, bool> Store::ruleSettings() {
+  std::map<std::string, bool> out;
+  if (!db_) {
+    error = "store is not open";
+    return out;
+  }
+  Stmt stmt(db_, "SELECT checker_id,enabled FROM rule_setting ORDER BY checker_id");
+  int rc = SQLITE_OK;
+  while ((rc = stmt.step()) == SQLITE_ROW)
+    out[stmt.column(0)] = stmt.columnInt(1) != 0;
+  if (rc != SQLITE_DONE)
+    setDbError(db_, "list rules failed: ", error);
+  return out;
 }
 
 bool Store::insertTriageLog(const TriageRecord& record) {

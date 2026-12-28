@@ -107,27 +107,35 @@ std::string defectJson(const backend::DefectRecord& row) {
   return "{" + body + "}";
 }
 
+/// The diff groups in output order.
+std::vector<std::pair<const char*, const std::vector<backend::DefectRecord>*>>
+diffGroups(const backend::SnapshotDiff& diff) {
+  return {{"added", &diff.added},
+          {"fixed", &diff.fixed},
+          {"unchanged", &diff.unchanged},
+          {"unknown", &diff.unknown}};
+}
+
 std::string diffJson(const backend::SnapshotDiff& diff) {
-  std::vector<std::string> added;
-  std::vector<std::string> fixed;
-  for (const backend::DefectRecord& row : diff.added)
-    added.push_back(defectJson(row));
-  for (const backend::DefectRecord& row : diff.fixed)
-    fixed.push_back(defectJson(row));
   std::string body;
   bool first = true;
-  rawField(body, "added", jsonArray(added), first);
-  rawField(body, "fixed", jsonArray(fixed), first);
+  for (const auto& [name, rows] : diffGroups(diff)) {
+    std::vector<std::string> documents;
+    for (const backend::DefectRecord& row : *rows)
+      documents.push_back(defectJson(row));
+    rawField(body, name, jsonArray(documents), first);
+  }
   return "{" + body + "}";
 }
 
 std::string diffTable(const backend::SnapshotDiff& diff) {
-  std::string out = "added: " + std::to_string(diff.added.size()) + "\n";
-  for (const backend::DefectRecord& row : diff.added)
-    out += "added\t" + row.id + "\t" + row.fingerprint + "\t" + row.checkerId + "\n";
-  out += "fixed: " + std::to_string(diff.fixed.size()) + "\n";
-  for (const backend::DefectRecord& row : diff.fixed)
-    out += "fixed\t" + row.id + "\t" + row.fingerprint + "\t" + row.checkerId + "\n";
+  std::string out;
+  for (const auto& [name, rows] : diffGroups(diff)) {
+    out += std::string(name) + ": " + std::to_string(rows->size()) + "\n";
+    for (const backend::DefectRecord& row : *rows)
+      out +=
+          std::string(name) + "\t" + row.id + "\t" + row.fingerprint + "\t" + row.checkerId + "\n";
+  }
   return out;
 }
 
@@ -203,6 +211,18 @@ bool writeText(const std::string& path, const std::string& text, std::string& er
   return true;
 }
 
+/// "latest" names the newest analyzed snapshot; other ids are kept.
+std::string resolveId(backend::Store& store, const std::string& id) {
+  if (id != "latest")
+    return id;
+  const std::string latest = store.latestSnapshotId();
+  return latest.empty() ? id : latest;
+}
+
+bool hasSnapshot(const std::vector<backend::SnapshotRecord>& rows, const std::string& id) {
+  return std::any_of(rows.begin(), rows.end(), [&](const auto& row) { return row.id == id; });
+}
+
 } // namespace
 
 ReportCliResult report(backend::Store& store, const ReportCliOptions& options) {
@@ -220,7 +240,22 @@ ReportCliResult report(backend::Store& store, const ReportCliOptions& options) {
 
   kagami::report::ReportOptions reportOptions;
   reportOptions.minIntegrity = options.minIntegrity;
-  reportOptions.snapshotId = options.snapshotId;
+  store.error.clear();
+  reportOptions.snapshotId =
+      resolveId(store, options.snapshotId.empty() ? "latest" : options.snapshotId);
+  const auto snapshots = store.listSnapshots();
+  if (!store.error.empty()) {
+    out.exitCode = 2;
+    out.error = store.error;
+    return out;
+  }
+  if (!hasSnapshot(snapshots, reportOptions.snapshotId)) {
+    out.exitCode = 3;
+    out.error = reportOptions.snapshotId == "latest"
+                    ? std::string("no snapshot in the database; run `kagami analyze` first")
+                    : "snapshot not found: " + reportOptions.snapshotId;
+    return out;
+  }
   auto report = kagami::report::makeReport(store, reportOptions);
   out.defectsReported = report.defectsReported;
   out.defectsFiltered = report.defectsFiltered;
@@ -313,8 +348,9 @@ SnapshotCliResult snapshot(backend::Store& store, const SnapshotCliOptions& opti
       out.error = store.error;
       return out;
     }
+    const std::string id = resolveId(store, options.id);
     for (const backend::SnapshotRecord& row : rows) {
-      if (row.id != options.id)
+      if (row.id != id)
         continue;
       if (options.json)
         out.output = snapshotJson(row);
@@ -322,7 +358,7 @@ SnapshotCliResult snapshot(backend::Store& store, const SnapshotCliOptions& opti
         out.output = row.id + "\t" + row.project + "\t" + row.createdAt + "\n";
       return out;
     }
-    out.exitCode = 2;
+    out.exitCode = 3;
     out.error = "snapshot not found: " + options.id;
     return out;
   }
@@ -333,7 +369,23 @@ SnapshotCliResult snapshot(backend::Store& store, const SnapshotCliOptions& opti
       out.error = "snapshot id required";
       return out;
     }
-    std::vector<std::string> ids = options.ids;
+    std::vector<std::string> ids;
+    for (const std::string& id : options.ids)
+      ids.push_back(resolveId(store, id));
+    store.error.clear();
+    const auto rows = store.listSnapshots();
+    if (!store.error.empty()) {
+      out.exitCode = 2;
+      out.error = store.error;
+      return out;
+    }
+    for (const std::string& id : ids) { // all or nothing
+      if (!hasSnapshot(rows, id)) {
+        out.exitCode = 3;
+        out.error = "snapshot not found: " + id;
+        return out;
+      }
+    }
     std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
     for (const std::string& id : ids) {
@@ -360,15 +412,14 @@ SnapshotCliResult snapshot(backend::Store& store, const SnapshotCliOptions& opti
       out.error = store.error;
       return out;
     }
-    const bool found = std::any_of(rows.begin(), rows.end(),
-                                   [&](const auto& row) { return row.id == options.id; });
-    if (!found) {
-      out.exitCode = 2;
+    const std::string id = resolveId(store, options.id);
+    if (!hasSnapshot(rows, id)) {
+      out.exitCode = 3;
       out.error = "snapshot not found: " + options.id;
       return out;
     }
     kagami::report::ReportOptions reportOptions;
-    reportOptions.snapshotId = options.id;
+    reportOptions.snapshotId = id;
     auto report = kagami::report::makeReport(store, reportOptions);
     if (!report.error.empty()) {
       out.exitCode = 2;
@@ -403,9 +454,11 @@ DiffCliResult diff(backend::Store& store, const DiffCliOptions& options) {
     return out;
   }
 
-  auto compared = backend::compareSnapshots(store, options.base, options.target);
+  store.error.clear();
+  auto compared = backend::compareSnapshots(store, resolveId(store, options.base),
+                                            resolveId(store, options.target));
   if (!compared.error.empty()) {
-    out.exitCode = 2;
+    out.exitCode = compared.error.rfind("snapshot not found", 0) == 0 ? 3 : 2;
     out.error = compared.error;
     return out;
   }

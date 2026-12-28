@@ -17,6 +17,15 @@ CLI・設定ファイル・suppression・レポート形式・SARIF・ダッシ�
 | `--verbose` / `-v` | 段階ログ |
 | `--no-color` | 色分け無効 |
 
+**既定の DB**(全コマンド共通): `--db` があればそれ。なければ `<project>/.kagami/kagami.db`。
+`<project>` は `--project`、なければ `analyze` では解析ディレクトリ、それ以外では `.kagami/` を
+持つ最も近いカレントの祖先、どれもなければカレントディレクトリ。DB を作るのは書き込む
+コマンド(`analyze`・`incremental`・`rules set`)だけで、ほかのコマンドは DB がなければ
+エラー(終了コード 3)になり、ファイルを作らない。`.kagami/` は解析・ハッシュの対象外。
+
+**snapshot ID**: ID を受け取る所では `latest`(最後に解析した snapshot)も使える。
+存在しない snapshot・defect の指定は終了コード 3。
+
 ### 1.1 `kagami build` — ビルド傍受
 
 ```
@@ -59,9 +68,24 @@ kagami analyze [snapshot-id]
   --diff-hunk <FILE|START|END>   行範囲を直接指定(繰り返し可)
   --diff-function <FILE|FUNCTION> 関数を直接指定(繰り返し可)
   --allow-partial          解析できなかった TU があっても終了コード 0/1 にする
+  --out <PATH>             レポートの出力先(--no-store のときは必須)
+  --snapshot <ID>          作成する snapshot の ID(既存・`latest` は終了コード 3)
+  --no-store               snapshot を保存しない
   --header-filter <REGEX>  触发 TU 一致でヘッダ報告を filter
   --warnings-as-errors     指定 glob の checker を error 化(gate 反映)
 ```
+
+**保存**: `analyze` は解析後に snapshot を 1 件、1 トランザクションで保存し、
+`snapshot: <id>` を表示する(生成 ID は `snap-YYYYMMDD-HHMMSS-<hex 4 桁>`、時刻は UTC)。
+内容は関数、defect(位置・イベント・ノート)、TU(状態・診断・include・内容ハッシュ)、
+解析オプション、ツール版、作成時刻。保存するのは絞り込み前の全結果で、
+`--min-integrity` と diff-aware はレポートと gate だけに効く。保存に失敗した場合は
+終了コード 2 で、snapshot は残らない。
+
+**issue の履歴**: 同じ fingerprint の defect は 1 つの issue。最初・最後の snapshot と
+出現回数を snapshot をまたいで持ち、triage の状態は次の snapshot に引き継ぐ。
+同じ内容の解析を繰り返すと、snapshot の canonical hash(出現回数と snapshot ID を含まない)
+は一致する。
 
 **TU の状態**: 各 TU は `complete`(error 診断なし)、`partial`(error 診断あり)、
 `failed`(fatal 診断、AST なし、読み取り不可)のいずれか。`complete` でない TU は
@@ -95,6 +119,8 @@ $ kagami analyze snap-20261224-1830-a1b2 --jobs 16
 ```
 kagami report [snapshot-id]
   --format html|json|sarif|csv|junit   (既定: html)
+  # snapshot-id 省略時は最後に解析した snapshot。無ければ終了コード 3。
+  # --out 省略時は stdout。同じ解析の JSON は analyze --out の出力と一致する。
   --out <DIR>                           (既定: .kagami/reports/<id>)
   --baseline <ID>                       差分レポート
   --pack <pack>                         特定 Pack のみ
@@ -121,7 +147,9 @@ kagami snapshot export <ID> <OUT>  # バンドル(JSON/zip)
 
 ```
 kagami diff <BASE…SNAP> [--format table|json|sarif]
-  # 新規 / 解決 / 状態変化 / 再出現 を一覧化
+  # added / fixed / unchanged / unknown を一覧化(状態変化・再出現は未実装)
+  # unknown: base にだけある defect のうち、その TU(ヘッダなら include する TU の
+  #          どれか)が target で complete でないもの。fixed にはしない。
 ```
 
 ### 1.8 `kagami baseline` — ベースライン
@@ -140,6 +168,9 @@ kagami triage set <DEFECT-ID|fingerprint> --state <STATE> [--comment "..."] [--e
 kagami triage log <DEFECT-ID>
 ```
 
+`list` は issue ごとに最新の出現を 1 行で表示する。`set` の状態は issue に保存し、
+過去と以後の snapshot の同じ fingerprint に反映する。
+
 ### 1.10 `kagami rules` — ルール管理
 
 ```
@@ -149,6 +180,9 @@ kagami rules set <ID> --enabled=false | --impact Low | --integrity 3
 kagami rules pack list|show <PACK>
 kagami rules load <PLUGIN-DYNLIB>    # プラグイン取り込み
 ```
+
+`rules set --enabled=true|false` は DB に保存し、以後の `analyze`・`rules`・`serve` が従う
+(`--db :memory:` は保存できないので終了コード 3)。
 
 ### 1.11 `kagami config` / `kagami metrics`
 

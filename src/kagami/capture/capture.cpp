@@ -75,6 +75,11 @@ ScanResult scanDir(const ScanOptions& opts) {
       continue;
     }
     const auto& entry = *it;
+    // KAGAMI's own data directory is never part of the work list.
+    if (entry.is_directory() && entry.path().filename() == ".kagami") {
+      it.disable_recursion_pending();
+      continue;
+    }
     if (!entry.is_regular_file())
       continue;
     std::string path = core::fromFsPath(entry.path());
