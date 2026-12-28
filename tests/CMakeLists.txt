@@ -1,4 +1,8 @@
+# docs/review/0001 の検出テスト。指摘ごとのファイルを置くだけで対象になる。
+file(GLOB KAGAMI_REVIEW_TESTS CONFIGURE_DEPENDS review/*.cpp)
+
 add_executable(kagami_tests
+  ${KAGAMI_REVIEW_TESTS}
   acceptance_test.cpp
   analysis_test.cpp
   build_test.cpp
@@ -65,7 +69,11 @@ target_link_libraries(kagami_tests PRIVATE
   kagami_core
   GTest::gtest_main)
 
+target_include_directories(kagami_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_dependencies(kagami_tests kagami)
+
 target_compile_definitions(kagami_tests PRIVATE
+  KAGAMI_EXE="$<TARGET_FILE:kagami>"
   KAGAMI_SAMPLES_DIR="${CMAKE_SOURCE_DIR}/samples"
   KAGAMI_P1_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/p1")
 
