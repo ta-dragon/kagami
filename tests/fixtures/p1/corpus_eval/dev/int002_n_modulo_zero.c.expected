@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-002 negative
+# family: modulo-zero
+# reason: the remainder is only computed for a non-zero size.

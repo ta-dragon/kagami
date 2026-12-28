@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-LOG-001 negative
+# family: goto-over
+# reason: the block between goto and label has its own label that is targeted.

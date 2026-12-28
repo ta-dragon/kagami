@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-003 positive
+# family: branch-sets-member
+# reason: the unit member is only set for metric input but is always read.
+KGM-UNINIT-003 9
+allow KGM-UNINIT-001 9

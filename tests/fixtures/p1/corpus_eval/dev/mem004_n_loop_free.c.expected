@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-004 negative
+# family: loop-free
+# reason: the pointer is set to NULL after the first free, so later frees are no-ops.

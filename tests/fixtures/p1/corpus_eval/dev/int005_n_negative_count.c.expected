@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-005 negative
+# family: negative-count
+# reason: a negative request is turned into a left shift with a positive count.

@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-002 positive
+# family: heap-negative
+# reason: element -2 of a heap block is written.
+KGM-BUF-002 12

@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-003 positive
+# family: member-cleared
+# reason: s->buf is assigned NULL and then written through.
+KGM-NUL-003 9
+allow KGM-NUL-001 9

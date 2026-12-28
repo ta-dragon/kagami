@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-LOG-005 negative
+# family: member-self
+# reason: both fields are copied from the source object.

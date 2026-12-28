@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-002 positive
+# family: local-lookup
+# reason: find_user returns NULL for an unknown id and the caller does not test it.
+KGM-NUL-002 17
+allow KGM-NUL-001 17

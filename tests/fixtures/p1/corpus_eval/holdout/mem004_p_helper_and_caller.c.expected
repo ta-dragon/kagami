@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-004 positive
+# family: helper-and-caller
+# reason: the callee takes and frees the block and the caller frees it too.
+KGM-MEM-004 20
+allow KGM-MEM-003 20

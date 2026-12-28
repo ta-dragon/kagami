@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-002 positive
+# family: not-found-sentinel
+# reason: index_of returns -1 and the caller indexes with it on that path.
+KGM-BUF-002 15

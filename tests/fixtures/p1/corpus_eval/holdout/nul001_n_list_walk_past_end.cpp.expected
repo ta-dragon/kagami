@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-001 negative
+# family: list-walk-past-end
+# reason: the loop keeps cur on the last non-null node.

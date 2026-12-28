@@ -1,0 +1,9 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-005 positive
+# family: negated-test
+# reason: !name evaluates an indeterminate pointer before the assignment below.
+KGM-NUL-005 6
+allow KGM-UNINIT-001 6
+allow KGM-UNINIT-002 6

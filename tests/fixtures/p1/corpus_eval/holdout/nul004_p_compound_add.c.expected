@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-004 positive
+# family: compound-add
+# reason: the NULL branch is taken and then advanced with +=.
+KGM-NUL-004 6

@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-001 positive
+# family: guarded-large-branch
+# reason: on the branch x > 100000 the product x * 100000 exceeds INT_MAX.
+KGM-INT-001 4

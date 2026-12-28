@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-003 positive
+# family: realloc-stale
+# reason: the old pointer is used after realloc has succeeded and possibly moved the block.
+KGM-MEM-003 12

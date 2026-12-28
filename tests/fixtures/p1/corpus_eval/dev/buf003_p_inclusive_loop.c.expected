@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-003 positive
+# family: inclusive-loop
+# reason: i <= 10 writes one past a 10 element array.
+KGM-BUF-003 5
+allow KGM-BUF-001 5

@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-006 negative
+# family: free-null-check
+# reason: the test happens before the pointer is released and nulled.

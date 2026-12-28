@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-003 positive
+# family: out-param-zeroed
+# reason: the helper stores nullptr through the reference and the caller reads through it.
+KGM-NUL-003 13
+allow KGM-NUL-001 13

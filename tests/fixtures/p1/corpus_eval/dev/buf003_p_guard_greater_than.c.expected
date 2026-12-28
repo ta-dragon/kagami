@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-003 positive
+# family: guard-greater-than
+# reason: the guard rejects only indices above 64, admitting 64 itself.
+KGM-BUF-003 7
+allow KGM-BUF-001 7

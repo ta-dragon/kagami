@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-002 negative
+# family: heap-negative
+# reason: a hidden header is allocated, so index -1 from the user pointer is valid.

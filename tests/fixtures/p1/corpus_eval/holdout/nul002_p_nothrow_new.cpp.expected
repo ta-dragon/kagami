@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-002 positive
+# family: nothrow-new
+# reason: new(nothrow) can return null and the result is used unchecked.
+KGM-NUL-002 14
+allow KGM-NUL-001 14

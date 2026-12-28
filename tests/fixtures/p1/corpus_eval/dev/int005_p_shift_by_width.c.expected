@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-005 positive
+# family: shift-by-width
+# reason: shifting a 32 bit int by 32 is undefined.
+KGM-INT-005 5

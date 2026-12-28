@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-001 negative
+# family: accumulate-loop
+# reason: four additions of one thousand stay small.

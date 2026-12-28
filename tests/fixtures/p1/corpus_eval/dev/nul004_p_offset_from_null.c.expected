@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-004 positive
+# family: offset-from-null
+# reason: arithmetic is performed on a pointer that is certainly NULL.
+KGM-NUL-004 6

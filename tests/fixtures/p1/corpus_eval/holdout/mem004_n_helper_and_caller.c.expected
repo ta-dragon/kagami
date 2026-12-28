@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-004 negative
+# family: helper-and-caller
+# reason: the callee only reads, so the caller's free is the only one.

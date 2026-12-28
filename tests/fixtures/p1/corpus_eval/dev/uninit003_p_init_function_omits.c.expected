@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-003 positive
+# family: init-function-omits
+# reason: the init function sets id but not retries, which is then read.
+KGM-UNINIT-003 12
+allow KGM-UNINIT-001 12

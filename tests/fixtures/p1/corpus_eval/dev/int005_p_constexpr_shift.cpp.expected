@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-005 positive
+# family: constexpr-shift
+# reason: a template argument of 35 is used as a shift count.
+KGM-INT-005 6

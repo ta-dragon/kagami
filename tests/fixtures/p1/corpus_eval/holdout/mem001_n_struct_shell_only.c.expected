@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-001 negative
+# family: struct-shell-only
+# reason: the member is freed before the owning struct.

@@ -1,0 +1,9 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-005 positive
+# family: check-precedes-alloc
+# reason: the failure check runs on the indeterminate pointer and the allocation comes after it.
+KGM-NUL-005 10
+allow KGM-UNINIT-001 10
+allow KGM-UNINIT-002 10

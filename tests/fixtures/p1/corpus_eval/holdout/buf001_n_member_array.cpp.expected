@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-001 negative
+# family: member-array
+# reason: the write index is reduced modulo the array size.

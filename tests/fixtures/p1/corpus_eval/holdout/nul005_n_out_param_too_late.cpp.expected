@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-005 negative
+# family: out-param-too-late
+# reason: the out-parameter is filled before it is tested.

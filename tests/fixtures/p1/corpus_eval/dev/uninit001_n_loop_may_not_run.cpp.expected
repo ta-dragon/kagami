@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-001 negative
+# family: loop-may-not-run
+# reason: an empty input returns early, so the loop runs at least once.

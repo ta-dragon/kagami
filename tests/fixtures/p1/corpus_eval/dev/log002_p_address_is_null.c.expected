@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-LOG-002 positive
+# family: address-is-null
+# reason: the address of a local is never NULL.
+KGM-LOG-002 7
+allow KGM-LOG-001 8

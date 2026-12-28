@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-002 positive
+# family: literal-zero-variable
+# reason: the divisor is the constant zero.
+KGM-INT-002 4

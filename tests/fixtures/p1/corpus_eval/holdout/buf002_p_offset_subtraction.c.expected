@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-002 positive
+# family: offset-subtraction
+# reason: the guard admits i from 0 and the access uses i - 4.
+KGM-BUF-002 8

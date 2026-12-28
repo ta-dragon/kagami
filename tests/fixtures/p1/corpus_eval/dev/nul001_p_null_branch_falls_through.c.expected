@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-001 positive
+# family: null-branch-falls-through
+# reason: the NULL branch only counts the error and falls through to the dereference.
+KGM-NUL-001 11

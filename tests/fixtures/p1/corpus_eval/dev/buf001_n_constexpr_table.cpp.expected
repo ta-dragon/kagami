@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-001 negative
+# family: constexpr-table
+# reason: each table is walked with its own constant.

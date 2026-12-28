@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-003 positive
+# family: shift-right
+# reason: the shift loop writes element 8 of an 8 element array on its first iteration.
+KGM-BUF-003 5
+allow KGM-BUF-001 5

@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-002 positive
+# family: reverse-scan
+# reason: when no space exists the scan reads before the first character.
+KGM-BUF-002 5

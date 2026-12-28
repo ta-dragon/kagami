@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-003 positive
+# family: wide-to-int
+# reason: five billion does not fit in int.
+KGM-INT-003 4

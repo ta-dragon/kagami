@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-005 negative
+# family: enum-width
+# reason: the operand is 64 bit so a count of 48 is valid.

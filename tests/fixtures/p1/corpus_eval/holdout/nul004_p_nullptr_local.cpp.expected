@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-004 positive
+# family: nullptr-local
+# reason: decrementing a null pointer is arithmetic on NULL.
+KGM-NUL-004 7

@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-001 negative
+# family: accumulator
+# reason: the first element initialises the accumulator before the loop.

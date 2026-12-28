@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-006 negative
+# family: ctor-local
+# reason: the path is taken from the object before the check.

@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-002 negative
+# family: empty-string-trim
+# reason: the length is checked before looking at the last character.

@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-002 positive
+# family: modulo-capacity
+# reason: the ring capacity is zero so the remainder divides by zero.
+KGM-INT-002 5

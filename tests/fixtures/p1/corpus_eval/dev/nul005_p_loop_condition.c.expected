@@ -1,0 +1,10 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-005 positive
+# family: loop-condition
+# reason: the loop condition tests the cursor before it has any value.
+KGM-NUL-005 9
+allow KGM-UNINIT-001 9
+allow KGM-UNINIT-002 9
+allow KGM-LOG-001 11

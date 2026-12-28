@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-004 positive
+# family: loop-free
+# reason: the same pointer is freed on every iteration.
+KGM-MEM-004 10
+allow KGM-MEM-003 10

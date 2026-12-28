@@ -1,0 +1,10 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-002 positive
+# family: stream-open
+# reason: fopen can fail and the stream is used without a test.
+KGM-NUL-002 16
+allow KGM-NUL-001 16
+allow KGM-NUL-001 17
+allow KGM-NUL-002 17

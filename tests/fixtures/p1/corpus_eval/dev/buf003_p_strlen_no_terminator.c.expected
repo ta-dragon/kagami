@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-003 positive
+# family: strlen-no-terminator
+# reason: the allocation lacks room for the terminator that strcpy writes.
+KGM-BUF-003 20
+allow KGM-BUF-001 20

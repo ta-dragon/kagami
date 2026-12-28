@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-002 positive
+# family: environment
+# reason: getenv returns NULL for an unset variable and its result is indexed.
+KGM-NUL-002 14
+allow KGM-NUL-001 14
