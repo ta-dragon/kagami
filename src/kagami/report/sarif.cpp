@@ -280,7 +280,7 @@ std::string resultJson(const analysis::Defect& defect) {
   }
 
   JsonObject partial;
-  partial.stringField("kagami/v1", fingerprintFor(defect));
+  partial.stringField("kagami/v2", fingerprintFor(defect));
   result.rawField("partialFingerprints", partial.finish());
   result.rawField("suppressions", "[]");
 

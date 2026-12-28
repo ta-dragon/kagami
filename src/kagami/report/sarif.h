@@ -13,7 +13,7 @@
 //   - Rule properties contain cwe/integrity/impact/standards/pack/kind and
 //     fixable=false. Result mapping is High→error, Medium→warning,
 //     Low→note; message/locations/relatedLocations/codeFlows/
-//     partialFingerprints.kagami/v1/suppressions/properties.state/fixes are
+//     partialFingerprints.kagami/v2/suppressions/properties.state/fixes are
 //     emitted in that fixed order. Empty v0 arrays are explicit.
 //   - Events are sorted by (seq,kind,symbol,value,condition,taken,location)
 //     before relatedLocations/codeFlows emission; invalid file/line locations

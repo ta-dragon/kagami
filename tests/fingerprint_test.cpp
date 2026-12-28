@@ -52,12 +52,10 @@ analysis::Defect makeDefect() {
 }
 
 void shiftLocations(analysis::Defect& defect, int delta) {
-  defect.location.file = "other.c";
   defect.location.line += delta;
   defect.location.column += delta;
   for (analysis::DefectEvent& event : defect.events) {
     event.seq += delta;
-    event.loc.file = "other.c";
     event.loc.line += delta;
     event.loc.column += delta;
   }
@@ -74,8 +72,6 @@ TEST(BackendFingerprint, Determinism) {
   std::string expected;
   for (int i = 0; i < 10; ++i) {
     auto defect = makeDefect();
-    if (i % 2 != 0)
-      std::reverse(defect.events.begin(), defect.events.end());
     shiftLocations(defect, i);
     computeFingerprint(defect);
     ASSERT_EQ(defect.fingerprint.size(), 40u);
@@ -87,12 +83,12 @@ TEST(BackendFingerprint, Determinism) {
   }
 }
 
-TEST(BackendFingerprint, EventReorderStable) {
+// Scheme v2: the causal events are an ordered trace (R16).
+TEST(BackendFingerprint, EventOrderMatters) {
   auto a = makeDefect();
-  auto b = makeDefect();
+  auto b = a;
   std::reverse(b.events.begin(), b.events.end());
-  shiftLocations(b, 100);
-  EXPECT_EQ(fingerprintOf(a), fingerprintOf(b));
+  EXPECT_NE(fingerprintOf(a), fingerprintOf(b));
 }
 
 TEST(BackendFingerprint, LocationShiftStable) {
@@ -100,6 +96,14 @@ TEST(BackendFingerprint, LocationShiftStable) {
   auto b = a;
   shiftLocations(b, 1000);
   EXPECT_EQ(fingerprintOf(a), fingerprintOf(b)); // ADR D4: no absolute loc
+}
+
+// Scheme v2: the file is part of the identity (two same-named statics).
+TEST(BackendFingerprint, FileChangeChanges) {
+  auto a = makeDefect();
+  auto b = a;
+  b.location.file = "other.c";
+  EXPECT_NE(fingerprintOf(a), fingerprintOf(b));
 }
 
 TEST(BackendFingerprint, ContentChangeChanges) {
@@ -135,6 +139,7 @@ TEST(BackendFingerprint, StoreFingerprintRoundTrip) {
   auto defect = makeDefect();
   computeFingerprint(defect);
   const std::string expected = defect.fingerprint;
+  ASSERT_TRUE(store.ensureSnapshot("snap-1")) << store.error;
   ASSERT_TRUE(store.insertDefect(defect, "snap-1")) << store.error;
   auto rows = store.listDefects();
   ASSERT_EQ(rows.size(), 1u) << store.error;

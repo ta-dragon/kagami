@@ -122,7 +122,7 @@ TEST(ReportSarif, SarifStructure) {
   EXPECT_NE(json.find("codeFlows"), std::string::npos);
   EXPECT_NE(json.find("threadFlows"), std::string::npos);
   EXPECT_NE(json.find("partialFingerprints"), std::string::npos);
-  EXPECT_NE(json.find("kagami/v1"), std::string::npos);
+  EXPECT_NE(json.find("kagami/v2"), std::string::npos);
   EXPECT_NE(json.find("fp-stable"), std::string::npos);
   EXPECT_NE(json.find("suppressions\":[\]"), std::string::npos);
   EXPECT_NE(json.find("properties\":{\"state\":\"new\""), std::string::npos);
@@ -194,7 +194,7 @@ TEST(ReportSarif, FingerprintFallback) {
   ASSERT_TRUE(report.error.empty()) << report.error;
   auto sarif = sarifToJson(report);
   ASSERT_TRUE(sarif.error.empty()) << sarif.error;
-  EXPECT_NE(sarif.json.find("\"kagami/v1\":\"" + expected + "\""), std::string::npos);
+  EXPECT_NE(sarif.json.find("\"kagami/v2\":\"" + expected + "\""), std::string::npos);
 }
 
 TEST(ReportSarif, DeterministicEventOrder) {

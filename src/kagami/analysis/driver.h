@@ -27,6 +27,7 @@
 #include "ir/ir.h"
 
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace kagami::analysis {
@@ -43,9 +44,14 @@ struct DriverOptions {
   CheckLevel level = CheckLevel::Normal;
   AnalysisBudget budget;
   bool styleOnly = false; ///< T-68: run only EngineKind::Lint checkers
+  /// Base of Defect::definitionFile. Empty: the directory of the TU file.
+  std::string projectRoot;
 };
 
-/// Run all enabled checkers over every function of the TU.
+/// Run all enabled checkers over every function of the TU. Each defect gets
+/// its fingerprint inputs (definitionFile, functionSignature, sinkAnchor) and
+/// its events are reduced to the causal ones: those about the symbols of the
+/// sink expression, in execution order, up to the sink.
 /// Functions with no defects still produce an (empty) AnalysisResult.
 DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& registry,
                          const DriverOptions& options = {});

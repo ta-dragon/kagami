@@ -71,6 +71,14 @@ struct Defect {
   std::string function;            ///< enclosing function name
   std::vector<DefectEvent> events; ///< ordered path trace
   std::vector<std::string> notes;  ///< human-readable annotations
+
+  // Fingerprint inputs (spec 02 §6.2). Not part of the spec 04 §4 JSON.
+  // The driver fills them after the checkers ran. A checker that sets
+  // sinkAnchor itself also owns `events`: they are taken as the exact causal
+  // trace and the driver does not prune them.
+  std::string definitionFile;    ///< project-relative file of the function definition, '/'
+  std::string functionSignature; ///< qualified name + parameter types
+  std::string sinkAnchor;        ///< normalized sink operation, expression and variable
 };
 
 std::string impactToString(Impact i);

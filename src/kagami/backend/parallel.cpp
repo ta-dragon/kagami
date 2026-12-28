@@ -2,6 +2,8 @@
 
 #include "backend/parallel.h"
 
+#include "backend/fingerprint.h"
+
 #include <algorithm>
 #include <atomic>
 #include <exception>
@@ -103,6 +105,7 @@ void canonicalize(ParallelResult& out) {
                      return std::tie(a.path, a.message) < std::tie(b.path, b.message);
                    });
   std::sort(out.tus.begin(), out.tus.end());
+  assignFingerprints(out.results); // after the ids were cleared, over all TUs
 }
 
 ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& options) {
@@ -259,10 +262,13 @@ ParallelResult parallelAnalyzeDir(const ParallelOptions& options,
     return out;
   }
 
+  analysis::DriverOptions rooted = driverOptions;
+  if (rooted.projectRoot.empty())
+    rooted.projectRoot = options.dir;
   std::vector<WorkItem> items;
   for (const std::string& path : paths) {
-    items.push_back({path, [path, &options, &registry, &driverOptions]() {
-                       return runDir(path, options, registry, driverOptions);
+    items.push_back({path, [path, &options, &registry, &rooted]() {
+                       return runDir(path, options, registry, rooted);
                      }});
   }
   return runParallel(std::move(items), options);

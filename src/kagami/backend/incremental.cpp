@@ -162,6 +162,12 @@ IncrementalResult incrementalScan(Store& store, const IncrementalOptions& option
       existing[key] = row;
   }
 
+  // Compilation units need their snapshot row (foreign key).
+  if (!store.ensureSnapshot(options.snapshotId)) {
+    result.error = store.error;
+    return result;
+  }
+
   for (const std::string& path : paths) {
     const std::string normalized = core::projectRelative(path, options.dir);
     std::ifstream in(core::toFsPath(path), std::ios::binary);

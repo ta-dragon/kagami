@@ -97,6 +97,8 @@ TEST(BackendStore, InsertAndListDefects) {
   ASSERT_TRUE(store.open()) << store.error;
   auto z = makeAnalysisDefect("df-z");
   auto a = makeAnalysisDefect("df-a");
+  ASSERT_TRUE(store.ensureSnapshot("snap-z")) << store.error;
+  ASSERT_TRUE(store.ensureSnapshot("snap-a")) << store.error;
   ASSERT_TRUE(store.insertDefect(z, "snap-z")) << store.error;
   ASSERT_TRUE(store.insertDefect(a, "snap-a")) << store.error;
 
@@ -131,6 +133,7 @@ TEST(BackendStore, DuplicateSnapshotFails) {
 TEST(BackendStore, DuplicateDefectFails) {
   Store store;
   ASSERT_TRUE(store.open()) << store.error;
+  ASSERT_TRUE(store.ensureSnapshot("snap-dup")) << store.error;
   auto record = makeDefectRecord("df-dup", "snap-dup");
   ASSERT_TRUE(store.insertDefect(record)) << store.error;
   EXPECT_FALSE(store.insertDefect(record));

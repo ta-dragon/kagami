@@ -321,16 +321,19 @@ struct Defect {
 
 ## 6. ⑥ Backend(永続化・レポート)
 
-### 6.1 Defect DB スキーマ(SQLite)
+### 6.1 Defect DB スキーマ(SQLite、`PRAGMA user_version = 2`)
 
 ```
-snapshot(id, project, created_at, capture_hash, toolchain, stats_json)
-compilation_unit(id, snapshot_id, source_path, language, std, command, content_hash, diag_json)
-function(id, cu_id, mangled_name, demangled_name, loc_start, loc_end, summary_blob)
-defect(id, snapshot_id, fingerprint, checker_id, integrity, impact,
-       state, first_snapshot_id, last_snapshot_id, occurrence_count)
-defect_event(id, defect_id, seq, kind, symbol_ref, value_repr, cu_id, loc)
-defect_location(defect_id, cu_id, loc_start, loc_end, role)  -- role: primary|note|suppressed_by
+snapshot(id, project, created_at, capture_hash, toolchain, stats_json, fingerprint_scheme)
+compilation_unit(id, snapshot_id, source_path, language, std, command, content_hash, diag_json)  -- PK(snapshot_id, id)
+function(snapshot_id, id, cu_id, mangled_name, demangled_name, loc_start, loc_end, summary_blob)
+issue(fingerprint, scheme, checker_id)                      -- 欠陥そのもの(snapshot をまたぐ)
+defect(snapshot_id, id, fingerprint, checker_id, integrity, impact, state,
+       first_snapshot_id, last_snapshot_id, occurrence_count, checker_name, function_name,
+       definition_file, function_signature, sink_anchor, cwe, standards, function_id)  -- 出現。PK(snapshot_id, id)
+defect_event(snapshot_id, defect_id, ordinal, seq, kind, symbol_ref, value_repr, condition_text, taken, file, line, col)
+defect_location(snapshot_id, defect_id, role, file, line, col)  -- role: primary|note|suppressed_by
+defect_note(snapshot_id, defect_id, ordinal, note)
 rule(rule_id, pack_id, checker_id, standard, rule_no, kind, severity, taxonomy_json)
 suppression(id, project_id, scope_json, checker_filter, reason, created_by, expires_at)
 triage_log(id, defect_id, from_state, to_state, actor, comment, at)
@@ -338,17 +341,28 @@ baseline(id, project_id, snapshot_id, created_at, name)
 metric(id, snapshot_id, scope_json, kind, value)
 ```
 
-### 6.2 Fingerprint(安定 ID)
+- 外部キーは有効。snapshot を削除すると、それを参照する行は連鎖削除される。出現がなくなった issue も削除し、他の snapshot の `first/last_snapshot_id` は自身の snapshot に置き換える。
+- 1 回の解析の保存は 1 トランザクション。TU の診断は `compilation_unit.diag_json` に持つ。
+- 版のない旧 DB は、開くときに 1 トランザクションで v2 へ移行する(旧 fingerprint は方式 1)。新しい版の DB は変更せずに拒否する。
+- snapshot の比較は fingerprint の多重集合の差。方式の版が違う snapshot の比較はエラーにする。
+
+### 6.2 Fingerprint(安定 ID、方式 2)
 
 ```
-fingerprint = SHA-1( checker_id
-                   , 正規化イベント列(位置を「相対文脈+記号パス」に正規化)
-                   , 記号パス(関数→クラス→フィールド)
+fingerprint = SHA-1( 長さ接頭辞つきの列:
+                     方式の版, checker_id
+                   , 定義ファイルのプロジェクト相対パス('/' 区切り)
+                   , 関数の識別子(修飾名 + 型 + 引数型。位置に依存する部分は除く)
+                   , 問題箇所のアンカー(操作の種類 + 正規化した式 + 対象の変数・フィールド)
+                   , 原因イベント列(実行順のまま)
+                   [, 出現順]   -- ここまでが同じ欠陥の 2 件目以降だけ
                    )
 ```
 
-- 位置・行数は fingerprint に含めず、行のズレ・小幅編集で同一視される。
-- 同一 fingerprint が複数現ぶ場合は occurrence として 1 defect に束ねる(設定で分割可)。
+- 行・列・内部の採番(`heapN`/`resN`、CFG ブロック名)は含めない。ファイルの移動は値が変わるので、snapshot 間の対応付けで引き継ぐ。
+- 原因イベントは driver が共通で選ぶ: 問題箇所の式に現れる変数(と同じオブジェクト)に関するイベントを、問題箇所まで。checker がアンカーを自分で設定した場合は、そのイベント列をそのまま使う。
+- 全 TU の結果をまとめた後に 1 回だけ計算し(`assignFingerprints`)、JSON・SARIF・DB は同じ値を出す。`--jobs` に依存しない。
+- 現状の制限: IR がクラスの外で定義したメンバ関数の所属クラスを持たないため、同じファイルの `A::f` と `B::f` が同じ内容なら出現順だけで区別する。
 
 ### 6.3 状態遷移
 
