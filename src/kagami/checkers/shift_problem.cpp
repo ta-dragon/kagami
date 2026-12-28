@@ -2,11 +2,10 @@
 
 #include "checkers/shift_problem.h"
 
-#include <map>
 #include <string>
 #include <vector>
 
-#include "midend/range.h"
+#include "midend/int_walk.h"
 
 namespace kagami::checkers {
 
@@ -15,16 +14,7 @@ namespace {
 using namespace kagami::analysis;
 using namespace kagami::midend;
 
-const ir::Node* unwrapNode(const ir::Node* n) {
-  while (n && (n->kind == ir::Node::Kind::ParenExpr || n->kind == ir::Node::Kind::Unexposed) &&
-         n->kids.size() == 1 && n->kids.front()) {
-    n = n->kids.front();
-  }
-  return n;
-}
-
 struct Ctx {
-  std::map<std::string, IntRange> ranges; ///< symbol → range
   std::vector<Defect> defects;
   std::vector<DefectEvent> events;
   int seq = 0;
@@ -46,42 +36,13 @@ DefectEvent makeEvent(Ctx& ctx, const std::string& kind, const std::string& symb
   return e;
 }
 
-/// Range of an integer expression (nullopt: untracked; T-31 scheme).
-std::optional<IntRange> exprRange(const ir::Node& n, const Ctx& ctx) {
-  const ir::Node* u = unwrapNode(&n);
-  if (u->kind == ir::Node::Kind::IntegerLiteral && u->intValue)
-    return rangeOf(*u->intValue);
-  if (u->kind == ir::Node::Kind::DeclRef && !u->name.empty()) {
-    auto it = ctx.ranges.find(u->name);
-    return it == ctx.ranges.end() ? std::nullopt : std::optional<IntRange>(it->second);
-  }
-  if (u->kind == ir::Node::Kind::Binary && u->kids.size() == 2) {
-    auto a = exprRange(*u->kids[0], ctx);
-    auto b = exprRange(*u->kids[1], ctx);
-    if (a && b)
-      return rangeBinaryOp(u->opSpelling, *a, *b).range;
-    return std::nullopt;
-  }
-  if (u->kind == ir::Node::Kind::Unary && !u->kids.empty() &&
-      (u->opSpelling == "-" || u->opSpelling == "+" || u->opSpelling == "~")) {
-    auto a = exprRange(*u->kids.front(), ctx);
-    if (a)
-      return rangeUnary(u->opSpelling, *a).range;
-  }
-  return std::nullopt;
-}
-
-/// Bit width of a shift result (result type, then left operand,
-/// then 32).
-unsigned shiftWidth(const ir::Node& shift, const Ctx& ctx) {
-  if (shift.type && shift.type->sizeBytes)
-    return shift.type->sizeBytes * 8;
-  if (shift.kids.size() >= 1) {
-    const ir::Node* lhs = unwrapNode(shift.kids[0]);
-    if (lhs && lhs->type && lhs->type->sizeBytes)
-      return lhs->type->sizeBytes * 8;
-  }
-  return 32;
+/// Bit width of a shift: the promoted type of the left operand (32 when
+/// unknown).
+unsigned shiftWidth(const ir::Node& shift) {
+  auto t = intTypeOf(*unwrapExpr(shift.kids[0]));
+  if (!t)
+    t = intTypeOf(shift);
+  return t ? promoteType(*t).width : 32;
 }
 
 void reportShift(const std::string& dir, const IntRange& amount, unsigned width,
@@ -104,45 +65,21 @@ void reportShift(const std::string& dir, const IntRange& amount, unsigned width,
   ctx.defects.push_back(std::move(d));
 }
 
-void walk(const ir::Node& n, Ctx& ctx) {
-  // Range propagation.
-  if (n.kind == ir::Node::Kind::Var && !n.name.empty() && !n.kids.empty()) {
-    auto r = exprRange(*n.kids.front(), ctx);
-    if (r)
-      ctx.ranges[n.name] = *r;
-  }
-  if (n.kind == ir::Node::Kind::Binary && n.kids.size() >= 2) {
-    const ir::Node* lu = unwrapNode(n.kids[0]);
-    static const char* kOps[] = {"=", "+=", "-=", "*=", "/=", "%="};
-    bool isAssign = false;
-    for (const char* o : kOps) {
-      if (n.opSpelling == o) {
-        isAssign = true;
-        break;
-      }
-    }
-    if (isAssign && lu && lu->kind == ir::Node::Kind::DeclRef && !lu->name.empty()) {
-      auto r = exprRange(*n.kids[1], ctx);
-      if (r)
-        ctx.ranges[lu->name] = *r;
-    }
-    // Shift sites: << >> <<= >>=.
-    if ((n.opSpelling == "<<" || n.opSpelling == ">>" || n.opSpelling == "<<=" ||
-         n.opSpelling == ">>=")) {
-      auto amount = exprRange(*n.kids[1], ctx);
-      if (amount && !amount->isEmpty()) {
-        unsigned width = shiftWidth(n, ctx);
-        if (amount->lo < 0)
-          reportShift("negative", *amount, width, n.loc, ctx);
-        else if (static_cast<long long>(width) <= amount->hi)
-          reportShift("big", *amount, width, n.loc, ctx);
-      }
-    }
-  }
-  for (ir::Node* k : n.kids) {
-    if (k)
-      walk(*k, ctx);
-  }
+/// Shift sites: << >> <<= >>=.
+void checkShift(const ir::Node& n, const IntWalkState& state, Ctx& ctx) {
+  if (n.kind != ir::Node::Kind::Binary || n.kids.size() < 2)
+    return;
+  if (n.opSpelling != "<<" && n.opSpelling != ">>" && n.opSpelling != "<<=" &&
+      n.opSpelling != ">>=")
+    return;
+  const auto amount = evalInt(*n.kids[1], state.env).value;
+  if (!amount || amount->range.isEmpty())
+    return;
+  const unsigned width = shiftWidth(n);
+  if (amount->range.lo < 0)
+    reportShift("negative", amount->range, width, n.loc, ctx);
+  else if (static_cast<long long>(width) <= amount->range.hi)
+    reportShift("big", amount->range, width, n.loc, ctx);
 }
 
 } // namespace
@@ -162,7 +99,11 @@ std::vector<Defect> ShiftProblemChecker::analyzeFunction(const ir::Node& fn,
                                                          AnalysisBudget& /*budget*/) {
   Ctx ctx;
   ctx.fn = &fn;
-  walk(fn, ctx);
+  IntWalkHooks hooks;
+  hooks.onOperator = [&](const ir::Node& n, const IntWalkState& state) {
+    checkShift(n, state, ctx);
+  };
+  walkIntRanges(fn, hooks);
   for (Defect& d : ctx.defects)
     d.events = ctx.events;
   return ctx.defects;

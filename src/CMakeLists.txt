@@ -61,6 +61,8 @@ add_library(kagami_core STATIC
   kagami/midend/cfg.cpp
   kagami/midend/da.cpp
   kagami/midend/defuse.cpp
+  kagami/midend/int_type.cpp
+  kagami/midend/int_walk.cpp
   kagami/midend/range.cpp
   kagami/midend/reach.cpp
   kagami/midend/ssa.cpp

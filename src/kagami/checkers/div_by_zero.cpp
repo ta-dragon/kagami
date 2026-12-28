@@ -2,11 +2,7 @@
 
 #include "checkers/div_by_zero.h"
 
-#include "midend/range.h"
-
-#include <map>
-#include <optional>
-#include <set>
+#include "midend/int_walk.h"
 
 namespace kagami::checkers {
 
@@ -15,29 +11,11 @@ namespace {
 using namespace kagami::analysis;
 using namespace kagami::midend;
 
-const ir::Node* unwrapNode(const ir::Node* n) {
-  while (n && (n->kind == ir::Node::Kind::ParenExpr || n->kind == ir::Node::Kind::Unexposed) &&
-         n->kids.size() == 1 && n->kids.front()) {
-    n = n->kids.front();
-  }
-  return n;
-}
-
-/// Integer literal → range.
-std::optional<IntRange> literalRange(const ir::Node& n) {
-  if (n.intValue)
-    return rangeOf(*n.intValue);
-  return std::nullopt;
-}
-
 struct Ctx {
-  std::map<std::string, std::optional<IntRange>> env;
-  std::set<std::string> guarded; ///< symbols referenced by an enclosing cond
   std::vector<Defect> defects;
   std::vector<DefectEvent> events;
   int seq = 0;
   const ir::Node* fn = nullptr;
-  std::string pendingTarget;
 };
 
 DefectEvent makeEvent(Ctx& ctx, const std::string& kind, const std::string& symbol,
@@ -55,43 +33,10 @@ DefectEvent makeEvent(Ctx& ctx, const std::string& kind, const std::string& symb
   return e;
 }
 
-/// Range of an expression node (same lattice walk as KGM-INT-001).
-std::optional<IntRange> exprRange(const ir::Node& n, Ctx& ctx) {
-  const ir::Node* u = unwrapNode(&n);
-  if (u->kind == ir::Node::Kind::DeclRef) {
-    auto it = ctx.env.find(u->name);
-    return it == ctx.env.end() ? std::nullopt : it->second;
-  }
-  if (u->kind == ir::Node::Kind::IntegerLiteral)
-    return literalRange(*u);
-  if (u->kind == ir::Node::Kind::Unary && u->opSpelling == "-" && !u->kids.empty()) {
-    auto a = exprRange(*u->kids.front(), ctx);
-    if (a)
-      return rangeUnary("-", *a).range;
-  }
-  if (u->kind == ir::Node::Kind::Binary && u->kids.size() == 2) {
-    auto a = exprRange(*u->kids[0], ctx);
-    auto b = exprRange(*u->kids[1], ctx);
-    if (a && b)
-      return rangeBinaryOp(u->opSpelling, *a, *b).range;
-  }
-  return std::nullopt;
-}
-
-/// Collect DeclRef names in a subtree (branch-condition guards).
-void collectDeclRefs(const ir::Node& n, std::set<std::string>& out) {
-  const ir::Node* u = unwrapNode(&n);
-  if (u->kind == ir::Node::Kind::DeclRef && !u->name.empty())
-    out.insert(u->name);
-  for (ir::Node* k : u->kids) {
-    if (k)
-      collectDeclRefs(*k, out);
-  }
-}
-
 /// Record a DIV_BY_ZERO defect at the operator.
-void reportDivZero(const ir::Node& op, Ctx& ctx, bool certain, const std::string& note) {
-  std::string sym = ctx.pendingTarget.empty() ? "?" : ctx.pendingTarget;
+void reportDivZero(const ir::Node& op, Ctx& ctx, const std::string& target, bool certain,
+                   const std::string& note) {
+  std::string sym = target.empty() ? "?" : target;
   ctx.events.push_back(makeEvent(ctx, "divzero", sym, "", op.loc));
   Defect d;
   d.checker.id = "KGM-INT-002";
@@ -108,117 +53,31 @@ void reportDivZero(const ir::Node& op, Ctx& ctx, bool certain, const std::string
   ctx.defects.push_back(std::move(d));
 }
 
-/// Check one binary / or % operator node.
-void checkDivOp(const ir::Node& op, Ctx& ctx) {
-  if (op.kind != ir::Node::Kind::Binary)
+/// Check one / or % operator node (compound forms: known divisor only).
+void checkDivOp(const ir::Node& op, const IntWalkState& state, Ctx& ctx) {
+  if (op.kind != ir::Node::Kind::Binary || op.kids.size() < 2)
     return;
-  if (op.opSpelling != "/" && op.opSpelling != "%")
+  const bool plain = op.opSpelling == "/" || op.opSpelling == "%";
+  if (!plain && op.opSpelling != "/=" && op.opSpelling != "%=")
     return;
-  if (op.kids.size() < 2)
+  // Scope of v0 (spec T-21): divisions that compute a variable. The guard
+  // heuristic does not understand `&&` or early returns elsewhere.
+  if (state.target.empty())
     return;
 
-  auto rhsR = exprRange(*op.kids[1], ctx);
-  if (rhsR) {
-    if (rhsR->contains(0))
-      reportDivZero(op, ctx, true, "divisor range contains 0");
+  const auto rhs = evalInt(*op.kids[1], state.env).value;
+  if (rhs) {
+    if (rhs->range.contains(0))
+      reportDivZero(op, ctx, state.target, true, "divisor range contains 0");
     return; // range known, zero excluded (or reported)
   }
   // Untracked symbol divisor: guarded by an enclosing condition?
-  const ir::Node* ru = unwrapNode(op.kids[1]);
-  if (ru && ru->kind == ir::Node::Kind::DeclRef && !ru->name.empty()) {
-    if (!ctx.guarded.count(ru->name))
-      reportDivZero(op, ctx, false, "divisor may be zero (no guard)");
+  const ir::Node* ru = unwrapExpr(op.kids[1]);
+  if (plain && ru && ru->kind == ir::Node::Kind::DeclRef && !ru->name.empty()) {
+    if (!state.guarded.count(ru->name))
+      reportDivZero(op, ctx, state.target, false, "divisor may be zero (no guard)");
   }
   // Else: untracked expression divisor → v0 skips.
-}
-
-/// Check operators inside an expression subtree (no env updates).
-void checkOpTree(const ir::Node& n, Ctx& ctx) {
-  if (n.kind == ir::Node::Kind::Binary && !n.kids.empty()) {
-    const ir::Node* lu = unwrapNode(n.kids[0]);
-    static const char* kOps[] = {"=", "+=", "-=", "*=", "/=", "%="};
-    bool isAssign = false;
-    for (const char* o : kOps) {
-      if (n.opSpelling == o) {
-        isAssign = true;
-        break;
-      }
-    }
-    bool plainAssignLhs = isAssign && lu && lu->kind == ir::Node::Kind::DeclRef;
-    if (!plainAssignLhs) {
-      for (ir::Node* k : n.kids) {
-        if (k)
-          checkOpTree(*k, ctx);
-      }
-      checkDivOp(n, ctx);
-      return;
-    }
-  }
-  for (ir::Node* k : n.kids) {
-    if (k)
-      checkOpTree(*k, ctx);
-  }
-}
-
-/// Statement walk with range tracking + branch-guard propagation.
-void walk(const ir::Node& n, Ctx& ctx) {
-  if (n.kind == ir::Node::Kind::Var && !n.name.empty() && !n.kids.empty()) {
-    const ir::Node* init = n.kids.front();
-    ctx.pendingTarget = n.name;
-    checkOpTree(*init, ctx);
-    ctx.env[n.name] = exprRange(*init, ctx);
-    ctx.events.push_back(makeEvent(ctx, "assign", n.name, "", init->loc));
-    ctx.pendingTarget.clear();
-    return;
-  }
-  if (n.kind == ir::Node::Kind::Binary && !n.kids.empty()) {
-    const ir::Node* lu = unwrapNode(n.kids[0]);
-    static const char* kOps[] = {"=", "+=", "-=", "*=", "/=", "%="};
-    bool isAssign = false;
-    for (const char* o : kOps) {
-      if (n.opSpelling == o) {
-        isAssign = true;
-        break;
-      }
-    }
-    if (isAssign && lu && lu->kind == ir::Node::Kind::DeclRef && n.kids.size() >= 2) {
-      ctx.pendingTarget = lu->name;
-      checkOpTree(*n.kids[1], ctx);
-      std::string base = n.opSpelling;
-      if (base.size() >= 2 && base[1] == '=')
-        base.pop_back();
-      auto it = ctx.env.find(lu->name);
-      auto rhs = exprRange(*n.kids[1], ctx);
-      if (it != ctx.env.end() && it->second && rhs)
-        ctx.env[lu->name] = rangeBinaryOp(base, *it->second, *rhs).range;
-      else
-        ctx.env[lu->name] = std::nullopt;
-      ctx.events.push_back(makeEvent(ctx, "assign", lu->name, "", n.kids[1]->loc));
-      ctx.pendingTarget.clear();
-      return;
-    }
-  }
-  if (n.kind == ir::Node::Kind::Return && !n.kids.empty()) {
-    ctx.events.push_back(makeEvent(ctx, "assign", "return", "", n.kids.front()->loc));
-  }
-  if (n.kind == ir::Node::Kind::If && n.kids.size() >= 2) {
-    // Branch-guard context (T-21): symbols referenced by the condition
-    // guard divisions inside the branch subtrees.
-    std::set<std::string> condNames;
-    collectDeclRefs(*n.kids[0], condNames);
-    for (size_t i = 1; i < n.kids.size(); ++i) {
-      auto saved = ctx.guarded;
-      for (const std::string& s : condNames)
-        ctx.guarded.insert(s);
-      walk(*n.kids[i], ctx);
-      ctx.guarded = saved;
-    }
-    return;
-  }
-  for (ir::Node* k : n.kids) {
-    if (k)
-      walk(*k, ctx);
-  }
 }
 
 } // namespace
@@ -238,11 +97,14 @@ std::vector<Defect> DivByZeroChecker::analyzeFunction(const ir::Node& fn,
                                                       AnalysisBudget& /*budget*/) {
   Ctx ctx;
   ctx.fn = &fn;
-  for (ir::Node* k : fn.kids) {
-    if (k && k->kind == ir::Node::Kind::ParmVar && !k->name.empty())
-      ctx.env[k->name] = std::nullopt;
-  }
-  walk(fn, ctx);
+  IntWalkHooks hooks;
+  hooks.onOperator = [&](const ir::Node& op, const IntWalkState& state) {
+    checkDivOp(op, state, ctx);
+  };
+  hooks.onAssign = [&](const std::string& name, const ir::SourceLocation& loc) {
+    ctx.events.push_back(makeEvent(ctx, "assign", name, "", loc));
+  };
+  walkIntRanges(fn, hooks);
   for (Defect& d : ctx.defects)
     d.events = ctx.events;
   return ctx.defects;
