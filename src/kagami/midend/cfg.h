@@ -2,8 +2,9 @@
 //
 // Builds a structured control-flow graph per function from the TU-IR.
 // Handles if / while / do-while / for / switch (with fallthrough) /
-// break / continue / return / goto / label. Gotos to forward labels are
-// resolved after the build.
+// break / continue / return / goto / label / calls that never return
+// (exit, abort, ...). Gotos are resolved after the build. try/catch is not
+// modelled: the IR does not carry it yet.
 
 #pragma once
 
