@@ -3,14 +3,17 @@
 #include "backend/parallel.h"
 
 #include "backend/fingerprint.h"
+#include "core/path.h"
 
 #include <algorithm>
 #include <atomic>
 #include <exception>
 #include <functional>
 #include <limits>
+#include <map>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace kagami::backend {
@@ -56,6 +59,7 @@ WorkerResult runDir(const std::string& path, const ParallelOptions& options,
   frontend::ClangFrontend frontend;
   frontend::ParseOptions parseOptions;
   parseOptions.clangArgs = options.clangArgs;
+  parseOptions.skipSystemHeaderBodies = !driverOptions.systemHeaders;
   auto parsed = frontend.parse(path, parseOptions);
   out.tu.status = parsed.status;
   out.tu.diagnostics = std::move(parsed.errors);
@@ -105,7 +109,46 @@ void canonicalize(ParallelResult& out) {
                      return std::tie(a.path, a.message) < std::tie(b.path, b.message);
                    });
   std::sort(out.tus.begin(), out.tus.end());
-  assignFingerprints(out.results); // after the ids were cleared, over all TUs
+}
+
+/// T-81: a header defect found through several TUs is kept once. The survivor
+/// is the first in canonical (path) order, so it does not depend on --jobs.
+void mergeDuplicates(std::vector<analysis::AnalysisResult>& results) {
+  std::unordered_map<std::string, std::string> fileKeys;
+  std::map<std::string, std::pair<size_t, size_t>> seen; // key → (result, defect)
+  for (size_t r = 0; r < results.size(); ++r) {
+    std::vector<analysis::Defect> kept;
+    for (analysis::Defect& d : results[r].defects) {
+      auto [file, inserted] = fileKeys.emplace(d.location.file, std::string());
+      if (inserted)
+        file->second = core::pathKey(d.location.file);
+      std::string key = d.checker.id + '\n' + file->second + '\n' +
+                        std::to_string(d.location.line) + ':' + std::to_string(d.location.column) +
+                        '\n' + d.function;
+      for (const std::string& note : d.notes) // the message
+        key += '\n' + note;
+      const auto [first, fresh] = seen.emplace(std::move(key), std::make_pair(r, kept.size()));
+      if (fresh) {
+        kept.push_back(std::move(d));
+        continue;
+      }
+      analysis::Defect& survivor = first->second.first == r
+                                       ? kept[first->second.second]
+                                       : results[first->second.first].defects[first->second.second];
+      std::vector<std::string>& tus = survivor.occurrenceTus;
+      tus.insert(tus.end(), d.occurrenceTus.begin(), d.occurrenceTus.end());
+    }
+    results[r].defects = std::move(kept);
+  }
+  for (analysis::AnalysisResult& result : results) {
+    for (analysis::Defect& d : result.defects) {
+      std::vector<std::string>& tus = d.occurrenceTus;
+      std::sort(tus.begin(), tus.end());
+      tus.erase(std::unique(tus.begin(), tus.end()), tus.end());
+      if (tus.size() < 2)
+        tus.clear();
+    }
+  }
 }
 
 ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& options) {
@@ -174,10 +217,15 @@ ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& o
       out.files.push_back(std::move(file));
     out.functionsAnalyzed += worker.driver.functionsAnalyzed;
     out.budgetExhausted = out.budgetExhausted || worker.driver.budgetExhausted;
-    for (analysis::AnalysisResult& result : worker.driver.results)
+    for (analysis::AnalysisResult& result : worker.driver.results) {
+      for (analysis::Defect& defect : result.defects)
+        defect.occurrenceTus = {items[i].path};
       out.results.push_back(std::move(result));
+    }
   }
   canonicalize(out);
+  mergeDuplicates(out.results);
+  assignFingerprints(out.results); // over all TUs, one per surviving defect
   std::sort(out.files.begin(), out.files.end());
   out.files.erase(std::unique(out.files.begin(), out.files.end()), out.files.end());
   return out;

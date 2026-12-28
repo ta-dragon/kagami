@@ -17,6 +17,8 @@ namespace kagami::frontend {
 struct ParseOptions {
   std::vector<std::string> clangArgs; ///< Forwarded to clang (-I, -D, --std=, ...)
   bool keepGoing = true;              ///< Continue past errors (error recovery)
+  /// T-81: keep system-header functions as declarations only (no body).
+  bool skipSystemHeaderBodies = false;
 };
 
 struct ParseResult {

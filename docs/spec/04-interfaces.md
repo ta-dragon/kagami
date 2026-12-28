@@ -59,9 +59,21 @@ kagami analyze [snapshot-id]
   --diff-hunk <FILE|START|END>   行範囲を直接指定(繰り返し可)
   --diff-function <FILE|FUNCTION> 関数を直接指定(繰り返し可)
   --allow-partial          解析できなかった TU があっても終了コード 0/1 にする
-  --header-filter <REGEX>  触发 TU 一致でヘッダ報告を filter
+  --header-filter <REGEX>  ヘッダ内の defect を、相対パスが一致するものだけ報告
+  --system-headers         システムヘッダも解析・報告する
   --warnings-as-errors     指定 glob の checker を error 化(gate 反映)
 ```
+
+**ヘッダ**: clang がシステムヘッダと判定するファイル(MSVC/SDK、`-isystem` など)は、
+既定では関数本体を解析せず、そこの defect も報告しない(`--system-headers` で有効)。
+`--header-filter` は ECMAScript 正規表現の部分一致で、解析ディレクトリからの相対パス
+(外側は絶対パス)と比べる。スキャンした TU 内の defect には影響しない。既定は全
+プロジェクトヘッダ。除いた件数は `filtered` に含める。正規表現が不正なら終了コード 3。
+複数の TU から見つかった同じ defect(checker・ファイル・行・列・関数・注記が一致)は
+1 件にまとめ、`occurrenceTus` に TU の一覧を出す
+(1 TU だけなら `occurrenceTus` は出さない)。位置はマクロの展開箇所(マクロ引数は
+引数を書いた位置)で、定義側の行は `notes` に出す。JSON には defect のない関数の行を
+出さない。解析した関数数は本体のある関数だけを数え、CLI の `analyze:` 行に出す。
 
 **TU の状態**: 各 TU は `complete`(error 診断なし)、`partial`(error 診断あり)、
 `failed`(fatal 診断、AST なし、読み取り不可)のいずれか。`complete` でない TU は

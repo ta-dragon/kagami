@@ -126,6 +126,8 @@ void printAnalyzeUsage() {
                "  --gate-max-defects <N>     whole-report defect limit (-1 = unset)\n"
                "  --gate-max-high <N>        whole-report High defect limit (-1 = unset)\n"
                "  --gate-max-integrity3 <N>  integrity>=3 defect limit (-1 = unset)\n"
+               "  --header-filter <REGEX>  report header defects only for matching paths\n"
+               "  --system-headers     also analyze system headers\n"
                "  --allow-partial      exit 0/1 even if a TU did not parse completely\n"
                "  --extension <EXT>    additional TU extension (repeatable)\n"
                "  --clang-arg <ARG>    forwarded frontend argument (repeatable)\n"
@@ -447,6 +449,11 @@ int cmdAnalyze(int argc, char** argv) {
       options.jobs = parsed;
     } else if (arg == "--allow-partial") {
       options.gate.allowPartial = true;
+    } else if (arg == "--header-filter") {
+      if (!nextValue(i, arg, options.headerFilter))
+        return 3;
+    } else if (arg == "--system-headers") {
+      options.systemHeaders = true;
     } else if (arg == "--style-only") {
       options.styleOnly = true;
     } else if (arg == "--diff-aware") {

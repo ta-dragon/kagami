@@ -12,7 +12,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace kagami::ir {
@@ -194,6 +196,7 @@ struct Node {
   /// these subtrees has isUnevaluated set.
   std::vector<Node*> unevaluatedKids;
   bool isUnevaluated = false;
+  bool isSystemHeader = false;    ///< Declaration located in a system header (T-81)
   Node* lambdaFn = nullptr;       ///< Lambda: the body as a Function [ParmVar..., Compound]
   std::vector<Node*> refCaptures; ///< Lambda: DeclRef per by-reference capture
   bool isArrayForm = false;       ///< New/Delete: new[] / delete[]
@@ -244,6 +247,11 @@ struct TranslationUnit {
   std::string lang; ///< "c" | "c++" | other
   std::string std;
   Node* root = nullptr; ///< Node of Kind::TranslationUnit
+  /// Files (spelled as in SourceLocation::file) clang treats as system headers.
+  std::set<std::string> systemHeaders;
+  /// Macro expansions: node position (file, line, col) → where the token is
+  /// spelled in the macro definition (only when that is another line).
+  std::map<std::tuple<std::string, unsigned, unsigned>, SourceLocation> macroSpellings;
   std::vector<Diagnostic> diagnostics;
   /// Cursor kinds lowered as opaque Unexposed nodes (children kept): name → count.
   std::map<std::string, unsigned> unhandledKinds;

@@ -35,9 +35,11 @@
 #include "checkers/unused_variable.h"
 #include "checkers/use_after_free.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <initializer_list>
 #include <memory>
+#include <regex>
 #include <set>
 #include <system_error>
 #include <unordered_map>
@@ -86,6 +88,8 @@ void relativizeReport(report::Report& report, const std::string& root) {
     relative(result.file);
     for (analysis::Defect& defect : result.defects) {
       relative(defect.location.file);
+      for (std::string& tu : defect.occurrenceTus)
+        relative(tu);
       for (analysis::DefectEvent& event : defect.events)
         relative(event.loc.file);
     }
@@ -96,6 +100,31 @@ void relativizeReport(report::Report& report, const std::string& root) {
       relative(diagnostic.file);
   }
   report::canonicalizeReport(report);
+}
+
+/// T-81: drop defects located in headers (files that are not scanned TUs)
+/// whose project-relative path does not match.
+void filterHeaders(report::Report& report, const std::regex& filter,
+                   const std::vector<std::string>& tus, const std::string& root) {
+  std::set<std::string> units;
+  for (const std::string& tu : tus)
+    units.insert(core::pathKey(tu));
+  std::unordered_map<std::string, bool> drop;
+  for (analysis::AnalysisResult& result : report.results) {
+    auto dropped = [&](const analysis::Defect& defect) {
+      const std::string& file = defect.location.file;
+      auto [it, inserted] = drop.emplace(file, false);
+      if (inserted)
+        it->second = !units.count(core::pathKey(file)) &&
+                     !std::regex_search(core::projectRelative(file, root), filter);
+      return it->second;
+    };
+    auto end = std::remove_if(result.defects.begin(), result.defects.end(), dropped);
+    const auto n = static_cast<size_t>(result.defects.end() - end);
+    result.defects.erase(end, result.defects.end());
+    report.defectsReported -= n;
+    report.defectsFiltered += n;
+  }
 }
 
 /// Bind each explicit hunk to one analyzed file: a relative path is looked up
@@ -422,6 +451,14 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     out.error = "gate limits must be -1 or >=0";
     return out;
   }
+  std::regex headerFilter;
+  try {
+    headerFilter.assign(options.headerFilter);
+  } catch (const std::regex_error& e) {
+    out.exitCode = 3;
+    out.error = "invalid --header-filter regex: " + std::string(e.what());
+    return out;
+  }
   DiffAwareOptions diffAware = options.diffAware;
   const bool fromGit =
       !diffAware.ref.empty() && diffAware.hunks.empty() && !diffAware.functionScope;
@@ -458,6 +495,7 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   parallel.jobs = options.jobs;
   analysis::DriverOptions driver;
   driver.styleOnly = options.styleOnly;
+  driver.systemHeaders = options.systemHeaders;
   auto analyzed = backend::parallelAnalyzeDir(parallel, registry, driver);
   out.functionsAnalyzed = analyzed.functionsAnalyzed;
   out.budgetExhausted = analyzed.budgetExhausted;
@@ -494,6 +532,8 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   }
 
   report.incompleteTus = std::move(analyzed.incompleteTus);
+  if (!options.headerFilter.empty())
+    filterHeaders(report, headerFilter, analyzed.tus, root);
   auto diff = filterDiffAware(report, diffAware);
   out.defectsDiffFiltered = diff.defectsFiltered;
   out.diffOutput = diff.output;

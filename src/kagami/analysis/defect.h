@@ -79,6 +79,8 @@ struct Defect {
   std::string definitionFile;    ///< project-relative file of the function definition, '/'
   std::string functionSignature; ///< qualified name + parameter types
   std::string sinkAnchor;        ///< normalized sink operation, expression and variable
+  /// TUs that reported this same header defect (T-81); empty for one TU.
+  std::vector<std::string> occurrenceTus;
 };
 
 std::string impactToString(Impact i);

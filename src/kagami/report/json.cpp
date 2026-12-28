@@ -180,8 +180,10 @@ std::string reportToJson(const Report& report) {
   if (!report.error.empty())
     return "";
   std::vector<std::string> rows;
-  for (const analysis::AnalysisResult& result : report.results)
-    rows.push_back(analysis::resultToJson(result));
+  for (const analysis::AnalysisResult& result : report.results) {
+    if (!result.defects.empty()) // T-81: clean functions are only counted
+      rows.push_back(analysis::resultToJson(result));
+  }
   for (const core::TuRecord& tu : report.incompleteTus)
     rows.push_back(tuRowJson(tu));
   if (rows.empty())

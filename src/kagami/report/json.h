@@ -55,8 +55,8 @@ Report makeReport(const std::vector<analysis::AnalysisResult>& input,
 
 Report makeReport(backend::Store& store, const ReportOptions& options = {});
 
-/// Emit the canonical JSON array. Each incomplete TU adds one trailing row with
-/// empty "defects" plus "status" and "diagnostics" (the top level stays an
+/// Emit the canonical JSON array; results without defects are not written. Each incomplete TU adds
+/// one trailing row with empty "defects" plus "status" and "diagnostics" (the top level stays an
 /// array of rows; a run with only complete TUs is unchanged). Returns
 /// an empty string when Report.error is set.
 std::string reportToJson(const Report& report);

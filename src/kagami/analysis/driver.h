@@ -34,8 +34,8 @@ namespace kagami::analysis {
 
 struct DriverResult {
   std::vector<AnalysisResult> results; ///< one per analyzed function
-  size_t functionsAnalyzed = 0;
-  bool budgetExhausted = false; ///< stopped early on budget
+  size_t functionsAnalyzed = 0;        ///< functions with a body (no prototypes)
+  bool budgetExhausted = false;        ///< stopped early on budget
 };
 
 /// Driver options (T-04). An empty budget (steps == 0) is derived from the
@@ -46,13 +46,16 @@ struct DriverOptions {
   bool styleOnly = false; ///< T-68: run only EngineKind::Lint checkers
   /// Base of Defect::definitionFile. Empty: the directory of the TU file.
   std::string projectRoot;
+  /// T-81: also analyze (and report in) system headers.
+  bool systemHeaders = false;
 };
 
 /// Run all enabled checkers over every function of the TU. Each defect gets
 /// its fingerprint inputs (definitionFile, functionSignature, sinkAnchor) and
 /// its events are reduced to the causal ones: those about the symbols of the
 /// sink expression, in execution order, up to the sink.
-/// Functions with no defects still produce an (empty) AnalysisResult.
+/// Functions with no defects still produce an (empty) AnalysisResult; bodiless
+/// declarations and (unless options.systemHeaders) system headers do not.
 DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& registry,
                          const DriverOptions& options = {});
 

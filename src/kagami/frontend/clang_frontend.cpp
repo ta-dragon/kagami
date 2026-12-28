@@ -458,7 +458,9 @@ ir::SourceLocation locOfLocation(CXSourceLocation loc) {
     clang_getPresumedLocation(loc, &fn, &line, &col);
     out.file = cxstr(fn);
   } else {
-    clang_getSpellingLocation(loc, &file, &line, &col, &offset);
+    // Where the code is used: the expansion site for a macro body, the written
+    // position for a macro argument. Never a #line-presumed name.
+    clang_getFileLocation(loc, &file, &line, &col, &offset);
     if (file)
       out.file = cxstr(clang_getFileName(file));
   }
@@ -466,6 +468,16 @@ ir::SourceLocation locOfLocation(CXSourceLocation loc) {
   out.col = col;
   out.offset = offset;
   return out;
+}
+
+bool isFunctionKind(CXCursorKind k) {
+  return k == CXCursor_FunctionDecl || k == CXCursor_CXXMethod || k == CXCursor_Constructor ||
+         k == CXCursor_Destructor || k == CXCursor_ConversionFunction ||
+         k == CXCursor_FunctionTemplate;
+}
+
+bool inSystemHeader(CXCursor c) {
+  return clang_Location_isInSystemHeader(clang_getCursorLocation(c)) != 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -514,6 +526,8 @@ class Lowering {
               k == CXCursor_EnumConstantDecl || k == CXCursor_TypedefDecl ||
               k == CXCursor_TypeAliasTemplateDecl || clang_isAttribute(k))
             return CXChildVisit_Continue;
+          if (c.self->skipSystemBodies && isFunctionKind(k) && inSystemHeader(child))
+            return CXChildVisit_Continue; // body deliberately not lowered
           if (c.self->skipped_.count(stmtKey(child)))
             return CXChildVisit_Continue;
           if (isExprOrStmt(k) && !c.self->lowered_.count(stmtKey(child))) {
@@ -530,6 +544,8 @@ class Lowering {
   }
 
   std::map<std::string, unsigned> unhandled;
+  std::map<std::tuple<std::string, unsigned, unsigned>, ir::SourceLocation> macroSpellings;
+  bool skipSystemBodies = false;
 
  private:
   ir::Arena& arena_;
@@ -581,7 +597,22 @@ class Lowering {
 
   ir::Node* mk(ir::Node::Kind k, CXCursor c) {
     cov(3, static_cast<int>(k));
-    return arena_.makeNode(k, locOf(c));
+    auto* n = arena_.makeNode(k, locOf(c));
+    if (k == ir::Node::Kind::Function || clang_isDeclaration(clang_getCursorKind(c)))
+      n->isSystemHeader = inSystemHeader(c);
+    noteMacroSpelling(c, n->loc);
+    return n;
+  }
+
+  void noteMacroSpelling(CXCursor c, const ir::SourceLocation& at) {
+    CXFile file = nullptr;
+    unsigned line = 0, col = 0;
+    clang_getSpellingLocation(clang_getCursorLocation(c), &file, &line, &col, nullptr);
+    if (!file) // built-in or token-pasting scratch buffer
+      return;
+    ir::SourceLocation spelled{cxstr(clang_getFileName(file)), line, col, 0};
+    if (spelled.line != at.line || spelled.file != at.file)
+      macroSpellings.emplace(std::make_tuple(at.file, at.line, at.col), std::move(spelled));
   }
 
   std::vector<CXCursor> childrenOf(CXCursor c) {
@@ -863,8 +894,11 @@ class Lowering {
     const bool ctor = clang_getCursorKind(c) == CXCursor_Constructor ||
                       clang_getTemplateCursorKind(c) == CXCursor_Constructor;
     std::string member; // set by the MemberRef preceding a member initializer
+    const bool declarationOnly = skipSystemBodies && inSystemHeader(c);
     for (CXCursor child : childrenOf(c)) {
       CXCursorKind ck = clang_getCursorKind(child);
+      if (declarationOnly && ck != CXCursor_ParmDecl)
+        continue;
       if (ck == CXCursor_ParmDecl || ck == CXCursor_CompoundStmt) {
         if (auto* kid = lowerCursor(child))
           n->kids.push_back(kid);
@@ -1531,10 +1565,12 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
   }
 
   Lowering lowering(*res.tu.arena, tu, &covSet);
+  lowering.skipSystemBodies = opts.skipSystemHeaderBodies;
   res.tu.root = lowering.run(tuCursor);
   res.tu.droppedChildren = lowering.countDropped(tuCursor);
   res.tu.unhandledKinds = std::move(lowering.unhandled);
   midend::inferNoReturn(res.tu); // same-TU wrappers, before anyone builds a CFG
+  res.tu.macroSpellings = std::move(lowering.macroSpellings);
   res.coverage.assign(covSet.begin(), covSet.end());
   std::sort(res.coverage.begin(), res.coverage.end());
 
@@ -1586,6 +1622,18 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
         static_cast<std::vector<std::string>*>(data)->push_back(cxstr(clang_getFileName(file)));
       },
       &res.files);
+  struct SystemCtx {
+    CXTranslationUnit tu;
+    std::set<std::string>* out;
+  } systemCtx{tu, &res.tu.systemHeaders};
+  clang_getInclusions(
+      tu,
+      +[](CXFile file, CXSourceLocation*, unsigned, CXClientData data) {
+        auto& ctx = *static_cast<SystemCtx*>(data);
+        if (clang_Location_isInSystemHeader(clang_getLocationForOffset(ctx.tu, file, 0)))
+          ctx.out->insert(cxstr(clang_getFileName(file)));
+      },
+      &systemCtx);
 
   clang_disposeTranslationUnit(tu);
   clang_disposeIndex(index);

@@ -63,6 +63,9 @@ void expectContains(const std::string& text, const std::string& needle) {
 
 TEST(R05, ThreeKindsOfBrokenTuAppearInEveryOutput) {
   BrokenProject p;
+  // T-81 (R15): clean functions have no JSON row, so give the good TU a finding
+  // to prove it is still analyzed.
+  p.t.write("good.c", "int g(void){ int *p=0; return *p; }\n");
   for (const std::string format : {"json", "sarif", "html"}) {
     const auto r = p.analyze(format);
     EXPECT_EQ(r.code, 2) << r.out;
