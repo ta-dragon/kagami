@@ -1,14 +1,26 @@
 #include "midend/cfg.h"
 
+#include <algorithm>
+#include <iterator>
+#include <optional>
 #include <sstream>
 #include <unordered_map>
+#include <utility>
 
 namespace kagami::midend {
 namespace {
 
-struct LoopCtx {
-  unsigned cont = 0;
-  unsigned brk = 0;
+/// Block where control continues; empty when the statement never falls through.
+using Flow = std::optional<unsigned>;
+
+/// One entry per enclosing loop or switch, innermost last.
+struct Scope {
+  bool isSwitch = false;
+  unsigned head = 0; ///< switch dispatch block
+  bool hasDefault = false;
+  /// Jump sources; linked once the target block has been created.
+  std::vector<std::pair<unsigned, ir::SourceLocation>> breaks;
+  std::vector<std::pair<unsigned, ir::SourceLocation>> continues;
 };
 
 struct PendingGoto {
@@ -35,6 +47,39 @@ std::string condText(ir::Node* n) {
   return s;
 }
 
+ir::SourceLocation locOf(const ir::Node* n) { return n ? n->loc : ir::SourceLocation{}; }
+
+/// Strip the wrappers libclang puts around an expression (implicit casts, parens).
+const ir::Node* unwrap(const ir::Node* n) {
+  using K = ir::Node::Kind;
+  while (n && n->kids.size() == 1 &&
+         (n->kind == K::Unexposed || n->kind == K::ParenExpr || n->kind == K::Cast ||
+          n->kind == K::ExprStmt))
+    n = n->kids.front();
+  return n;
+}
+
+/// A statement that is a direct call to a C library function that never returns.
+bool isNoReturnCall(const ir::Node* s) {
+  const ir::Node* call = unwrap(s);
+  if (!call || call->kind != ir::Node::Kind::Call || call->kids.empty())
+    return false;
+  const ir::Node* callee = unwrap(call->kids.front());
+  if (!callee || callee->kind != ir::Node::Kind::DeclRef)
+    return false;
+  static const char* const kNames[] = {"exit", "abort", "_Exit", "_exit", "longjmp", "quick_exit"};
+  return std::find(std::begin(kNames), std::end(kNames), callee->name) != std::end(kNames);
+}
+
+/// True when a DeclStmt declares only variables without an initializer, i.e.
+/// no code runs for it.
+bool isPlainDecl(const ir::Node* s) {
+  return std::all_of(s->kids.begin(), s->kids.end(),
+                     [](const ir::Node* k) { return !k || k->kids.empty(); });
+}
+
+// Every build function takes the block control arrives in (empty: the code is
+// not reachable by fallthrough) and returns the block control leaves from.
 class Builder {
  public:
   explicit Builder(ir::Node* fn) { cfg_.function = fn; }
@@ -52,7 +97,7 @@ class Builder {
       cfg_.notes.push_back("no body (declaration only)");
       B(entry).closed = true;
     } else {
-      buildCompound(body, entry);
+      build(body, entry);
     }
     resolvePendingGotos();
     return std::make_unique<Cfg>(std::move(cfg_));
@@ -60,8 +105,7 @@ class Builder {
 
  private:
   Cfg cfg_;
-  std::vector<LoopCtx> loops_;
-  std::vector<unsigned> switches_;
+  std::vector<Scope> scopes_;
   std::unordered_map<std::string, unsigned> labelToBlock_;
   std::vector<PendingGoto> pending_;
 
@@ -77,376 +121,324 @@ class Builder {
 
   CfgBlock& B(unsigned i) { return cfg_.blocks[i]; }
 
+  /// The current block, or a fresh one without predecessors for dead code.
+  unsigned open(Flow cur) { return cur ? *cur : newBlock("cont"); }
+
   void addStmt(unsigned b, ir::Node* s) {
     CfgBlock& blk = B(b);
-    if (blk.startLoc.valid() == false && s->loc.valid())
+    if (!blk.startLoc.valid() && s->loc.valid())
       blk.startLoc = s->loc;
     blk.stmts.push_back(s);
   }
 
-  void ensureOpen(unsigned& cur) {
-    if (B(cur).closed)
-      cur = newBlock("cont");
+  void edge(unsigned from, unsigned to, std::string cond, const ir::SourceLocation& loc) {
+    B(from).succs.push_back({to, std::move(cond), loc});
+    B(from).closed = true;
   }
 
-  unsigned brkTarget(ir::Node* s) {
-    if (!switches_.empty())
-      return switches_.back();
-    if (!loops_.empty())
-      return loops_.back().brk;
-    cfg_.notes.push_back("break outside loop/switch (line " + std::to_string(s->loc.line) + ")");
-    return 0;
-  }
-
-  unsigned contTarget(ir::Node* s) {
-    if (!loops_.empty())
-      return loops_.back().cont;
-    cfg_.notes.push_back("continue outside loop (line " + std::to_string(s->loc.line) + ")");
-    return 0;
+  void link(Flow from, unsigned to, const char* cond = "", const ir::SourceLocation& loc = {}) {
+    if (from)
+      edge(*from, to, cond, loc);
   }
 
   // --- statement dispatch ----------------------------------------------------
 
-  void buildCompound(ir::Node* compound, unsigned cur) {
-    for (ir::Node* s : compound->kids) {
-      if (!s)
-        continue;
-      if (s->kind == ir::Node::Kind::Compound) {
-        buildCompound(s, cur);
-        continue;
-      }
-      dispatch(s, cur);
-    }
-  }
-
-  /// Build a body (compound or single statement) into block `b`; when the
-  /// block ends up open and `after` is nonzero, add a fallthrough edge.
-  void buildBody(ir::Node* body, unsigned b, unsigned after) {
-    if (body) {
-      if (body->kind == ir::Node::Kind::Compound) {
-        buildCompound(body, b);
-      } else {
-        unsigned cur = b;
-        dispatch(body, cur);
-      }
-    }
-    if (after && !B(b).closed) {
-      B(b).succs.push_back({after, "", body ? body->loc : ir::SourceLocation{}});
-      B(b).closed = true;
-    }
-  }
-
-  void dispatch(ir::Node* s, unsigned& cur) {
+  Flow build(ir::Node* s, Flow cur) {
     using K = ir::Node::Kind;
+    if (!s)
+      return cur;
     switch (s->kind) {
+    case K::Compound:
+      for (ir::Node* k : s->kids)
+        cur = build(k, cur);
+      return cur;
     case K::DeclStmt:
-    case K::ExprStmt:
-    case K::NullStmt:
-      ensureOpen(cur);
-      addStmt(cur, s);
-      break;
-    case K::Return:
-      ensureOpen(cur);
-      addStmt(cur, s);
-      B(cur).closed = true;
-      break;
-    case K::Break: {
-      ensureOpen(cur);
-      addStmt(cur, s);
-      unsigned t = brkTarget(s);
-      if (t) {
-        B(cur).succs.push_back({t, "break", s->loc});
-        B(cur).closed = true;
-      }
-      break;
+    case K::NullStmt: {
+      // Nothing runs here, so it is not dead code either.
+      if (!cur && (s->kind == K::NullStmt || isPlainDecl(s)))
+        return cur;
+      const unsigned b = open(cur);
+      addStmt(b, s);
+      return b;
     }
-    case K::Continue: {
-      ensureOpen(cur);
-      addStmt(cur, s);
-      unsigned t = contTarget(s);
-      if (t) {
-        B(cur).succs.push_back({t, "continue", s->loc});
-        B(cur).closed = true;
-      }
-      break;
+    case K::Return: {
+      const unsigned b = open(cur);
+      addStmt(b, s);
+      B(b).closed = true;
+      return std::nullopt;
     }
+    case K::Break:
+    case K::Continue:
+      return buildJump(s, cur);
     case K::Goto: {
-      ensureOpen(cur);
-      addStmt(cur, s);
-      auto it = labelToBlock_.find(s->name);
-      if (it != labelToBlock_.end()) {
-        B(cur).succs.push_back({it->second, "goto " + s->name, s->loc});
-        B(cur).closed = true;
-      } else {
-        pending_.push_back({cur, s->name, s->loc});
-        // A forward goto also terminates its block: statements after
-        // it are reachable only via a goto edge landing below, so
-        // they must start a fresh block (T-33 dead code).
-        B(cur).closed = true;
-      }
-      break;
+      const unsigned b = open(cur);
+      addStmt(b, s);
+      B(b).closed = true;
+      pending_.push_back({b, s->name, s->loc});
+      return std::nullopt;
     }
     case K::Label: {
       // A label always starts a new block (goto landing site).
-      unsigned lb = newBlock("label:" + s->name);
-      if (!B(cur).closed) {
-        B(cur).succs.push_back({lb, "fallthrough", s->loc});
-        B(cur).closed = true;
-      }
+      const unsigned lb = newBlock("label:" + s->name);
+      link(cur, lb, "fallthrough", s->loc);
       labelToBlock_[s->name] = lb;
-      addStmt(lb, s);
-      cur = lb;
-      break;
+      B(lb).startLoc = s->loc;
+      return build(kidAt(s, 0), lb);
     }
+    case K::Case:
+    case K::Default:
+      return buildCase(s, cur);
     case K::If:
-      buildIf(s, cur);
-      break;
+      return buildIf(s, cur);
     case K::While:
-      buildWhile(s, cur);
-      break;
+      return buildWhile(s, cur);
     case K::DoWhile:
-      buildDo(s, cur);
-      break;
+      return buildDo(s, cur);
     case K::For:
-      buildFor(s, cur);
-      break;
+      return buildFor(s, cur);
     case K::Switch:
-      buildSwitch(s, cur);
-      break;
-    default:
-      // Opaque statements (unexposed, etc.): emit as-is.
-      ensureOpen(cur);
-      addStmt(cur, s);
-      break;
+      return buildSwitch(s, cur);
+    default: {
+      // Expression statements and opaque statements: emit as-is.
+      const unsigned b = open(cur);
+      addStmt(b, s);
+      if (isNoReturnCall(s)) {
+        B(b).closed = true;
+        return std::nullopt;
+      }
+      return b;
     }
+    }
+  }
+
+  Flow buildJump(ir::Node* s, Flow cur) {
+    const bool isBreak = s->kind == ir::Node::Kind::Break;
+    const unsigned b = open(cur);
+    addStmt(b, s);
+    for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+      if (!isBreak && it->isSwitch)
+        continue;
+      (isBreak ? it->breaks : it->continues).push_back({b, s->loc});
+      B(b).closed = true;
+      return std::nullopt;
+    }
+    cfg_.notes.push_back(
+        std::string(isBreak ? "break outside loop/switch" : "continue outside loop") + " (line " +
+        std::to_string(s->loc.line) + ")");
+    return b;
   }
 
   // --- structured constructs --------------------------------------------------
 
-  void buildIf(ir::Node* s, unsigned& cur) {
-    ir::Node* cond = kidAt(s, 0);
-    ir::Node* thn = kidAt(s, 1);
-    ir::Node* els = kidAt(s, 2);
-
-    unsigned t = newBlock("then");
-    unsigned e = els ? newBlock("else") : 0;
-    unsigned a = newBlock("after-if");
-
-    ensureOpen(cur);
-    ir::SourceLocation condLoc = cond ? cond->loc : ir::SourceLocation{};
-    B(cur).succs.push_back({t, condText(cond), condLoc});
-    if (els)
-      B(cur).succs.push_back({e, "else", condLoc});
-    else
-      B(cur).succs.push_back({a, "else", condLoc}); // false → after-if
-    B(cur).closed = true;
-
-    buildBody(thn, t, a);
-    if (els)
-      buildBody(els, e, a);
-    cur = a;
+  /// Leading kids of if/switch/while that run before the condition: a C++17
+  /// init statement and/or the condition variable.
+  Flow buildPrelude(ir::Node* s, size_t count, Flow cur) {
+    for (size_t i = 0; i < count; ++i) {
+      ir::Node* k = s->kids[i];
+      if (!k)
+        continue;
+      const unsigned b = open(cur);
+      addStmt(b, k);
+      cur = b;
+    }
+    return cur;
   }
 
-  void buildWhile(ir::Node* s, unsigned& cur) {
-    ir::Node* cond = kidAt(s, 0);
-    ir::Node* bodyK = kidAt(s, 1);
+  Flow buildIf(ir::Node* s, Flow cur) {
+    // [init?, condvar?, cond, then, else?]; the frontend marks an init
+    // statement with "i" when the kid kinds alone cannot tell.
+    size_t skip = s->stringValue == "i" ? 1 : 0;
+    while (skip < s->kids.size() && s->kids[skip] &&
+           (s->kids[skip]->kind == ir::Node::Kind::DeclStmt ||
+            s->kids[skip]->kind == ir::Node::Kind::Var))
+      ++skip;
+    ir::Node* cond = kidAt(s, skip);
+    ir::Node* thn = kidAt(s, skip + 1);
+    ir::Node* els = kidAt(s, skip + 2);
 
-    unsigned h = newBlock("while.cond");
-    unsigned body = newBlock("while.body");
-    unsigned after = newBlock("after-while");
+    const unsigned head = open(buildPrelude(s, std::min(skip, s->kids.size()), cur));
+    const ir::SourceLocation condLoc = locOf(cond);
 
-    ensureOpen(cur);
-    B(cur).succs.push_back({h, condText(cond), cond ? cond->loc : ir::SourceLocation{}});
-    B(cur).closed = true;
+    const unsigned t = newBlock("then");
+    edge(head, t, condText(cond), condLoc);
+    const Flow thenEnd = build(thn, t);
 
-    loops_.push_back({h, after});
-    buildBody(bodyK, body, h); // open body -> back edge to cond
-    loops_.pop_back();
+    Flow elseEnd;
+    if (els) {
+      const unsigned e = newBlock("else");
+      edge(head, e, "else", condLoc);
+      elseEnd = build(els, e);
+    }
 
-    ir::SourceLocation condLoc = cond ? cond->loc : ir::SourceLocation{};
-    B(h).succs.push_back({body, condText(cond), condLoc});
-    B(h).succs.push_back({after, "exit", condLoc});
-    B(h).closed = true;
-    cur = after;
+    const unsigned after = newBlock("after-if");
+    if (!els)
+      edge(head, after, "else", condLoc); // false → after-if
+    link(thenEnd, after, "", locOf(thn));
+    link(elseEnd, after, "", locOf(els));
+    return after;
   }
 
-  void buildDo(ir::Node* s, unsigned& cur) {
-    ir::Node* bodyK = kidAt(s, 0);
+  /// Link the break statements of the innermost scope to `after` and pop it.
+  void closeScope(unsigned after) {
+    for (const auto& [from, loc] : scopes_.back().breaks)
+      edge(from, after, "break", loc);
+    scopes_.pop_back();
+  }
+
+  void linkContinues(unsigned target) {
+    for (const auto& [from, loc] : scopes_.back().continues)
+      edge(from, target, "continue", loc);
+  }
+
+  Flow buildWhile(ir::Node* s, Flow cur) {
+    // [condvar?, cond, body]
+    const size_t n = s->kids.size();
+    ir::Node* cond = n >= 2 ? s->kids[n - 2] : nullptr;
+    ir::Node* body = n >= 1 ? s->kids[n - 1] : nullptr;
+    const ir::SourceLocation condLoc = locOf(cond);
+
+    const unsigned pre = open(cur);
+    const unsigned h = newBlock("while.cond");
+    edge(pre, h, condText(cond), condLoc);
+    buildPrelude(s, n >= 2 ? n - 2 : 0, h);
+
+    const unsigned bodyB = newBlock("while.body");
+    edge(h, bodyB, condText(cond), condLoc);
+    scopes_.push_back({});
+    link(build(body, bodyB), h, "", locOf(body)); // back edge to cond
+    linkContinues(h);
+
+    const unsigned after = newBlock("after-while");
+    edge(h, after, "exit", condLoc);
+    closeScope(after);
+    return after;
+  }
+
+  Flow buildDo(ir::Node* s, Flow cur) {
+    ir::Node* body = kidAt(s, 0);
     ir::Node* cond = kidAt(s, 1);
+    const ir::SourceLocation condLoc = locOf(cond);
 
-    unsigned body = newBlock("do.body");
-    unsigned h = newBlock("do.cond");
-    unsigned after = newBlock("after-do");
+    const unsigned pre = open(cur);
+    const unsigned bodyB = newBlock("do.body");
+    edge(pre, bodyB, "", s->loc);
+    scopes_.push_back({});
+    const Flow end = build(body, bodyB);
 
-    ensureOpen(cur);
-    B(cur).succs.push_back({body, "", s->loc});
-    B(cur).closed = true;
+    const unsigned h = newBlock("do.cond");
+    link(end, h, "", locOf(body));
+    linkContinues(h);
+    edge(h, bodyB, condText(cond), condLoc);
 
-    loops_.push_back({h, after});
-    buildBody(bodyK, body, h);
-    loops_.pop_back();
-
-    ir::SourceLocation condLoc = cond ? cond->loc : ir::SourceLocation{};
-    B(h).succs.push_back({body, condText(cond), condLoc});
-    B(h).succs.push_back({after, "exit", condLoc});
-    B(h).closed = true;
-    cur = after;
+    const unsigned after = newBlock("after-do");
+    edge(h, after, "exit", condLoc);
+    closeScope(after);
+    return after;
   }
 
-  void buildFor(ir::Node* s, unsigned& cur) {
-    // Children in source order: init?, cond?, inc?, body(compound, last).
-    std::vector<ir::Node*> parts;
-    for (ir::Node* k : s->kids) {
-      if (k)
-        parts.push_back(k);
+  Flow buildFor(ir::Node* s, Flow cur) {
+    // Kids are the parts that are present, in source order, then the body.
+    // With one or two parts the frontend records which ones ("i", "c", "n").
+    const size_t parts = s->kids.empty() ? 0 : s->kids.size() - 1;
+    ir::Node* body = s->kids.empty() ? nullptr : s->kids.back();
+    std::string roles = s->stringValue;
+    if (roles.size() != parts) {
+      // All three present, or unknown (header produced by a macro).
+      static const char* const kGuess[] = {"", "c", "cn", "icn"};
+      roles = kGuess[std::min<size_t>(parts, 3)];
+      if (parts > 0 && parts < 3 && s->kids[0] && s->kids[0]->kind == ir::Node::Kind::DeclStmt)
+        roles = parts == 1 ? "i" : "ic";
     }
     ir::Node* init = nullptr;
     ir::Node* cond = nullptr;
     ir::Node* inc = nullptr;
-    ir::Node* bodyK = nullptr;
+    for (size_t i = 0; i < roles.size() && i < parts; ++i)
+      (roles[i] == 'i' ? init : roles[i] == 'c' ? cond : inc) = s->kids[i];
 
-    if (!parts.empty() && parts.back()->kind == ir::Node::Kind::Compound) {
-      bodyK = parts.back();
-      parts.pop_back();
-    }
-    if (!parts.empty() && parts.front()->kind == ir::Node::Kind::DeclStmt) {
-      init = parts.front();
-      parts.erase(parts.begin());
-    }
-    if (parts.size() == 3) {
-      init = parts[0];
-      cond = parts[1];
-      inc = parts[2];
-    } else if (parts.size() == 2) {
-      cond = parts[0];
-      inc = parts[1];
-    } else if (parts.size() == 1) {
-      cond = parts[0];
-    }
-
-    unsigned h = newBlock("for.cond");
-    unsigned incB = newBlock("for.inc");
-    unsigned bodyB = newBlock("for.body");
-    unsigned after = newBlock("after-for");
-
-    ensureOpen(cur);
+    const unsigned pre = open(cur);
     if (init)
-      addStmt(cur, init);
-    B(cur).succs.push_back({h, condText(cond), cond ? cond->loc : ir::SourceLocation{}});
-    B(cur).closed = true;
+      addStmt(pre, init);
+    const ir::SourceLocation condLoc = locOf(cond);
+    const unsigned h = newBlock("for.cond");
+    edge(pre, h, condText(cond), condLoc);
 
-    loops_.push_back({incB, after});
-    buildBody(bodyK, bodyB, incB);
-    loops_.pop_back();
+    const unsigned bodyB = newBlock("for.body");
+    edge(h, bodyB, condText(cond), condLoc);
+    scopes_.push_back({});
+    const Flow end = build(body, bodyB);
 
+    const unsigned incB = newBlock("for.inc");
+    link(end, incB, "", locOf(body));
+    linkContinues(incB);
     if (inc)
       addStmt(incB, inc);
-    B(incB).succs.push_back({h, "increment", inc ? inc->loc : ir::SourceLocation{}});
-    B(incB).closed = true;
+    edge(incB, h, "increment", locOf(inc));
 
-    ir::SourceLocation condLoc = cond ? cond->loc : ir::SourceLocation{};
-    B(h).succs.push_back({bodyB, condText(cond), condLoc});
-    B(h).succs.push_back({after, "exit", condLoc});
-    B(h).closed = true;
-    cur = after;
+    const unsigned after = newBlock("after-for");
+    if (cond)
+      edge(h, after, "exit", condLoc); // no condition: only break leaves
+    closeScope(after);
+    return after;
   }
 
-  void buildSwitch(ir::Node* s, unsigned& cur) {
-    ir::Node* cond = kidAt(s, 0);
-    ir::Node* bodyK = kidAt(s, 1);
+  Flow buildSwitch(ir::Node* s, Flow cur) {
+    // [init?, condvar?, cond, body]
+    const size_t n = s->kids.size();
+    ir::Node* cond = n >= 2 ? s->kids[n - 2] : nullptr;
+    ir::Node* body = n >= 1 ? s->kids[n - 1] : nullptr;
+    const ir::SourceLocation condLoc = locOf(cond);
 
-    unsigned d = newBlock("switch");
-    unsigned after = newBlock("after-switch");
+    const unsigned pre = open(buildPrelude(s, n >= 2 ? n - 2 : 0, cur));
+    const unsigned d = newBlock("switch");
+    edge(pre, d, condText(cond), condLoc);
 
-    ensureOpen(cur);
-    B(cur).succs.push_back({d, condText(cond), cond ? cond->loc : ir::SourceLocation{}});
-    B(cur).closed = true;
-    switches_.push_back(after);
+    Scope scope;
+    scope.isSwitch = true;
+    scope.head = d;
+    scopes_.push_back(std::move(scope));
+    // Control enters the body only through a case label.
+    const Flow end = build(body, std::nullopt);
+    const bool hasDefault = scopes_.back().hasDefault;
 
-    // Flatten the switch body into case segments. libclang nests only the
-    // first statement inside a CaseStmt ([case-expr, sub-stmt]); trailing
-    // siblings (break, further statements) belong to the current segment.
-    struct Seg {
-      ir::Node* marker = nullptr;
-      std::vector<ir::Node*> stmts;
-    };
-    std::vector<Seg> segs;
-    if (bodyK) {
-      std::vector<ir::Node*> top;
-      if (bodyK->kind == ir::Node::Kind::Compound) {
-        top = bodyK->kids;
-      } else {
-        top.push_back(bodyK);
-      }
-      for (ir::Node* k : top) {
-        if (!k)
-          continue;
-        if (k->kind == ir::Node::Kind::Case || k->kind == ir::Node::Kind::Default) {
-          segs.push_back({k, {}});
-          ir::Node* sub = nullptr;
-          for (ir::Node* kk : k->kids) {
-            if (kk->kind == ir::Node::Kind::IntegerLiteral) {
-              if (!k->intValue)
-                k->intValue = kk->intValue;
-              continue;
-            }
-            sub = kk; // last non-literal child is the sub-statement
-          }
-          if (sub)
-            segs.back().stmts.push_back(sub);
-        } else if (!segs.empty()) {
-          segs.back().stmts.push_back(k);
-        }
-        // Statements before the first case label are dropped (rare).
-      }
+    const unsigned after = newBlock("after-switch");
+    if (!hasDefault)
+      edge(d, after, "no case", condLoc);
+    link(end, after, "fallthrough");
+    closeScope(after);
+    return after;
+  }
+
+  /// case/default label, at any depth inside its switch.
+  Flow buildCase(ir::Node* s, Flow cur) {
+    const bool isDefault = s->kind == ir::Node::Kind::Default;
+    // [value, (range end,) sub-statement] / [sub-statement]
+    ir::Node* sub = nullptr;
+    if (s->kids.size() >= (isDefault ? 1u : 2u))
+      sub = s->kids.back();
+
+    const auto sw =
+        std::find_if(scopes_.rbegin(), scopes_.rend(), [](const Scope& x) { return x.isSwitch; });
+    if (sw == scopes_.rend()) {
+      cfg_.notes.push_back("case outside switch (line " + std::to_string(s->loc.line) + ")");
+      return build(sub, cur);
     }
-
-    std::vector<unsigned> caseBlocks;
-    for (const Seg& seg : segs) {
-      caseBlocks.push_back(
-          newBlock(seg.marker->kind == ir::Node::Kind::Default ? "default" : "case"));
-    }
-
-    for (size_t i = 0; i < segs.size(); ++i) {
-      const Seg& seg = segs[i];
-      unsigned cb = caseBlocks[i];
-      addStmt(cb, seg.marker);
-
-      std::string edgeLabel =
-          seg.marker->kind == ir::Node::Kind::Default
-              ? "default"
-              : ("case " + (seg.marker->intValue ? std::to_string(*seg.marker->intValue) : "?"));
-      B(d).succs.push_back({cb, edgeLabel, seg.marker->loc});
-
-      for (ir::Node* st : seg.stmts) {
-        if (st->kind == ir::Node::Kind::Compound) {
-          buildCompound(st, cb);
-        } else {
-          dispatch(st, cb);
-        }
-      }
-    }
-
-    // Fallthrough: an open case flows into the next case block (or the exit).
-    for (size_t i = 0; i < caseBlocks.size(); ++i) {
-      unsigned cb = caseBlocks[i];
-      if (!B(cb).closed) {
-        unsigned next = (i + 1 < caseBlocks.size()) ? caseBlocks[i + 1] : after;
-        B(cb).succs.push_back({next, "fallthrough", ir::SourceLocation{}});
-        B(cb).closed = true;
-      }
-    }
-
-    switches_.pop_back();
-    cur = after;
+    const unsigned cb = newBlock(isDefault ? "default" : "case");
+    B(cb).startLoc = s->loc;
+    std::string label = "default";
+    if (!isDefault)
+      label = "case " + (s->intValue ? std::to_string(*s->intValue) : "?");
+    sw->hasDefault = sw->hasDefault || isDefault;
+    // Not edge(): the dispatch block is closed already.
+    B(sw->head).succs.push_back({cb, std::move(label), s->loc});
+    link(cur, cb, "fallthrough");
+    return build(sub, cb);
   }
 
   void resolvePendingGotos() {
     for (const PendingGoto& p : pending_) {
       auto it = labelToBlock_.find(p.label);
       if (it != labelToBlock_.end()) {
-        B(p.block).succs.push_back({it->second, "goto " + p.label, p.loc});
-        B(p.block).closed = true;
+        edge(p.block, it->second, "goto " + p.label, p.loc);
       } else {
         cfg_.notes.push_back("unresolved goto label '" + p.label + "'");
       }

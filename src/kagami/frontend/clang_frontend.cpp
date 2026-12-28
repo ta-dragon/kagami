@@ -480,6 +480,47 @@ class Lowering {
     return cxstr(clang_getCursorSpelling(c)); // fallback
   }
 
+  static unsigned startOffset(CXSourceLocation loc) {
+    unsigned offset = 0;
+    clang_getExpansionLocation(loc, nullptr, nullptr, nullptr, &offset);
+    return offset;
+  }
+
+  /// Offsets of the ';' directly inside the parentheses of a statement header,
+  /// looking from the start of `c` up to the start of `until`.
+  std::vector<unsigned> headerSemicolons(CXCursor c, CXCursor until) {
+    CXSourceRange r = clang_getRange(clang_getRangeStart(clang_getCursorExtent(c)),
+                                     clang_getRangeStart(clang_getCursorExtent(until)));
+    CXToken* tokens = nullptr;
+    unsigned n = 0;
+    clang_tokenize(tu_, r, &tokens, &n);
+    std::vector<unsigned> out;
+    int depth = 0;
+    for (unsigned i = 0; i < n; ++i) {
+      const std::string t = cxstr(clang_getTokenSpelling(tu_, tokens[i]));
+      if (t == "(" || t == "{" || t == "[")
+        ++depth;
+      else if (t == ")" || t == "}" || t == "]")
+        --depth;
+      else if (t == ";" && depth == 1)
+        out.push_back(startOffset(clang_getTokenLocation(tu_, tokens[i])));
+    }
+    if (tokens)
+      clang_disposeTokens(tu_, tokens, n);
+    return out;
+  }
+
+  /// "i" / "c" / "n" for each for-loop part that is present ("" if unknown).
+  std::string forRoles(CXCursor c, const std::vector<CXCursor>& kids) {
+    const auto semis = headerSemicolons(c, kids.back());
+    std::string roles;
+    for (size_t i = 0; semis.size() == 2 && i + 1 < kids.size(); ++i) {
+      const unsigned at = startOffset(clang_getRangeStart(clang_getCursorExtent(kids[i])));
+      roles += at < semis[0] ? 'i' : at < semis[1] ? 'c' : 'n';
+    }
+    return roles;
+  }
+
   std::string gotoLabelName(CXCursor c) {
     // GotoStmt's child is a LabelRef cursor whose spelling is the label.
     for (CXCursor child : childrenOf(c)) {
@@ -853,7 +894,13 @@ class Lowering {
         break;
       }
       auto* n = mk(k, c);
-      lowerChildren(n, c);
+      const auto kids = childrenOf(c);
+      lowerChildList(n, kids);
+      // The CFG cannot tell from the kids which parts are present.
+      if (k == K::For && (kids.size() == 2 || kids.size() == 3))
+        n->stringValue = forRoles(c, kids);
+      if (k == K::If && kids.size() >= 3 && !headerSemicolons(c, kids[1]).empty())
+        n->stringValue = "i"; // C++17 init statement
       return n;
     }
     case CXCursor_CaseStmt: {
