@@ -8,7 +8,39 @@
 
 #include "ir/ir_dump.h" // collectFunctions
 
+#include <algorithm>
+
 namespace kagami::analysis {
+
+namespace {
+
+/// T-81: drop system-header findings and note where a macro was spelled.
+void finishLocations(const ir::TranslationUnit& tu, const DriverOptions& options,
+                     std::vector<Defect>& defects) {
+  if (!options.systemHeaders) {
+    defects.erase(std::remove_if(defects.begin(), defects.end(),
+                                 [&](const Defect& d) {
+                                   return tu.systemHeaders.count(d.location.file) != 0;
+                                 }),
+                  defects.end());
+  }
+  for (Defect& d : defects) {
+    const auto it = tu.macroSpellings.find(
+        std::make_tuple(d.location.file, static_cast<unsigned>(d.location.line),
+                        static_cast<unsigned>(d.location.column)));
+    if (it != tu.macroSpellings.end())
+      d.notes.push_back("in macro expansion; spelled at " +
+                        it->second.file.substr(it->second.file.find_last_of("/\\") + 1) + ":" +
+                        std::to_string(it->second.line));
+  }
+}
+
+bool hasBody(const ir::Node& fn) {
+  return std::any_of(fn.kids.begin(), fn.kids.end(),
+                     [](const ir::Node* k) { return k && k->kind == ir::Node::Kind::Compound; });
+}
+
+} // namespace
 
 DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& registry,
                          const DriverOptions& options) {
@@ -43,7 +75,7 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
   }
 
   for (ir::Node* fn : fns) {
-    if (!fn)
+    if (!fn || (fn->isSystemHeader && !options.systemHeaders))
       continue;
     AnalysisResult r;
     r.function = fn->name;
@@ -52,8 +84,12 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
       for (Defect d : c->analyzeFunction(*fn, budget))
         r.defects.push_back(std::move(d));
     }
-    out.results.push_back(std::move(r));
-    ++out.functionsAnalyzed;
+    finishLocations(tu, options, r.defects);
+    const bool body = hasBody(*fn);
+    if (body || !r.defects.empty())
+      out.results.push_back(std::move(r));
+    if (body)
+      ++out.functionsAnalyzed;
     if (budget.exhausted()) {
       out.budgetExhausted = true;
       break; // partial results (spec 02 §7.2)
@@ -64,6 +100,9 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
   // stopped before that function, preserve the TU-only row instead of dropping
   // the style finding. Checker registration order makes unmatched rows deterministic.
   for (AnalysisResult& tuResult : tuResults) {
+    finishLocations(tu, options, tuResult.defects);
+    if (tuResult.defects.empty())
+      continue;
     bool merged = false;
     for (AnalysisResult& result : out.results) {
       if (result.function != tuResult.function)

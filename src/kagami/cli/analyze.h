@@ -103,12 +103,16 @@ DiffAwareResult validateDiffAware(const DiffAwareOptions& options);
 DiffAwareResult filterDiffAware(kagami::report::Report& report, const DiffAwareOptions& options);
 
 struct AnalyzeOptions {
-  std::string dir;                     ///< required T-43 scan root
-  std::string out;                     ///< required exact report output path
-  std::string format = "json";         ///< json | html | sarif
-  int minIntegrity = 1;                ///< ReportOptions filter; valid range is 1..4
-  unsigned jobs = 1;                   ///< 1 = sequential test/default, 0/N = T-55 workers
-  bool styleOnly = false;              ///< T-68 lint/style-only pass; forwarded to DriverOptions
+  std::string dir;             ///< required T-43 scan root
+  std::string out;             ///< required exact report output path
+  std::string format = "json"; ///< json | html | sarif
+  int minIntegrity = 1;        ///< ReportOptions filter; valid range is 1..4
+  unsigned jobs = 1;           ///< 1 = sequential test/default, 0/N = T-55 workers
+  bool styleOnly = false;      ///< T-68 lint/style-only pass; forwarded to DriverOptions
+  bool systemHeaders = false;  ///< T-81 also analyze system headers
+  /// T-81: ECMAScript regex; header defects are reported only when their
+  /// project-relative path contains a match. Empty = all project headers.
+  std::string headerFilter;
   std::vector<std::string> extensions; ///< empty → T-43 default TU set
   std::vector<std::string> clangArgs;  ///< forwarded to each frontend parse
   GateOptions gate;                    ///< T-62 whole-report gate; all -1 = unset

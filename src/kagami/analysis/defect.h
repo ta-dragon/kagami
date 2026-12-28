@@ -71,6 +71,8 @@ struct Defect {
   std::string function;            ///< enclosing function name
   std::vector<DefectEvent> events; ///< ordered path trace
   std::vector<std::string> notes;  ///< human-readable annotations
+  /// TUs that reported this same header defect (T-81); empty for one TU.
+  std::vector<std::string> occurrenceTus;
 };
 
 std::string impactToString(Impact i);

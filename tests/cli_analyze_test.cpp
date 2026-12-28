@@ -191,7 +191,7 @@ TEST(CliAnalyze, JsonSuccess) {
   const std::string json = readFile(options.out);
   EXPECT_NE(json.find("KGM-CLI-001"), std::string::npos);
   EXPECT_NE(json.find("bad"), std::string::npos);
-  EXPECT_NE(json.find("good"), std::string::npos);
+  EXPECT_EQ(json.find("good"), std::string::npos); // T-81: no rows without defects
   EXPECT_NE(json.find("defects"), std::string::npos);
   std::filesystem::remove_all(root);
 }
@@ -245,9 +245,7 @@ TEST(CliAnalyze, IntegrityFilter) {
   EXPECT_EQ(result.defectsFiltered, 1u);
   ASSERT_TRUE(std::filesystem::exists(options.out));
   const std::string json = readFile(options.out);
-  EXPECT_EQ(json.find("KGM-CLI-001"), std::string::npos);
-  EXPECT_NE(json.find("defects"), std::string::npos);
-  EXPECT_NE(json.find("good"), std::string::npos);
+  EXPECT_EQ(json, "[]"); // T-81: every finding filtered, so no rows
   std::filesystem::remove_all(root);
 }
 

@@ -33,8 +33,8 @@ namespace kagami::analysis {
 
 struct DriverResult {
   std::vector<AnalysisResult> results; ///< one per analyzed function
-  size_t functionsAnalyzed = 0;
-  bool budgetExhausted = false; ///< stopped early on budget
+  size_t functionsAnalyzed = 0;        ///< functions with a body (no prototypes)
+  bool budgetExhausted = false;        ///< stopped early on budget
 };
 
 /// Driver options (T-04). An empty budget (steps == 0) is derived from the
@@ -43,10 +43,13 @@ struct DriverOptions {
   CheckLevel level = CheckLevel::Normal;
   AnalysisBudget budget;
   bool styleOnly = false; ///< T-68: run only EngineKind::Lint checkers
+  /// T-81: also analyze (and report in) system headers.
+  bool systemHeaders = false;
 };
 
 /// Run all enabled checkers over every function of the TU.
-/// Functions with no defects still produce an (empty) AnalysisResult.
+/// Functions with no defects still produce an (empty) AnalysisResult; bodiless
+/// declarations and (unless options.systemHeaders) system headers do not.
 DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& registry,
                          const DriverOptions& options = {});
 

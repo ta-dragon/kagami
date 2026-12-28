@@ -224,7 +224,19 @@ std::string defectToJson(const Defect& d) {
       out += ", ";
     jsonEscape(d.notes[i], out);
   }
-  out += "]\n}";
+  out += "]";
+  if (!d.occurrenceTus.empty()) {
+    out += ",\n";
+    jsonKey(out, "occurrenceTus");
+    out += "[";
+    for (size_t i = 0; i < d.occurrenceTus.size(); ++i) {
+      if (i)
+        out += ", ";
+      jsonEscape(d.occurrenceTus[i], out);
+    }
+    out += "]";
+  }
+  out += "\n}";
   return out;
 }
 
