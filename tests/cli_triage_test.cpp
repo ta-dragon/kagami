@@ -248,7 +248,7 @@ TEST(CliTriage, FingerprintSetAndUsageErrors) {
   missingDefect.selector = "no-such";
   missingDefect.state = "confirmed";
   auto missing = triage(store, missingDefect);
-  EXPECT_EQ(missing.exitCode, 2);
+  EXPECT_EQ(missing.exitCode, 3);
   EXPECT_NE(missing.error.find("defect not found"), std::string::npos);
 
   TriageOptions unknown;

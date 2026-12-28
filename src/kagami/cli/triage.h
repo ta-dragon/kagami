@@ -16,8 +16,10 @@
 //   - config show/validate uses capture::loadConfig's YAML subset. checker
 //     entries are emitted in std::map order and suppressions in vector order;
 //     config init and rich YAML serialization land later.
+//   - list/set see one row per issue (its newest occurrence); the state is
+//     stored with the issue and carried into later snapshots.
 //   - All cores return spec 04 §8 exit codes: 0 success, 2 Store/registry/
-//     config error, 3 usage/configuration error. Output is tab-separated
+//     config error, 3 usage/configuration error or unknown defect. Output is tab-separated
 //     table text; no defect/rule count alone changes the exit code.
 
 #pragma once

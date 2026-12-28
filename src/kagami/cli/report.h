@@ -4,8 +4,8 @@
 // docs/impl/0003 T-60 (depends T-51,T-56).
 //
 // v0 approach: Store-backed command cores plus thin executable dispatch:
-//   - report uses report::makeReport(Store&, ReportOptions), including the
-//     empty-snapshotId = all-snapshots convention and min-integrity 1..4
+//   - report uses report::makeReport(Store&, ReportOptions) for one snapshot
+//     (empty or "latest" = the newest analyzed one) with the min-integrity 1..4
 //     filter. format=json/html/sarif writes through T-56/T-57/T-58; csv/junit
 //     and the default report directory layout land later.
 //   - ReportCliOptions.out empty means return text in ReportCliResult.output
@@ -16,9 +16,10 @@
 //     remain later.
 //   - diff accepts BASE...TARGET, BASE..TARGET, BASE->TARGET or the UTF-8
 //     ellipsis and calls backend::compareSnapshots. table/json are v0; the
-//     JSON object has fixed added/fixed arrays and no run-local ordering.
+//     JSON object has fixed added/fixed/unchanged/unknown arrays. "latest" is
+//     accepted wherever a snapshot id is.
 //   - Exit codes follow spec 04 §8: 0 success, 2 Store/compare/I/O error,
-//     3 usage/configuration error. Defects alone never change the exit code;
+//     3 usage/configuration error or unknown snapshot id. Defects alone never change the exit code;
 //     quality-gate evaluation remains T-62.
 
 #pragma once
@@ -33,7 +34,7 @@
 namespace kagami::cli {
 
 struct ReportCliOptions {
-  std::string snapshotId;      ///< empty = all snapshots for the T-56 Store overload
+  std::string snapshotId;      ///< empty or "latest" = newest analyzed snapshot
   std::string format = "html"; ///< json | html | sarif (v0)
   std::string out;             ///< empty = stdout, nonempty = exact report path
   int minIntegrity = 1;        ///< valid values are 1..4

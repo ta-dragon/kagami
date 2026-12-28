@@ -3,6 +3,7 @@
 #include "cli/analyze.h"
 
 #include "backend/parallel.h"
+#include "cli/database.h"
 #include "cli/git_diff.h"
 #include "core/path.h"
 #include "report/html.h"
@@ -430,7 +431,7 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     out.error = "scan directory required";
     return out;
   }
-  if (options.out.empty()) {
+  if (options.out.empty() && options.db.empty()) {
     out.exitCode = 3;
     out.error = "output path required";
     return out;
@@ -475,6 +476,12 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     out.exitCode = 3;
     out.error = "scan directory is not a directory: " + options.dir;
     return out;
+  }
+
+  if (!options.db.empty()) {
+    out.exitCode = checkNewSnapshotId(options.db, options.snapshotId, out.error);
+    if (out.exitCode != 0)
+      return out;
   }
 
   const std::string root = core::absolutePath(options.dir);
@@ -531,7 +538,7 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     return out;
   }
 
-  report.incompleteTus = std::move(analyzed.incompleteTus);
+  report.incompleteTus = analyzed.incompleteTus;
   if (!options.headerFilter.empty())
     filterHeaders(report, headerFilter, analyzed.tus, root);
   auto diff = filterDiffAware(report, diffAware);
@@ -549,9 +556,25 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   out.incompleteTus = report.incompleteTus;
   out.tuOutput = tuSummary(report.incompleteTus);
 
+  if (!options.db.empty()) {
+    // The snapshot keeps the unfiltered result: min-integrity, the
+    // header filter and diff-aware only shape the report and the gate.
+    auto full = report::makeReport(analyzed.results);
+    full.incompleteTus = analyzed.incompleteTus;
+    relativizeReport(full, root);
+    std::string storeError;
+    out.snapshotId = storeAnalysis(options, root, registry, analyzed, full, report, storeError);
+    if (out.snapshotId.empty()) {
+      out.exitCode = 2;
+      out.error = "cannot save snapshot: " + storeError;
+      return out;
+    }
+  }
+
   std::string saveError;
-  bool saved = false;
-  if (options.format == "json") {
+  bool saved = options.out.empty(); // stored only
+  if (saved) {
+  } else if (options.format == "json") {
     saved = report::saveReport(options.out, report, saveError);
   } else if (options.format == "html") {
     report::HtmlOptions htmlOptions;
@@ -567,6 +590,7 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   }
 
   out.reportPath = options.out;
+  out.completed = true;
   auto gate = evaluateGate(report, options.gate);
   out.gateReportedDefects = gate.reportedDefects;
   out.gateHighDefects = gate.highDefects;

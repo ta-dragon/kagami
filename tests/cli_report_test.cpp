@@ -215,7 +215,7 @@ TEST(CliStore, SnapshotListShowJson) {
 
   show.id = "no-such";
   auto missing = kagami::cli::snapshot(store, show);
-  EXPECT_EQ(missing.exitCode, 2);
+  EXPECT_EQ(missing.exitCode, 3);
   EXPECT_NE(missing.error.find("not found"), std::string::npos);
 }
 
@@ -238,7 +238,7 @@ TEST(CliStore, SnapshotDeleteExport) {
 
   remove.ids = {"no-such"};
   auto missingRemove = kagami::cli::snapshot(store, remove);
-  EXPECT_EQ(missingRemove.exitCode, 2);
+  EXPECT_EQ(missingRemove.exitCode, 3);
   EXPECT_NE(missingRemove.error.find("not found"), std::string::npos);
 
   auto expSnapshot = makeSnapshot("snap-exp");
@@ -258,7 +258,7 @@ TEST(CliStore, SnapshotDeleteExport) {
 
   exportOptions.id = "no-such";
   auto missing = kagami::cli::snapshot(store, exportOptions);
-  EXPECT_EQ(missing.exitCode, 2);
+  EXPECT_EQ(missing.exitCode, 3);
   EXPECT_NE(missing.error.find("not found"), std::string::npos);
   std::filesystem::remove_all(root);
 }
@@ -305,7 +305,7 @@ TEST(CliStore, DiffJsonTableAndErrors) {
 
   options.base = "no-such";
   auto missing = kagami::cli::diff(store, options);
-  EXPECT_EQ(missing.exitCode, 2);
+  EXPECT_EQ(missing.exitCode, 3);
   EXPECT_NE(missing.error.find("not found"), std::string::npos);
 
   options.base = "snap-target";
@@ -313,6 +313,7 @@ TEST(CliStore, DiffJsonTableAndErrors) {
   options.format = "json";
   auto same = kagami::cli::diff(store, options);
   EXPECT_EQ(same.exitCode, 0);
-  EXPECT_EQ(same.output, "{\"added\":[],\"fixed\":[]}");
+  EXPECT_EQ(same.output.rfind("{\"added\":[],\"fixed\":[],\"unchanged\":[{", 0), 0u) << same.output;
+  EXPECT_NE(same.output.find("\"unknown\":[]}"), std::string::npos) << same.output;
   std::filesystem::remove_all(root);
 }

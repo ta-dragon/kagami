@@ -13,16 +13,23 @@
 //     cascades. Every insert is atomic (savepoint).
 //   - open() creates v2, migrates an unversioned (v0/v1) DB in one
 //     transaction, and refuses a newer version without modifying the file.
+//   - T-83 side tables, created on every open without a version bump (an older
+//     build can ignore them): issue_state (triage state of an issue),
+//     unit_info / unit_diagnostic (TU status, included files, diagnostics),
+//     defect_unit (TUs that reported a shared header defect) and rule_setting
+//     (`rules set`).
 //   - Listings are ordered and deterministic. SQLite is the pinned
 //     amalgamation fetched by CMake (cmake/Versions.cmake).
 
 #pragma once
 
+#include <map>
 #include <string>
 #include <vector>
 
 #include "analysis/defect.h"
 #include "backend/fingerprint.h"
+#include "core/tu_status.h"
 
 struct sqlite3;
 
@@ -60,7 +67,8 @@ struct DefectRecord {
   std::string sinkAnchor;
   std::vector<analysis::DefectEvent> events;
   std::vector<std::string> notes;
-  int resultOrdinal = -1; ///< ResultRecord::ordinal; -1 = none
+  std::vector<std::string> occurrenceTus; ///< Defect::occurrenceTus
+  int resultOrdinal = -1;                 ///< ResultRecord::ordinal; -1 = none
 };
 
 /// One analyzed function of a snapshot (table "function"), defects or not.
@@ -80,6 +88,10 @@ struct CompilationUnitRecord {
   std::string command;
   std::string contentHash;
   std::string diagJson;
+  // Stored by saveSnapshot, read back by Store::listUnitDetails only.
+  core::TuStatus status = core::TuStatus::Complete;
+  std::vector<std::string> includes; ///< files the unit included
+  std::vector<core::TuDiagnostic> diagnostics;
 };
 
 struct SuppressionRecord {
@@ -131,6 +143,27 @@ class Store {
 
   bool insertCompilationUnit(const CompilationUnitRecord& record);
   std::vector<CompilationUnitRecord> listCompilationUnits(const std::string& snapshotId = "");
+  /// Status, included files and diagnostics of a unit already inserted.
+  bool insertUnitDetail(const CompilationUnitRecord& record);
+  /// listCompilationUnits plus status, includes and diagnostics.
+  std::vector<CompilationUnitRecord> listUnitDetails(const std::string& snapshotId = "");
+
+  /// Snapshot ids, oldest first (insertion order).
+  std::vector<std::string> snapshotHistory();
+  /// The newest analyzed snapshot ("" if none). A snapshot holding only
+  /// compilation units (captured, not analyzed) is skipped.
+  std::string latestSnapshotId();
+  /// One row per (id, fingerprint): the occurrence in the newest snapshot.
+  std::vector<DefectRecord> latestOccurrences(std::vector<DefectRecord> rows);
+
+  /// Fill first snapshot, occurrence count and triage state of a defect about
+  /// to be stored from the earlier occurrences of its issue.
+  bool carryIssueHistory(DefectRecord& record);
+  /// Set the triage state of an issue and of all its stored occurrences.
+  bool setIssueState(const std::string& fingerprint, const std::string& state);
+
+  bool setRuleEnabled(const std::string& checkerId, bool enabled);
+  std::map<std::string, bool> ruleSettings();
 
   bool insertSuppression(const SuppressionRecord& record);
   std::vector<SuppressionRecord> listSuppressions();

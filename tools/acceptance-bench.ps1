@@ -39,7 +39,7 @@ for ($index = 0; $index -lt $projects.Count; ++$index) {
   $projectName = $projects[$index]
   $projectPath = Join-Path $Root $projectName
   $fullReport = Join-Path $tempRoot ("full-$index.json")
-  $fullArgs = @('analyze', $projectPath, '--out', $fullReport, '--format', 'json',
+  $fullArgs = @('analyze', $projectPath, '--no-store', '--out', $fullReport, '--format', 'json',
                 '--jobs', [string]$Jobs,
                 # Timing benchmark: zlib's POSIX/legacy contrib TUs do not parse
                 # on Windows; they are listed, not treated as a failed run.

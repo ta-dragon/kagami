@@ -113,9 +113,9 @@ TEST(R15, ReportDoesNotDependOnJobs) {
   for (const char* name : {"a", "b", "c", "d", "e"})
     t.write(std::string(name) + ".c",
             "#include \"h.h\"\nint " + std::string(name) + "(void){ return bad(); }\n");
-  const std::string one = analyzeJson(t, "--jobs 1");
+  const std::string one = analyzeJson(t, "--no-store --jobs 1");
   EXPECT_EQ(countOf(one, kNulId), 1u);
-  EXPECT_EQ(one, analyzeJson(t, "--jobs 4"));
+  EXPECT_EQ(one, analyzeJson(t, "--no-store --jobs 4"));
 }
 
 TEST(R15, FunctionLikeMacroFromAHeaderPointsAtTheUse) {

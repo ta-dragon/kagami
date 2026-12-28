@@ -7,11 +7,15 @@
 //   - createSnapshot / saveSnapshot write in one transaction; any failure
 //     rolls back. Empty first/last snapshot ids get the new snapshot id.
 //   - saveSnapshot stores a whole analysis (functions, defects with location,
-//     events and notes, compilation units with diagnostics). The fingerprints
-//     must already be assigned (backend::assignFingerprints).
+//     events and notes, compilation units with status and diagnostics). The
+//     fingerprints must already be assigned (backend::assignFingerprints).
+//     First snapshot, occurrence count and triage state are carried over from
+//     the earlier occurrences of each issue.
 //   - compareSnapshots is a multiset difference by fingerprint, in
 //     fingerprint order; empty fingerprints are ignored. Snapshots written
-//     with different fingerprint schemes are refused.
+//     with different fingerprint schemes are refused. A base-only defect whose
+//     translation unit (for a header: any including unit) is not complete in
+//     the target is "unknown", never "fixed".
 
 #pragma once
 
@@ -23,8 +27,10 @@
 namespace kagami::backend {
 
 struct SnapshotDiff {
-  std::vector<DefectRecord> added; ///< target-only fingerprints, sorted
-  std::vector<DefectRecord> fixed; ///< base-only fingerprints, sorted
+  std::vector<DefectRecord> added;     ///< target-only fingerprints, sorted
+  std::vector<DefectRecord> fixed;     ///< base-only fingerprints, sorted
+  std::vector<DefectRecord> unchanged; ///< in both (target rows), sorted
+  std::vector<DefectRecord> unknown;   ///< base-only, but not analyzed completely
   std::string error;
 };
 

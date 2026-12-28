@@ -12,6 +12,9 @@
 //     converts the canonical AnalysisResult vector through makeReport, and
 //     saves through the selected report backend. No Store snapshot/report CLI
 //     is added yet (that is T-60); the in-memory Report retains full results.
+//   - T-83: with AnalyzeOptions.db set, the unfiltered result is saved as one
+//     snapshot (cli/database.h) before the report is written; `out` is then
+//     optional, and a failed save is exit 2.
 //   - T-62 adds GateOptions/evaluateGate and ciRecipe. The v0 gate evaluates
 //     the whole canonical report (defects/High/integrity>=3 limits); baseline
 //     new-defect and pack-compliance policies land later. Gate failure is
@@ -104,7 +107,9 @@ DiffAwareResult filterDiffAware(kagami::report::Report& report, const DiffAwareO
 
 struct AnalyzeOptions {
   std::string dir;             ///< required T-43 scan root
-  std::string out;             ///< required exact report output path
+  std::string out;             ///< exact report path; optional when db is set
+  std::string db;              ///< database to store the snapshot in; empty = none
+  std::string snapshotId;      ///< new snapshot id; empty = generated
   std::string format = "json"; ///< json | html | sarif
   int minIntegrity = 1;        ///< ReportOptions filter; valid range is 1..4
   unsigned jobs = 1;           ///< 1 = sequential test/default, 0/N = T-55 workers
@@ -127,6 +132,8 @@ struct AnalyzeResult {
   size_t defectsFiltered = 0;
   bool budgetExhausted = false;
   std::string reportPath; ///< nonempty only after a successful report save
+  std::string snapshotId; ///< nonempty only after the snapshot was stored
+  bool completed = false; ///< analysis, storing and report all succeeded
   std::string error;
   std::string gateOutput; ///< T-62 deterministic gate table; empty when no gate is set
   size_t gateReportedDefects = 0;

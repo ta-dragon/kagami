@@ -212,6 +212,7 @@ ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& o
       worker.tu.file = items[i].path;
       out.incompleteTus.push_back(std::move(worker.tu));
     }
+    out.unitFiles.push_back(worker.files); // items are in tus order
     out.files.push_back(items[i].path);
     for (std::string& file : worker.files)
       out.files.push_back(std::move(file));

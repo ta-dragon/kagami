@@ -332,7 +332,7 @@ TEST(Dash, Triage) {
   ApiOptions notFound = patch;
   notFound.path = "/api/defects/no-such";
   auto notFoundResult = api(store, registry, notFound);
-  EXPECT_EQ(notFoundResult.exitCode, 2);
+  EXPECT_EQ(notFoundResult.exitCode, 3);
   EXPECT_EQ(notFoundResult.httpStatus, 404);
   EXPECT_NE(notFoundResult.error.find("defect not found"), std::string::npos);
 
