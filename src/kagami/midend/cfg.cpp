@@ -1,10 +1,15 @@
 #include "midend/cfg.h"
 
+#include "ir/ir_dump.h" // walkPreorder, collectFunctions
+#include "midend/reach.h"
+
 #include <algorithm>
+#include <cctype>
 #include <iterator>
 #include <optional>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace kagami::midend {
@@ -21,6 +26,11 @@ struct Scope {
   /// Jump sources; linked once the target block has been created.
   std::vector<std::pair<unsigned, ir::SourceLocation>> breaks;
   std::vector<std::pair<unsigned, ir::SourceLocation>> continues;
+};
+
+/// Blocks whose exceptional exit reaches the handlers of one enclosing try.
+struct TryFrame {
+  std::vector<unsigned> sources;
 };
 
 struct PendingGoto {
@@ -59,13 +69,45 @@ const ir::Node* unwrap(const ir::Node* n) {
   return n;
 }
 
-/// A statement that is a direct call to a C library function that never returns.
+/// Something in `n` that runs may raise an exception. Lambda bodies and
+/// unevaluated operands do not run here.
+bool mayThrow(const ir::Node* n) {
+  using K = ir::Node::Kind;
+  if (!n)
+    return false;
+  if (n->kind == K::Call || n->kind == K::Throw || n->kind == K::New || n->kind == K::Construct)
+    return true;
+  return std::any_of(n->kids.begin(), n->kids.end(), mayThrow);
+}
+
+/// Truth value of a condition that is a literal; empty for anything else.
+std::optional<bool> literalCondition(const ir::Node* n) {
+  using K = ir::Node::Kind;
+  while (n && n->kids.size() == 1 && (n->kind == K::Unexposed || n->kind == K::ParenExpr))
+    n = n->kids.front();
+  if (!n)
+    return std::nullopt;
+  if (n->kind == K::BoolLiteral && (n->stringValue == "true" || n->stringValue == "false"))
+    return n->stringValue == "true";
+  // A literal produced by a macro may come without usable token text; its
+  // value is then meaningless.
+  if (n->kind == K::IntegerLiteral && n->intValue && !n->stringValue.empty() &&
+      std::isdigit(static_cast<unsigned char>(n->stringValue.front())))
+    return *n->intValue != 0;
+  return std::nullopt;
+}
+
+/// A statement that is a direct call to a function that never returns.
 bool isNoReturnCall(const ir::Node* s) {
   const ir::Node* call = unwrap(s);
   if (!call || call->kind != ir::Node::Kind::Call || call->kids.empty())
     return false;
   const ir::Node* callee = unwrap(call->kids.front());
-  if (!callee || callee->kind != ir::Node::Kind::DeclRef)
+  if (!callee)
+    return false;
+  if (callee->isNoReturn)
+    return true;
+  if (callee->kind != ir::Node::Kind::DeclRef)
     return false;
   static const char* const kNames[] = {"exit", "abort", "_Exit", "_exit", "longjmp", "quick_exit"};
   return std::find(std::begin(kNames), std::end(kNames), callee->name) != std::end(kNames);
@@ -97,7 +139,7 @@ class Builder {
       cfg_.notes.push_back("no body (declaration only)");
       B(entry).closed = true;
     } else {
-      build(body, entry);
+      cfg_.fallthroughExit = build(body, entry);
     }
     resolvePendingGotos();
     return std::make_unique<Cfg>(std::move(cfg_));
@@ -108,6 +150,7 @@ class Builder {
   std::vector<Scope> scopes_;
   std::unordered_map<std::string, unsigned> labelToBlock_;
   std::vector<PendingGoto> pending_;
+  std::vector<TryFrame> tries_; ///< enclosing try bodies, innermost last
 
   // --- block management ----------------------------------------------------
 
@@ -141,6 +184,26 @@ class Builder {
       edge(*from, to, cond, loc);
   }
 
+  /// `block` may leave by exception while evaluating `expr`.
+  void raise(unsigned block, const ir::Node* expr) {
+    if (!tries_.empty() && mayThrow(expr))
+      tries_.back().sources.push_back(block);
+  }
+
+  /// Append `s` to the current block. Inside a try, a statement that may throw
+  /// gets a new block, so the handlers see the state from before it.
+  unsigned emit(Flow cur, ir::Node* s) {
+    unsigned b = open(cur);
+    if (cur && !tries_.empty() && mayThrow(s)) {
+      const unsigned next = newBlock("try.stmt");
+      edge(b, next, "", s->loc);
+      tries_.back().sources.push_back(b);
+      b = next;
+    }
+    addStmt(b, s);
+    return b;
+  }
+
   // --- statement dispatch ----------------------------------------------------
 
   Flow build(ir::Node* s, Flow cur) {
@@ -157,13 +220,10 @@ class Builder {
       // Nothing runs here, so it is not dead code either.
       if (!cur && (s->kind == K::NullStmt || isPlainDecl(s)))
         return cur;
-      const unsigned b = open(cur);
-      addStmt(b, s);
-      return b;
+      return emit(cur, s);
     }
     case K::Return: {
-      const unsigned b = open(cur);
-      addStmt(b, s);
+      const unsigned b = emit(cur, s);
       B(b).closed = true;
       return std::nullopt;
     }
@@ -198,10 +258,22 @@ class Builder {
       return buildFor(s, cur);
     case K::Switch:
       return buildSwitch(s, cur);
+    case K::ForRange:
+      return buildForRange(s, cur);
+    case K::Try:
+      return buildTry(s, cur);
     default: {
+      const ir::Node* expr = unwrap(s);
+      if (expr && expr->kind == K::Throw) {
+        // Leaves only by exception: to the handlers, or out of the function.
+        const unsigned b = open(cur);
+        addStmt(b, s);
+        B(b).closed = true;
+        raise(b, s);
+        return std::nullopt;
+      }
       // Expression statements and opaque statements: emit as-is.
-      const unsigned b = open(cur);
-      addStmt(b, s);
+      const unsigned b = emit(cur, s);
       if (isNoReturnCall(s)) {
         B(b).closed = true;
         return std::nullopt;
@@ -237,9 +309,7 @@ class Builder {
       ir::Node* k = s->kids[i];
       if (!k)
         continue;
-      const unsigned b = open(cur);
-      addStmt(b, k);
-      cur = b;
+      cur = emit(cur, k);
     }
     return cur;
   }
@@ -258,6 +328,7 @@ class Builder {
 
     const unsigned head = open(buildPrelude(s, std::min(skip, s->kids.size()), cur));
     const ir::SourceLocation condLoc = locOf(cond);
+    raise(head, cond);
 
     const unsigned t = newBlock("then");
     edge(head, t, condText(cond), condLoc);
@@ -300,16 +371,18 @@ class Builder {
     const unsigned pre = open(cur);
     const unsigned h = newBlock("while.cond");
     edge(pre, h, condText(cond), condLoc);
-    buildPrelude(s, n >= 2 ? n - 2 : 0, h);
+    const unsigned test = open(buildPrelude(s, n >= 2 ? n - 2 : 0, h));
+    raise(test, cond);
 
     const unsigned bodyB = newBlock("while.body");
-    edge(h, bodyB, condText(cond), condLoc);
+    edge(test, bodyB, condText(cond), condLoc);
     scopes_.push_back({});
     link(build(body, bodyB), h, "", locOf(body)); // back edge to cond
     linkContinues(h);
 
     const unsigned after = newBlock("after-while");
-    edge(h, after, "exit", condLoc);
+    if (literalCondition(cond) != true)
+      edge(test, after, "exit", condLoc);
     closeScope(after);
     return after;
   }
@@ -328,10 +401,14 @@ class Builder {
     const unsigned h = newBlock("do.cond");
     link(end, h, "", locOf(body));
     linkContinues(h);
-    edge(h, bodyB, condText(cond), condLoc);
+    raise(h, cond);
+    const std::optional<bool> constant = literalCondition(cond);
+    if (constant != false)
+      edge(h, bodyB, condText(cond), condLoc);
 
     const unsigned after = newBlock("after-do");
-    edge(h, after, "exit", condLoc);
+    if (constant != true)
+      edge(h, after, "exit", condLoc);
     closeScope(after);
     return after;
   }
@@ -355,28 +432,27 @@ class Builder {
     for (size_t i = 0; i < roles.size() && i < parts; ++i)
       (roles[i] == 'i' ? init : roles[i] == 'c' ? cond : inc) = s->kids[i];
 
-    const unsigned pre = open(cur);
-    if (init)
-      addStmt(pre, init);
+    const unsigned pre = init ? emit(cur, init) : open(cur);
     const ir::SourceLocation condLoc = locOf(cond);
     const unsigned h = newBlock("for.cond");
     edge(pre, h, condText(cond), condLoc);
+    raise(h, cond);
 
     const unsigned bodyB = newBlock("for.body");
     edge(h, bodyB, condText(cond), condLoc);
     scopes_.push_back({});
     const Flow end = build(body, bodyB);
 
-    const unsigned incB = newBlock("for.inc");
+    unsigned incB = newBlock("for.inc");
     link(end, incB, "", locOf(body));
     linkContinues(incB);
     if (inc)
-      addStmt(incB, inc);
+      incB = emit(incB, inc);
     edge(incB, h, "increment", locOf(inc));
 
     const unsigned after = newBlock("after-for");
-    if (cond)
-      edge(h, after, "exit", condLoc); // no condition: only break leaves
+    if (cond && literalCondition(cond) != true)
+      edge(h, after, "exit", condLoc); // else only break leaves
     closeScope(after);
     return after;
   }
@@ -391,6 +467,7 @@ class Builder {
     const unsigned pre = open(buildPrelude(s, n >= 2 ? n - 2 : 0, cur));
     const unsigned d = newBlock("switch");
     edge(pre, d, condText(cond), condLoc);
+    raise(d, cond);
 
     Scope scope;
     scope.isSwitch = true;
@@ -405,6 +482,74 @@ class Builder {
       edge(d, after, "no case", condLoc);
     link(end, after, "fallthrough");
     closeScope(after);
+    return after;
+  }
+
+  Flow buildForRange(ir::Node* s, Flow cur) {
+    // [loop variable..., range expression, body]
+    const size_t n = s->kids.size();
+    ir::Node* range = n >= 2 ? s->kids[n - 2] : nullptr;
+    ir::Node* body = n >= 1 ? s->kids[n - 1] : nullptr;
+
+    const unsigned pre = range ? emit(cur, range) : open(cur);
+    const unsigned h = newBlock("range.cond");
+    edge(pre, h, "", locOf(range));
+
+    unsigned bodyB = newBlock("range.body");
+    edge(h, bodyB, "range", {});
+    for (size_t i = 0; i + 2 < n; ++i)
+      bodyB = emit(bodyB, s->kids[i]); // the variable, once per iteration
+    scopes_.push_back({});
+    link(build(body, bodyB), h, "", locOf(body));
+    linkContinues(h);
+
+    const unsigned after = newBlock("after-range");
+    edge(h, after, "exit", {}); // includes zero iterations
+    closeScope(after);
+    return after;
+  }
+
+  Flow buildTry(ir::Node* s, Flow cur) {
+    // [Compound body, Catch...]; Catch: [Var?, Compound] (no Var: catch(...))
+    const unsigned pre = open(cur);
+    const unsigned bodyB = newBlock("try.body");
+    edge(pre, bodyB, "", s->loc);
+    tries_.push_back({});
+    const Flow end = build(kidAt(s, 0), bodyB);
+    std::vector<unsigned> sources = std::move(tries_.back().sources);
+    tries_.pop_back();
+    if (sources.empty())
+      sources.push_back(pre); // nothing visibly throws; do not call handlers dead
+
+    // Handlers are built outside this try: what they throw goes further out.
+    std::vector<unsigned> handlers;
+    std::vector<Flow> ends;
+    bool catchAll = false;
+    for (size_t i = 1; i < s->kids.size(); ++i) {
+      ir::Node* c = s->kids[i];
+      const unsigned h = newBlock("catch");
+      B(h).startLoc = c->loc;
+      handlers.push_back(h);
+      catchAll = catchAll || c->kids.size() < 2;
+      Flow flow = h;
+      for (ir::Node* k : c->kids)
+        flow = build(k, flow);
+      ends.push_back(flow);
+    }
+
+    const unsigned after = newBlock("after-try");
+    link(end, after, "", s->loc);
+    for (const Flow& e : ends)
+      link(e, after, "", s->loc);
+
+    for (unsigned from : sources) {
+      for (unsigned h : handlers)
+        B(from).succs.push_back({h, "exception", {}});
+    }
+    if (!catchAll && !tries_.empty()) {
+      auto& outer = tries_.back().sources;
+      outer.insert(outer.end(), sources.begin(), sources.end());
+    }
     return after;
   }
 
@@ -453,6 +598,64 @@ std::unique_ptr<Cfg> buildCfg(ir::Node* functionDecl) {
     return nullptr;
   Builder b(functionDecl);
   return b.run();
+}
+
+namespace {
+
+/// Some path leaves the function normally.
+bool canReturn(const Cfg& cfg) {
+  const ReachResult reach = buildReachability(cfg);
+  if (cfg.fallthroughExit && reach.reachable[*cfg.fallthroughExit])
+    return true;
+  for (const CfgBlock& b : cfg.blocks) {
+    if (!reach.reachable[b.id])
+      continue;
+    // Also finds a return hidden in an opaque statement.
+    for (ir::Node* s : b.stmts) {
+      for (const ir::Node* n : ir::walkPreorder(s)) {
+        if (n->kind == ir::Node::Kind::Return)
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
+} // namespace
+
+void inferNoReturn(const ir::TranslationUnit& tu) {
+  const std::vector<ir::Node*> fns = ir::collectFunctions(tu);
+  std::vector<ir::Node*> candidates;
+  std::unordered_map<int, std::vector<ir::Node*>> refs; // declId → DeclRefs
+  for (ir::Node* fn : fns) {
+    const bool hasBody = std::any_of(fn->kids.begin(), fn->kids.end(), [](const ir::Node* k) {
+      return k->kind == ir::Node::Kind::Compound;
+    });
+    if (hasBody && !fn->isNoReturn && !fn->isEntry && fn->declId >= 0)
+      candidates.push_back(fn);
+    for (ir::Node* n : ir::walkPreorder(fn)) {
+      if (n->kind == ir::Node::Kind::DeclRef && n->declId >= 0)
+        refs[n->declId].push_back(n);
+    }
+  }
+  // Each round follows one more level of wrappers; the bound is a safety net.
+  constexpr int kMaxRounds = 8;
+  for (int round = 0; round < kMaxRounds; ++round) {
+    bool changed = false;
+    for (ir::Node* fn : candidates) {
+      if (fn->isNoReturn || refs.find(fn->declId) == refs.end())
+        continue; // never called by name: nothing to gain
+      const auto cfg = buildCfg(fn);
+      if (!cfg->notes.empty() || canReturn(*cfg))
+        continue;
+      fn->isNoReturn = true;
+      for (ir::Node* ref : refs[fn->declId])
+        ref->isNoReturn = true;
+      changed = true;
+    }
+    if (!changed)
+      break;
+  }
 }
 
 std::string dumpCfgText(const Cfg& cfg) {

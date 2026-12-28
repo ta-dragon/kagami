@@ -294,3 +294,61 @@ TEST(CfgGolden, NoReturnCalls) {
   EXPECT_NE(shape(decls + "void f(void){ (abort()); x(); }\n").find("1 cont[CallExpr]"),
             std::string::npos);
 }
+
+// --- golden CFG shapes (T-73a) ----------------------------------------------
+
+TEST(CfgGolden, TryCatchSeesStateBeforeThrowingStatement) {
+  EXPECT_EQ(shape("void x(); void g();\n"
+                  "void f(){ try { x(); g(); } catch(int e) { x(); } catch(...) {} x(); }\n",
+                  "cpp"),
+            "0 entry >1; 1 try.body >2 >4(exception) >5(exception); "
+            "2 try.stmt[CallExpr] >3 >4(exception) >5(exception); 3 try.stmt[CallExpr] >6; "
+            "4 catch[Var,CallExpr] >6; 5 catch >6; 6 after-try[CallExpr]");
+}
+
+TEST(CfgGolden, NestedTryPropagatesUnmatched) {
+  EXPECT_EQ(shape("void x(); void g();\n"
+                  "void f(){ try { try { g(); } catch(int) {} } catch(...) { x(); } }\n",
+                  "cpp"),
+            "0 entry >1; 1 try.body >2; 2 try.body >3 >4(exception) >6(exception); "
+            "3 try.stmt[CallExpr] >5; 4 catch[Var] >5; 5 after-try >7; 6 catch[CallExpr] >7; "
+            "7 after-try");
+}
+
+TEST(CfgGolden, ThrowAndRethrow) {
+  EXPECT_EQ(shape("void x();\nvoid f(int n){ if(n) throw 1; x(); }\n", "cpp"),
+            "0 entry >1(UnexposedExpr) >2(else); 1 then[ThrowExpr]; 2 after-if[CallExpr]");
+  EXPECT_EQ(shape("void g();\nvoid f(){ try { g(); } catch(...) { throw; } }\n", "cpp"),
+            "0 entry >1; 1 try.body >2 >3(exception); 2 try.stmt[CallExpr] >4; 3 catch[ThrowExpr]; "
+            "4 after-try");
+}
+
+TEST(CfgGolden, ForRange) {
+  EXPECT_EQ(shape("void x(int);\n"
+                  "void f(){ int a[2]={0,1}; for(int v : a){ if(v) break; if(!v) continue; x(v); } "
+                  "x(0); }\n",
+                  "cpp"),
+            "0 entry[DeclStmt,DeclRefExpr] >1; 1 range.cond >2(range) >7(exit); "
+            "2 range.body[Var] >3(UnexposedExpr) >4(else); 3 then[BreakStmt] >7(break); "
+            "4 after-if >5(!) >6(else); 5 then[ContinueStmt] >1(continue); "
+            "6 after-if[CallExpr] >1; 7 after-range[CallExpr]");
+}
+
+TEST(CfgGolden, LiteralLoopConditions) {
+  EXPECT_EQ(
+      shape("void x(void);\nvoid f(void){ while(1){ x(); } }\n"),
+      "0 entry >1(IntegerLiteral); 1 while.cond >2(IntegerLiteral); 2 while.body[CallExpr] >1; "
+      "3 after-while");
+  EXPECT_EQ(shape("void x(void);\nvoid f(void){ for(;1;){ x(); } }\n"),
+            "0 entry >1(IntegerLiteral); 1 for.cond >2(IntegerLiteral); 2 for.body[CallExpr] >3; "
+            "3 for.inc >1(increment); 4 after-for");
+  EXPECT_EQ(shape("void x(void);\nvoid f(void){ do { x(); } while(0); }\n"),
+            "0 entry >1; 1 do.body[CallExpr] >2; 2 do.cond >3(exit); 3 after-do");
+  EXPECT_EQ(shape("void x();\nvoid f(){ do { x(); } while(true); }\n", "cpp"),
+            "0 entry >1; 1 do.body[CallExpr] >2; 2 do.cond >1(BoolLiteral); 3 after-do");
+}
+
+TEST(CfgGolden, LambdaBodyIsNotInlined) {
+  EXPECT_EQ(shape("void x();\nvoid f(){ auto l = []{ throw 1; }; x(); }\n", "cpp"),
+            "0 entry[DeclStmt,CallExpr]");
+}
