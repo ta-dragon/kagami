@@ -10,7 +10,7 @@
 
 | 項目 | Phase 1 の引継ぎ値 |
 |---|---|
-| checker / corpus | 25 checker（defect 23＋unused pair）。T-70 の 400 cases / 1,837 labels で `detection_rate=100.00%`、`fp_rate=0.00%`。 |
+| checker / corpus | 25 checker（defect 23＋unused pair）。T-70 の 400 cases / 1,837 labels で `detection_rate=100.00%`、`fp_rate=0.00%`。**これは挙動の回帰テストの値で、精度ではない**(T-78/R06)。独立コーパスの実測は [docs/impl/corpus-eval-baseline.md](docs/impl/corpus-eval-baseline.md)(P1 目標は未達)。 |
 | 通常テスト | `ctest --test-dir build -C Debug -E sqlite --output-on-failure` → **534/534 passed**。ログは `C:\Users\tatsu\AppData\Local\Temp\opencode\t71-ctest.log`。 |
 | 実プロジェクト bench | [docs/impl/acceptance-t71.csv](docs/impl/acceptance-t71.csv) を参照。zlib: full **37320 ms** / incremental **77 ms**、cJSON: full **2147 ms** / incremental **34 ms**。両行とも `full_pass=true, incremental_pass=true`。 |
 | roadmap の上限 | full **900000 ms（15 分）**、単一ファイル incremental **60000 ms（60 秒）**。 |
