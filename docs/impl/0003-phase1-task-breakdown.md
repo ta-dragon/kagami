@@ -179,12 +179,13 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-72 | R29: 新規 clone からのビルド | CI のクリーンビルド | — | [x] |
 | T-72a | R29 の残り: Linux でのビルドと CI ジョブ(`support.h` の `_popen`/`_getpid`、Linux preset、`Acceptance.BenchSmoke`) | CI の Linux ジョブ | T-72 | [ ] |
 | T-73 | R03: CFG の辺の修正 | `tests/review/r03_test.cpp` | — | [x] |
-| T-73a | R03 の残り: `try`→`catch`・range-for の辺、`[[noreturn]]`/`_Noreturn` の属性判定 | `tests/cfg_test.cpp` | T-73,T-74 | [ ] |
+| T-73a | R03 の残り: `try`→`catch`・range-for の辺、`[[noreturn]]`/`_Noreturn` の属性判定 | `tests/cfg_test.cpp` | T-73,T-74 | [x] |
 | T-74 | R04: frontend の lowering 欠落の修正 | `tests/review/r04_test.cpp` | — | [x] |
+| T-74a | R04 の残り: マクロ由来の整数リテラルの値を Clang の評価結果から取る(`true`・`INT_MAX`・別ファイルのマクロ) | `tests/review/r04_test.cpp` | T-74,T-77 | [ ] |
 | T-75 | R05,R26: 偽の成功とパス正規化 | `tests/review/r05_test.cpp`、`tests/review/r26_test.cpp` | — | [x] |
 | T-76 | R16,R17: fingerprint v2 と DB スキーマ | `tests/review/r16_test.cpp`、`tests/review/r17_test.cpp` | — | [x] |
 | T-76a | R16 の残り: クラス外で定義したメンバ関数の所属クラスと、テンプレート実引数を関数の識別子に含める | `tests/review/r16_test.cpp` | T-74,T-76 | [ ] |
-| T-77 | R13,R24: 整数の幅・値域と executor の修正 | `tests/review/r13_test.cpp`、`tests/review/r24_test.cpp` | — | [ ] |
+| T-77 | R13,R24: 整数の幅・値域と executor の修正 | `tests/review/r13_test.cpp`、`tests/review/r24_test.cpp` | — | [x] |
 | T-78 | R06: 独立コーパスと指標の是正 | `tests/review/r06_test.cpp` | — | [x] |
 | T-78a | R06 の残り: 作成者と別の確認者によるラベルの独立確認(元のラベルを見ずに判定して突き合わせ、`reviewer` を記録) | `CorpusEval.*` | T-78 | [ ] |
 | T-78b | R06 の残り: checker 移行後に評価用を測り直し、P1 の目標(Recall 75% 以上、FDR 20% 以下)を判定 | `docs/impl/corpus-eval-baseline.md` | T-78a,T-80 | [ ] |
