@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -53,6 +54,12 @@ struct ExpectedEntry {
   std::string file;
   std::string checker;
   int line = 0;
+  std::vector<int> altLines;
+
+  bool accepts(int reported) const {
+    return reported == line ||
+           std::find(altLines.begin(), altLines.end(), reported) != altLines.end();
+  }
 };
 
 struct ActualEntry {
@@ -62,6 +69,7 @@ struct ActualEntry {
   std::string function;
   std::string json;
   bool matched = false;
+  bool allowed = false;
 };
 
 std::string trim(const std::string& text) {
@@ -77,6 +85,69 @@ CorpusLabel invalidLabel(const std::string& file, const std::string& error) {
   out.file = file;
   out.error = error;
   return out;
+}
+
+} // namespace
+
+namespace {
+
+bool parseLine(const std::string& number, int& out) {
+  errno = 0;
+  char* end = nullptr;
+  const long parsed = std::strtol(number.c_str(), &end, 10);
+  if (errno == ERANGE || end == number.c_str() || !end || *end != '\0' || parsed <= 0 ||
+      parsed > static_cast<long>(std::numeric_limits<int>::max()))
+    return false;
+  out = static_cast<int>(parsed);
+  return true;
+}
+
+// "# key: value" comments carry the case metadata.
+void parseMetadata(const std::string& comment, CorpusLabel& out) {
+  const size_t colon = comment.find(':');
+  if (colon == std::string::npos)
+    return;
+  const std::string key = trim(comment.substr(0, colon));
+  const std::string value = trim(comment.substr(colon + 1));
+  if (key == "target") {
+    std::istringstream in(value);
+    std::string polarity;
+    in >> out.target >> polarity;
+    out.positive = polarity == "positive";
+    if (polarity != "positive" && polarity != "negative")
+      out.error = "invalid target metadata: " + value;
+  } else if (key == "family") {
+    out.family = value;
+  } else if (key == "origin") {
+    out.origin = value;
+  } else if (key == "author") {
+    out.author = value;
+  } else if (key == "reviewer") {
+    out.reviewer = value;
+  } else if (key == "reason") {
+    out.reason = value;
+  }
+}
+
+double wilson(size_t count, size_t total, double sign) {
+  if (total == 0)
+    return 0.0;
+  constexpr double z = 1.959963984540054; // 95% two-sided
+  const double n = static_cast<double>(total);
+  const double p = static_cast<double>(count) / n;
+  const double denominator = 1.0 + z * z / n;
+  const double center = p + z * z / (2.0 * n);
+  const double half = z * std::sqrt(p * (1.0 - p) / n + z * z / (4.0 * n * n));
+  return std::clamp((center + sign * half) / denominator, 0.0, 1.0);
+}
+
+std::string percent(const Proportion& p) {
+  if (!p.valid())
+    return "N/A";
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out << std::fixed << std::setprecision(2) << p.value() * 100.0 << "%";
+  return out.str();
 }
 
 } // namespace
@@ -102,50 +173,67 @@ CorpusLabel loadExpected(const std::string& sourcePath) {
   while (std::getline(input, text)) {
     ++lineNo;
     const size_t comment = text.find('#');
-    if (comment != std::string::npos)
+    if (comment != std::string::npos) {
+      parseMetadata(text.substr(comment + 1), out);
+      if (!out.error.empty())
+        return invalidLabel(sourcePath, out.error);
       text.erase(comment);
+    }
     text = trim(text);
     if (text.empty())
       continue;
 
     std::istringstream line(text);
     std::string checker;
-    std::string number;
+    std::string numbers;
     std::string extra;
-    if (!(line >> checker >> number) || (line >> extra)) {
-      out.expected.clear();
-      out.error = "invalid expected label at line " + std::to_string(lineNo);
-      return out;
+    bool allow = false;
+    bool ok = static_cast<bool>(line >> checker);
+    if (ok && checker == "allow") {
+      allow = true;
+      ok = static_cast<bool>(line >> checker);
     }
+    if (!ok || !(line >> numbers) || (line >> extra))
+      return invalidLabel(sourcePath, "invalid expected label at line " + std::to_string(lineNo));
 
-    errno = 0;
-    char* end = nullptr;
-    const long parsed = std::strtol(number.c_str(), &end, 10);
-    if (errno == ERANGE || end == number.c_str() || !end || *end != '\0' || parsed <= 0 ||
-        parsed > static_cast<long>(std::numeric_limits<int>::max())) {
-      out.expected.clear();
-      out.error = "invalid expected line at line " + std::to_string(lineNo);
-      return out;
+    ExpectedDefect defect;
+    defect.checker = checker;
+    std::istringstream list(numbers);
+    std::string number;
+    bool first = true;
+    while (std::getline(list, number, '|')) {
+      int value = 0;
+      if (!parseLine(number, value))
+        return invalidLabel(sourcePath, "invalid expected line at line " + std::to_string(lineNo));
+      if (first)
+        defect.line = value;
+      else
+        defect.altLines.push_back(value);
+      first = false;
     }
-    out.expected.push_back({checker, static_cast<int>(parsed)});
+    (allow ? out.allowed : out.expected).push_back(std::move(defect));
   }
-  if (input.bad()) {
-    out.expected.clear();
-    out.error = "cannot read expected labels: " + labelPath;
-  }
+  if (input.bad())
+    return invalidLabel(sourcePath, "cannot read expected labels: " + labelPath);
   return out;
 }
 
-double CorpusRate::detectionRate() const {
-  if (expected == 0)
-    return 0.0;
-  return static_cast<double>(detected) / static_cast<double>(expected);
+double Proportion::value() const {
+  return total == 0 ? 0.0 : static_cast<double>(count) / static_cast<double>(total);
 }
 
-double CorpusRate::falsePositiveRate() const {
-  if (reported == 0)
-    return 0.0;
-  return static_cast<double>(falsePositives) / static_cast<double>(reported);
+double Proportion::lower() const { return wilson(count, total, -1.0); }
+
+double Proportion::upper() const { return wilson(count, total, 1.0); }
+
+std::string Proportion::text() const {
+  if (!valid())
+    return "N/A";
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out << std::fixed << std::setprecision(2) << value() * 100.0 << "% [" << lower() * 100.0 << ", "
+      << upper() * 100.0 << "] (" << count << "/" << total << ")";
+  return out.str();
 }
 
 std::string CorpusRate::summary() const {
@@ -153,22 +241,45 @@ std::string CorpusRate::summary() const {
   out.imbue(std::locale::classic());
   out << "corpus: expected=" << expected << " detected=" << detected << " missed=" << missed
       << " false_positives=" << falsePositives << " reported=" << reported
-      << " detection_rate=" << std::fixed << std::setprecision(2) << detectionRate() * 100.0
-      << "% fp_rate=" << falsePositiveRate() * 100.0 << "%";
+      << " detection_rate=" << percent(total.recall()) << " fdr=" << percent(total.fdr())
+      << " fpr=" << percent(total.fpr()) << " cases=" << cases << " failed=" << failedCases;
+  return out.str();
+}
+
+std::string CorpusRate::table() const {
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out << "| checker | pos | neg | TP | FN | FP | TN | Recall [95% CI] | FDR [95% CI] | FPR [95% "
+         "CI] "
+         "|\n|---|---|---|---|---|---|---|---|---|---|\n";
+  auto row = [&](const std::string& name, const CheckerStats& s) {
+    out << "| " << name << " | " << s.positiveCases << " | " << s.negativeCases << " | " << s.tp
+        << " | " << s.fn << " | " << s.fp << " | " << s.tn << " | " << s.recall().text() << " | "
+        << s.fdr().text() << " | " << s.fpr().text() << " |\n";
+  };
+  for (const auto& [name, stats] : checkers)
+    row(name, stats);
+  row("total", total);
   return out.str();
 }
 
 CorpusRate evaluateCorpus(const std::vector<CorpusLabel>& labels,
-                          const std::vector<AnalysisResult>& results) {
+                          const std::vector<AnalysisResult>& results,
+                          const std::vector<std::string>& failedFiles) {
+  CorpusRate out;
   std::vector<ExpectedEntry> expectedEntries;
+  std::vector<ExpectedEntry> allowedEntries;
   for (const CorpusLabel& label : labels) {
     if (!label.error.empty())
       continue; // malformed labels are errors, not expected defects
+    const std::string file = normalizeFile(label.file);
     for (const ExpectedDefect& expected : label.expected) {
       if (expected.checker.empty() || expected.line <= 0)
         continue;
-      expectedEntries.push_back({normalizeFile(label.file), expected.checker, expected.line});
+      expectedEntries.push_back({file, expected.checker, expected.line, expected.altLines});
     }
+    for (const ExpectedDefect& allowed : label.allowed)
+      allowedEntries.push_back({file, allowed.checker, allowed.line, allowed.altLines});
   }
   std::sort(expectedEntries.begin(), expectedEntries.end(),
             [](const ExpectedEntry& a, const ExpectedEntry& b) {
@@ -193,30 +304,76 @@ CorpusRate evaluateCorpus(const std::vector<CorpusLabel>& labels,
                      std::tie(b.file, b.checker, b.line, b.function, b.json);
             });
 
-  CorpusRate out;
-  out.reported = actualEntries.size();
   for (const ExpectedEntry& expected : expectedEntries) {
     ++out.expected;
-    size_t match = actualEntries.size();
-    for (size_t i = 0; i < actualEntries.size(); ++i) {
-      ActualEntry& actual = actualEntries[i];
-      if (actual.matched || actual.checker != expected.checker || actual.line != expected.line ||
-          !sameFile(expected.file, actual.file))
-        continue;
-      match = i;
-      break;
-    }
-    if (match == actualEntries.size()) {
+    auto match = std::find_if(actualEntries.begin(), actualEntries.end(), [&](const auto& actual) {
+      return !actual.matched && actual.checker == expected.checker &&
+             expected.accepts(actual.line) && sameFile(expected.file, actual.file);
+    });
+    if (match == actualEntries.end()) {
       ++out.missed;
+      ++out.checkers[expected.checker].fn;
+      out.missedKeys.push_back(expected.file + ":" + expected.checker + ":" +
+                               std::to_string(expected.line));
       continue;
     }
-    actualEntries[match].matched = true;
+    match->matched = true;
     ++out.detected;
+    ++out.checkers[expected.checker].tp;
   }
-  for (const ActualEntry& actual : actualEntries) {
-    if (!actual.matched)
-      ++out.falsePositives;
+  for (ActualEntry& actual : actualEntries) {
+    if (actual.matched) {
+      ++out.reported;
+      continue;
+    }
+    actual.allowed =
+        std::any_of(allowedEntries.begin(), allowedEntries.end(), [&](const ExpectedEntry& entry) {
+          return entry.checker == actual.checker && entry.accepts(actual.line) &&
+                 sameFile(entry.file, actual.file);
+        });
+    if (actual.allowed)
+      continue;
+    ++out.reported;
+    ++out.falsePositives;
+    ++out.checkers[actual.checker].fp;
   }
+
+  for (const CorpusLabel& label : labels) {
+    ++out.cases;
+    const bool failed = !label.error.empty() || std::any_of(failedFiles.begin(), failedFiles.end(),
+                                                            [&](const std::string& file) {
+                                                              return sameFile(label.file, file);
+                                                            });
+    if (failed)
+      ++out.failedCases;
+    if (label.target.empty())
+      continue;
+    CheckerStats& stats = out.checkers[label.target];
+    if (label.positive) {
+      ++stats.positiveCases;
+      continue;
+    }
+    ++stats.negativeCases;
+    if (failed)
+      continue;
+    const bool reportedByTarget =
+        std::any_of(actualEntries.begin(), actualEntries.end(), [&](const ActualEntry& actual) {
+          return !actual.matched && !actual.allowed && actual.checker == label.target &&
+                 sameFile(label.file, actual.file);
+        });
+    ++(reportedByTarget ? stats.pairFp : stats.tn);
+  }
+
+  for (const auto& [name, s] : out.checkers) {
+    out.total.tp += s.tp;
+    out.total.fn += s.fn;
+    out.total.fp += s.fp;
+    out.total.pairFp += s.pairFp;
+    out.total.tn += s.tn;
+    out.total.positiveCases += s.positiveCases;
+    out.total.negativeCases += s.negativeCases;
+  }
+  std::sort(out.missedKeys.begin(), out.missedKeys.end());
   return out;
 }
 
@@ -245,7 +402,11 @@ CorpusResult runCorpus(const backend::ParallelOptions& options, const CheckerReg
     }
     out.labels.push_back(std::move(label));
   }
-  out.rate = evaluateCorpus(out.labels, out.results);
+  std::vector<std::string> failed;
+  failed.reserve(out.errors.size());
+  for (const backend::ParallelError& e : out.errors)
+    failed.push_back(e.path);
+  out.rate = evaluateCorpus(out.labels, out.results, failed);
   return out;
 }
 
