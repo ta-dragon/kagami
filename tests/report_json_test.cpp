@@ -249,6 +249,7 @@ TEST(ReportJson, StoreSubsetRoundTrip) {
   ASSERT_TRUE(store.open()) << store.error;
   auto high = makeRecord("df-high", 4, "High");
   auto low = makeRecord("df-low", 1, "Low");
+  ASSERT_TRUE(store.ensureSnapshot("snap-a")) << store.error;
   ASSERT_TRUE(store.insertDefect(high)) << store.error;
   ASSERT_TRUE(store.insertDefect(low)) << store.error;
 

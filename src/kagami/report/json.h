@@ -13,9 +13,9 @@
 //     filter, and canonicalizes result/defect order by full JSON so input
 //     order does not affect the emitted report. Identical JSON duplicates
 //     remain indistinguishable; no dedup is performed.
-//   - makeReport(Store) is a flat v0 export of the T-49 DefectRecord subset.
-//     snapshotId empty lists all snapshots. Function/location/events/notes
-//     are not persisted yet, so those fields remain empty/default.
+//   - makeReport(Store) rebuilds the analysis results saved by saveSnapshot,
+//     with the same defect content. snapshotId empty lists all snapshots.
+//     Rows inserted without a function result form one flat result.
 //   - reportToJson emits a JSON array of the existing resultToJson objects;
 //     it adds no new envelope fields. An empty report is exactly "[]".
 //   - saveReport creates parent directories and writes the JSON with

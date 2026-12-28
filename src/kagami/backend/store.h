@@ -3,19 +3,17 @@
 // Spec trace: docs/spec/02-architecture.md §6.1;
 // docs/impl/0003 T-49 (depends T-01).
 //
-// v0 approach: real SQLite store with the spec table names:
-//   - Store::open creates the snapshot/compilation_unit/function/defect/
-//     defect_event/defect_location/rule/suppression/triage_log/baseline/
-//     metric schema (IF NOT EXISTS).
-//   - insertSnapshot/insertDefect use prepared statements and bind text /
-//     integer fields; duplicate primary keys report Store.error.
-//   - listSnapshots/listDefects use ORDER BY id so listing is deterministic;
-//     listDefects("") lists all snapshots, a non-empty id filters by
-//     snapshot_id. listTables exposes sqlite_master names for schema tests.
-//   - The analysis::Defect overload stores the T-01 subset (id, fingerprint,
-//     checker id, integrity, impact, state, snapshot ids, occurrence count).
-//   - v0 limitations: no event/location/rule row APIs yet; those tables are
-//     schema-only until their tasks. SQLite is the pinned
+// Schema v2 (PRAGMA user_version = 2; docs/review/0001 R17):
+//   - issue (identity, keyed by fingerprint) is separate from defect, its
+//     occurrence in one snapshot, keyed by (snapshot_id, id).
+//   - location / events / notes live in defect_location / defect_event /
+//     defect_note; "function" holds the analyzed functions of a snapshot, so
+//     a report built from the DB equals the one built from the analysis.
+//   - Foreign keys are on: a row needs its snapshot, and deleting a snapshot
+//     cascades. Every insert is atomic (savepoint).
+//   - open() creates v2, migrates an unversioned (v0/v1) DB in one
+//     transaction, and refuses a newer version without modifying the file.
+//   - Listings are ordered and deterministic. SQLite is the pinned
 //     amalgamation fetched by CMake (cmake/Versions.cmake).
 
 #pragma once
@@ -24,10 +22,13 @@
 #include <vector>
 
 #include "analysis/defect.h"
+#include "backend/fingerprint.h"
 
 struct sqlite3;
 
 namespace kagami::backend {
+
+inline constexpr int kSchemaVersion = 2;
 
 struct SnapshotRecord {
   std::string id;
@@ -36,6 +37,7 @@ struct SnapshotRecord {
   std::string captureHash;
   std::string toolchain;
   std::string statsJson;
+  int fingerprintScheme = kFingerprintScheme; ///< snapshots migrated from v1 hold 1
 };
 
 struct DefectRecord {
@@ -49,6 +51,24 @@ struct DefectRecord {
   std::string firstSnapshotId;
   std::string lastSnapshotId;
   int occurrenceCount = 1;
+  std::string checkerName;
+  analysis::Taxonomy taxonomy;
+  analysis::SourceLocation location;
+  std::string function;
+  std::string definitionFile;
+  std::string functionSignature;
+  std::string sinkAnchor;
+  std::vector<analysis::DefectEvent> events;
+  std::vector<std::string> notes;
+  int resultOrdinal = -1; ///< ResultRecord::ordinal; -1 = none
+};
+
+/// One analyzed function of a snapshot (table "function"), defects or not.
+struct ResultRecord {
+  std::string snapshotId;
+  int ordinal = 0;
+  std::string function;
+  std::string file;
 };
 
 struct CompilationUnitRecord {
@@ -82,6 +102,9 @@ struct TriageRecord {
   std::string at; ///< deterministic v0: empty; timestamps land later
 };
 
+/// The DB form of one analysis defect (snapshot ids copied as they are).
+DefectRecord toRecord(const analysis::Defect& defect);
+
 class Store {
  public:
   Store();
@@ -96,6 +119,9 @@ class Store {
   bool execute(const char* sql); ///< T-51 transaction helper
 
   bool insertSnapshot(const SnapshotRecord& record);
+  bool ensureSnapshot(const std::string& id); ///< insert an empty one if missing
+  bool insertResult(const ResultRecord& record);
+  std::vector<ResultRecord> listResults(const std::string& snapshotId = "");
   bool insertDefect(const DefectRecord& record);
   bool insertDefect(const analysis::Defect& defect, const std::string& snapshotId);
 
@@ -113,6 +139,7 @@ class Store {
   std::vector<TriageRecord> listTriageLogs();
 
  private:
+  bool prepareSchema();
   sqlite3* db_ = nullptr;
 };
 

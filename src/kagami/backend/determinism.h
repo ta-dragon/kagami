@@ -18,7 +18,7 @@
 //     listSnapshots, lists its defects through ORDER BY id, then hashes the
 //     canonical semantic rows. Missing snapshots and closed stores return
 //     an error and an empty hash.
-//   - v0 limitations: no compilation_unit/function/event/location rows yet;
+//   - v0 limitations: compilation_unit/function/event/location rows are not hashed;
 //     metadata that is run-local beyond id/createdAt is caller's responsibility.
 
 #pragma once

@@ -94,8 +94,10 @@ void writeFile(const std::filesystem::path& path, const std::string& content) {
 TEST(CliTriage, ListFiltersAndErrors) {
   Store store;
   ASSERT_TRUE(store.open()) << store.error;
+  ASSERT_TRUE(store.ensureSnapshot("snap-df-z")) << store.error;
   ASSERT_TRUE(store.insertDefect(makeDefectRecord("df-z", "fp-z", "KGM-Z", "High", "new")))
       << store.error;
+  ASSERT_TRUE(store.ensureSnapshot("snap-df-a")) << store.error;
   ASSERT_TRUE(store.insertDefect(makeDefectRecord("df-a", "fp-a", "KGM-A", "Low", "confirmed")))
       << store.error;
 
@@ -157,6 +159,7 @@ TEST(CliTriage, ListFiltersAndErrors) {
 TEST(CliTriage, SetUpdatesStateAndLog) {
   Store store;
   ASSERT_TRUE(store.open()) << store.error;
+  ASSERT_TRUE(store.ensureSnapshot("snap-df-b")) << store.error;
   ASSERT_TRUE(store.insertDefect(makeDefectRecord("df-b", "fp-b", "KGM-B", "High", "new")))
       << store.error;
 
@@ -195,6 +198,7 @@ TEST(CliTriage, SetUpdatesStateAndLog) {
 TEST(CliTriage, FingerprintSetAndUsageErrors) {
   Store store;
   ASSERT_TRUE(store.open()) << store.error;
+  ASSERT_TRUE(store.ensureSnapshot("snap-df-fp")) << store.error;
   ASSERT_TRUE(store.insertDefect(makeDefectRecord("df-fp", "fp-stable", "KGM-FP", "Low", "new")))
       << store.error;
 

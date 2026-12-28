@@ -3,38 +3,40 @@
 // Spec trace: docs/spec/02-architecture.md §6.2 + ADR D4;
 // docs/spec/01-requirements.md FR-DB-001; docs/impl/0003 T-50.
 //
-// v0 approach: stable SHA-1 identity, independent of run-local identity
-// and absolute source positions:
-//   - sha1Hex(data): self-contained SHA-1, lowercase 40 hex digits.
-//   - fingerprintOf(defect): canonical input = checker id + function /
-//     symbol path + normalized events. Each event is represented by
-//     (kind, symbol, value, condition, hasTaken, taken), sorted
-//     lexicographically; seq and every SourceLocation field are omitted.
-//     Length-prefixed fields make the canonical stream unambiguous.
-//   - computeFingerprint(defect): assigns defect.fingerprint.
-//   - Primary defect location, notes, taxonomy, integrity, impact, state,
-//     run id and snapshot fields do not participate (ADR D4: line shifts
-//     keep the same identity). Event content / symbol / checker changes
-//     do change it.
-//   - v0 limitations: symbol paths are compared textually (no C++ ABI
-//     mangling yet); duplicate normalized events are preserved, not
-//     deduplicated, so occurrence multiplicity remains significant.
+// Scheme v2 (docs/review/0001 R16). SHA-1 over length-prefixed fields:
+//   scheme version, checker id, definition file ('/' separators), function
+//   signature, sink anchor, then the causal events in execution order.
+//   No line, column, seq or internal numbering (heapN/resN, CFG block labels)
+//   participates; neither do notes, taxonomy, severity or triage state.
+//   Only defects that are still identical get an occurrence index, assigned by
+//   assignFingerprints over the whole (merged) analysis result.
+//   Moving a file changes the value; snapshot matching has to carry it over.
 
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "analysis/defect.h"
 
 namespace kagami::backend {
 
+/// Version of the fingerprint definition; stored with every DB snapshot.
+/// Fingerprints of different schemes are not comparable.
+inline constexpr int kFingerprintScheme = 2;
+
 /// Self-contained SHA-1 (useful for later content-hash tasks too).
 std::string sha1Hex(const std::string& data);
 
-/// Stable fingerprint for the T-01 defect subset.
+/// Fingerprint of one defect on its own (occurrence index 0).
 std::string fingerprintOf(const analysis::Defect& defect);
 
 /// Assign the stable fingerprint to defect.fingerprint.
 void computeFingerprint(analysis::Defect& defect);
+
+/// The one post-analysis step that every output relies on: set each defect's
+/// fingerprint (with occurrence indexes) and, when empty, its id. The result
+/// does not depend on the order of `results`.
+void assignFingerprints(std::vector<analysis::AnalysisResult>& results);
 
 } // namespace kagami::backend

@@ -320,6 +320,10 @@ p = find_node(key);
 }
 ```
 
+- `fingerprint` は 02 §6.2 の方式 2。出力では常に非空。
+- `id` は解析内で一意(未指定なら `df-` + fingerprint の先頭 16 桁)。DB の主キーは `(snapshot_id, id)`。
+- `events` は欠陥の原因になったイベントだけを実行順に並べる。
+
 ---
 
 ## 5. SARIF 2.1.0 マッピング
@@ -329,7 +333,7 @@ p = find_node(key);
 | rule | `tool.driver.rules[]`: `id`, `name`, `shortDescription`, `properties.{cwe, integrity, impact, standards, pack, kind}` |
 | defect | `results[]`: `ruleId`, `level`(impact→error/warning/note), `message`, `locations[0]`, `relatedLocations[]`(根拠パス) |
 | events | `results[].codeFlows[].threadFlows[].locations[]` |
-| fingerprint | `results[].partialFingerprints.kagami/v1` |
+| fingerprint | `results[].partialFingerprints.kagami/v2` |
 | state/triage | `results[].suppressions[]`(suppressed 時)、`properties.state` |
 | fix 候補 | `results[].fixes[]`(artifactChanges、テキスト編集) |
 | fixable rule | `rules[].properties.fixable` |

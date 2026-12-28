@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <system_error>
 #include <utility>
 
@@ -32,13 +33,21 @@ analysis::Defect defectFromRecord(const backend::DefectRecord& row) {
   defect.id = row.id;
   defect.fingerprint = row.fingerprint;
   defect.checker.id = row.checkerId;
+  defect.checker.name = row.checkerName;
+  defect.taxonomy = row.taxonomy;
+  defect.location = row.location;
+  defect.function = row.function;
+  defect.definitionFile = row.definitionFile;
+  defect.functionSignature = row.functionSignature;
+  defect.sinkAnchor = row.sinkAnchor;
+  defect.events = row.events;
+  defect.notes = row.notes;
   defect.integrity = row.integrity;
   defect.impact = impactFromString(row.impact);
   defect.state = analysis::stringToState(row.state);
   defect.firstSnapshot = row.firstSnapshotId;
   defect.lastSnapshot = row.lastSnapshotId;
   defect.occurrenceCount = row.occurrenceCount;
-  // v0 Store rows do not yet contain function/location/events/notes.
   return defect;
 }
 
@@ -102,18 +111,33 @@ Report makeReport(backend::Store& store, const ReportOptions& options) {
     return out;
   }
 
-  analysis::AnalysisResult flat;
+  const auto functions = store.listResults(options.snapshotId);
+  if (!store.error.empty()) {
+    out.error = store.error;
+    return out;
+  }
+  std::map<std::pair<std::string, int>, size_t> byFunction;
+  for (const backend::ResultRecord& function : functions) {
+    byFunction[{function.snapshotId, function.ordinal}] = out.results.size();
+    out.results.push_back({function.function, function.file, {}});
+  }
+
+  analysis::AnalysisResult flat; // rows stored without a function result
+  bool anyFlat = false;
   for (const backend::DefectRecord& row : rows) {
+    const auto owner = byFunction.find({row.snapshotId, row.resultOrdinal});
+    anyFlat = anyFlat || owner == byFunction.end();
     analysis::Defect defect = defectFromRecord(row);
     if (defect.integrity < options.minIntegrity) {
       ++out.defectsFiltered;
       continue;
     }
     ++out.defectsReported;
-    flat.defects.push_back(std::move(defect));
+    auto& target = owner == byFunction.end() ? flat : out.results[owner->second];
+    target.defects.push_back(std::move(defect));
   }
-  if (!rows.empty())
-    out.results.push_back(std::move(flat)); // one flat Store subset result
+  if (anyFlat)
+    out.results.push_back(std::move(flat));
   canonicalizeReport(out);
   return out;
 }

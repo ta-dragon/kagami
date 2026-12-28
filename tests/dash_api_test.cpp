@@ -99,10 +99,13 @@ TEST(Dash, Api) {
   Store store;
   ASSERT_TRUE(store.open()) << store.error;
   CheckerRegistry registry;
+  ASSERT_TRUE(store.ensureSnapshot("snap-df-z")) << store.error;
   ASSERT_TRUE(store.insertDefect(makeDashDefect("df-z", "fp-z", "KGM-Z", "High", "new")))
       << store.error;
+  ASSERT_TRUE(store.ensureSnapshot("snap-df-m")) << store.error;
   ASSERT_TRUE(store.insertDefect(makeDashDefect("df-m", "fp-m", "KGM-M", "Medium", "fp")))
       << store.error;
+  ASSERT_TRUE(store.ensureSnapshot("snap-df-a")) << store.error;
   ASSERT_TRUE(store.insertDefect(makeDashDefect("df-a", "fp-a", "KGM-A", "Low", "confirmed")))
       << store.error;
 

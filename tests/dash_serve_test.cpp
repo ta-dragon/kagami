@@ -81,7 +81,9 @@ ServeOptions onceOptions(const std::string& path) {
 TEST(Dash, Serve) {
   Store store;
   ASSERT_TRUE(store.open()) << store.error;
+  ASSERT_TRUE(store.ensureSnapshot("snap-df-a")) << store.error;
   ASSERT_TRUE(store.insertDefect(makeServeDefect("df-a", "Low", "confirmed"))) << store.error;
+  ASSERT_TRUE(store.ensureSnapshot("snap-df-z")) << store.error;
   ASSERT_TRUE(store.insertDefect(makeServeDefect("df-z", "High", "new"))) << store.error;
   ASSERT_TRUE(store.insertSnapshot(makeServeSnapshot("snap-a"))) << store.error;
 
@@ -198,6 +200,7 @@ TEST(Dash, Serve) {
 TEST(Dash, Triage) {
   Store store;
   ASSERT_TRUE(store.open()) << store.error;
+  ASSERT_TRUE(store.ensureSnapshot("snap-df-a")) << store.error;
   ASSERT_TRUE(store.insertDefect(makeServeDefect("df-a", "Low", "new"))) << store.error;
   CheckerRegistry registry;
 

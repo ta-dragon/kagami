@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <map>
+#include <regex>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -58,20 +60,6 @@ void processBlock(const uint8_t* block, uint32_t state[5]) {
   state[4] += e;
 }
 
-struct NormalizedEvent {
-  std::string kind;
-  std::string symbol;
-  std::string value;
-  std::string condition;
-  bool hasTaken = false;
-  bool taken = false;
-};
-
-bool normalizedLess(const NormalizedEvent& a, const NormalizedEvent& b) {
-  return std::tie(a.kind, a.symbol, a.value, a.condition, a.hasTaken, a.taken) <
-         std::tie(b.kind, b.symbol, b.value, b.condition, b.hasTaken, b.taken);
-}
-
 /// Length-prefixed field: <decimal-size>:<bytes>;. Prevents delimiter
 /// collisions between checker/function/event fields.
 void appendField(std::string& out, const std::string& field) {
@@ -81,39 +69,35 @@ void appendField(std::string& out, const std::string& field) {
   out += ';';
 }
 
+/// Heap/resource tokens ("heap2", "res1") are internal numbering.
+std::string withoutNumbering(const std::string& value) {
+  static const std::regex pattern("\\b(heap|res)[0-9]+\\b");
+  return std::regex_replace(value, pattern, "$1");
+}
+
+std::string slashes(std::string path) {
+  std::replace(path.begin(), path.end(), '\\', '/');
+  return path;
+}
+
 std::string canonicalInput(const analysis::Defect& defect) {
   std::string out;
-  appendField(out, "checker");
+  appendField(out, "kagami-fp/" + std::to_string(kFingerprintScheme));
   appendField(out, defect.checker.id);
-  appendField(out, "function");
-  appendField(out, defect.function);
-
-  std::vector<NormalizedEvent> events;
+  appendField(
+      out, slashes(defect.definitionFile.empty() ? defect.location.file : defect.definitionFile));
+  appendField(out, defect.functionSignature.empty() ? defect.function : defect.functionSignature);
+  appendField(out, defect.sinkAnchor);
   for (const analysis::DefectEvent& event : defect.events) {
-    NormalizedEvent normalized;
-    normalized.kind = event.kind;
-    normalized.symbol = event.symbol;
-    normalized.value = event.value;
-    normalized.condition = event.condition;
-    normalized.hasTaken = event.hasTaken;
-    normalized.taken = event.taken;
-    events.push_back(std::move(normalized));
-  }
-  std::sort(events.begin(), events.end(), normalizedLess);
-  for (const NormalizedEvent& event : events) {
+    // Dead-code events name CFG blocks (internal numbering) and count
+    // statements; the sink anchor already identifies the dead statement.
+    const bool dead = event.kind == "dead";
     appendField(out, "event");
-    appendField(out, "kind");
     appendField(out, event.kind);
-    appendField(out, "symbol");
-    appendField(out, event.symbol);
-    appendField(out, "value");
-    appendField(out, event.value);
-    appendField(out, "condition");
+    appendField(out, dead ? "" : withoutNumbering(event.symbol));
+    appendField(out, dead ? "" : withoutNumbering(event.value));
     appendField(out, event.condition);
-    appendField(out, "hasTaken");
-    appendField(out, event.hasTaken ? "1" : "0");
-    appendField(out, "taken");
-    appendField(out, event.taken ? "1" : "0");
+    appendField(out, event.hasTaken ? (event.taken ? "1" : "0") : "-");
   }
   return out;
 }
@@ -155,5 +139,32 @@ std::string fingerprintOf(const analysis::Defect& defect) {
 }
 
 void computeFingerprint(analysis::Defect& defect) { defect.fingerprint = fingerprintOf(defect); }
+
+void assignFingerprints(std::vector<analysis::AnalysisResult>& results) {
+  std::map<std::string, std::vector<analysis::Defect*>> groups;
+  for (analysis::AnalysisResult& result : results) {
+    for (analysis::Defect& defect : result.defects)
+      groups[canonicalInput(defect)].push_back(&defect);
+  }
+  for (auto& [input, group] : groups) {
+    // Order inside an otherwise identical group: source position, never the
+    // order in which the workers delivered the defects.
+    std::stable_sort(group.begin(), group.end(),
+                     [](const analysis::Defect* a, const analysis::Defect* b) {
+                       return std::tie(a->location.file, a->location.line, a->location.column) <
+                              std::tie(b->location.file, b->location.line, b->location.column);
+                     });
+    for (size_t i = 0; i < group.size(); ++i) {
+      std::string keyed = input;
+      if (i > 0) { // the first one keeps fingerprintOf(), so adding a twin is stable
+        appendField(keyed, "occurrence");
+        appendField(keyed, std::to_string(i));
+      }
+      group[i]->fingerprint = sha1Hex(keyed);
+      if (group[i]->id.empty())
+        group[i]->id = "df-" + group[i]->fingerprint.substr(0, 16);
+    }
+  }
+}
 
 } // namespace kagami::backend
