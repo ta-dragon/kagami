@@ -1,6 +1,6 @@
 int packed(void)
 {
-    int level = 200;
-    unsigned char b = (unsigned char)level;
-    return b;
+    int level = 1000;
+    unsigned short wide = (unsigned short)level;
+    return wide;
 }

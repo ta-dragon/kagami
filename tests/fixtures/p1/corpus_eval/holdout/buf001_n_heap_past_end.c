@@ -6,10 +6,13 @@ void free(void *);
 
 int heap_write(void)
 {
-    int *v = malloc(16 * sizeof *v);
+    size_t n = 10;
+    int *v = malloc(n * sizeof *v);
     if (!v)
         return -1;
-    v[9] = 1;
+    for (size_t i = 0; i < n; i++)
+        v[i] = (int)(i & 1);
+    int last = v[n - 1];
     free(v);
-    return 0;
+    return last;
 }

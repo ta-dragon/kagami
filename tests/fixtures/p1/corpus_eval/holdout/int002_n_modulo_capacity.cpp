@@ -1,16 +1,17 @@
 class Ring {
 public:
+    explicit Ring(int capacity) : capacity_(capacity) {}
     int slot(int seq) const
     {
-        return seq % capacity_;
+        return capacity_ ? seq % capacity_ : seq;
     }
 
 private:
-    int capacity_ = 8;
+    int capacity_;
 };
 
-int place()
+int place(int n)
 {
-    Ring r;
+    Ring r(n > 0 ? n : 0);
     return r.slot(7);
 }

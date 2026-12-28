@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-INT-002 negative
 # family: switch-default-zero
-# reason: every path through the switch gives unit a positive value.
+# reason: the default case returns before the division.

@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-002 positive
+# family: descriptor-read-fail
+# reason: a short read returns while the descriptor is still open.
+KGM-MEM-002 16|20

@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-BUF-001 negative
 # family: guard-allows-large
-# reason: the guard matches the table size.
+# reason: the unsigned index is reduced modulo the element count.

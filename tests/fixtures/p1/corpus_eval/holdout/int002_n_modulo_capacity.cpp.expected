@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-INT-002 negative
 # family: modulo-capacity
-# reason: the capacity is a positive constant.
+# reason: the conditional operator takes the remainder only for a non-zero capacity.

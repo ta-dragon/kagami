@@ -1,6 +1,6 @@
-unsigned short page_bytes(void)
+unsigned short page_bytes(int pages)
 {
-    int pages = 1;
-    int size = 4096;
-    return pages * size;
+    if (pages < 0 || pages > 15)
+        return 0;
+    return pages * 4096;
 }

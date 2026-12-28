@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-INT-005 negative
 # family: compound-shift
-# reason: 40 is a valid count for a 64 bit operand.
+# reason: the word is shifted eight bits at a time.

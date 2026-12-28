@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-BUF-001 negative
 # family: string-literal-copy
-# reason: the destination is large enough for the literal and its terminator.
+# reason: the destination is declared with the size of the source.

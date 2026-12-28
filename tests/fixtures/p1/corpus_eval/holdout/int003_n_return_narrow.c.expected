@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-INT-003 negative
 # family: return-narrow
-# reason: the product 4096 fits in unsigned short.
+# reason: the guard keeps the product at most 61440, which fits unsigned short.

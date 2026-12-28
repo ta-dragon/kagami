@@ -1,9 +1,9 @@
-static int low(short v)
+static int low(long v)
 {
-    return v;
+    return (int)(v % 1000);
 }
 
 int send(void)
 {
-    return low(7000);
+    return low(70000);
 }

@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-BUF-001 negative
 # family: pointer-offset
-# reason: p[1] is element 7, the last one.
+# reason: the walk from the interior pointer stops at the end of the array.

@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-INT-001 negative
 # family: constexpr-area
-# reason: the dimensions are small enough for int multiplication.
+# reason: one operand is widened to long long before the multiplication.

@@ -10,7 +10,8 @@ char *getenv(const char *);
 
 int greet(void)
 {
-    char word[12];
-    strcpy(word, "hello world");
+    static const char text[] = "hello world";
+    char word[sizeof text];
+    memcpy(word, text, sizeof text);
     return word[0];
 }

@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-INT-005 negative
 # family: computed-count
-# reason: the count is 24.
+# reason: the computed count is masked to the operand width.

@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-LOG-001 negative
 # family: contradictory-range
-# reason: the inner range overlaps the outer one.
+# reason: the outer disjunction allows both inner outcomes.

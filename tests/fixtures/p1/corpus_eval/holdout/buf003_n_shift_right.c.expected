@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-BUF-003 negative
 # family: shift-right
-# reason: the shift starts at the last valid index.
+# reason: the pre-decrement makes the first written index 7.

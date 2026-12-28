@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-BUF-001 negative
 # family: heap-past-end
-# reason: the allocation is large enough for the written element.
+# reason: the loop and the last access stay below the allocated element count.

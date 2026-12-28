@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-INT-005 negative
 # family: constexpr-shift
-# reason: the template argument is within the operand width.
+# reason: the out of range shift is in a discarded constexpr branch.

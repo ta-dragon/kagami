@@ -1,12 +1,13 @@
 template <int N>
 unsigned bit()
 {
-    unsigned one = 1;
-    int n = N;
-    return one << n;
+    if constexpr (N < 32)
+        return 1u << N;
+    else
+        return 0u;
 }
 
 unsigned high_flag()
 {
-    return bit<5>();
+    return bit<35>();
 }

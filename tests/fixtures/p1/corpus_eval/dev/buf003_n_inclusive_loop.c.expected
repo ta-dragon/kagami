@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-BUF-003 negative
 # family: inclusive-loop
-# reason: the inclusive bound is size minus one.
+# reason: a one-based inclusive loop subtracts one before indexing.

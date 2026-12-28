@@ -1,6 +1,7 @@
 int check_tag(signed char tag)
 {
-    if (tag > 100)
+    int wide = tag < 0 ? tag + 256 : tag;
+    if (wide > 200)
         return -1;
-    return tag;
+    return wide;
 }

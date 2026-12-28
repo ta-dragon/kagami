@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-INT-003 negative
 # family: constant-into-byte
-# reason: 200 is representable in an unsigned char.
+# reason: 1000 is representable in unsigned short.

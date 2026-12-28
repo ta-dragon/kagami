@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-LOG-002 negative
 # family: char-range
-# reason: tag above 100 is possible for a signed char.
+# reason: the value is widened to 0..255 so it can exceed 200.

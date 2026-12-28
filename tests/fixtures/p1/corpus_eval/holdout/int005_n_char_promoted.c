@@ -1,5 +1,6 @@
-int widen(unsigned char b)
+int widen(unsigned char b, int amount)
 {
-    int amount = 16;
+    if (amount < 0 || amount > 23)
+        return 0;
     return b << amount;
 }

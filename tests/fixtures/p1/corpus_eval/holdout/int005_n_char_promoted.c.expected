@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-INT-005 negative
 # family: char-promoted
-# reason: the promoted byte may legitimately be shifted by 16.
+# reason: the guarded count keeps the shifted byte inside int.

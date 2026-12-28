@@ -1,8 +1,7 @@
 static int table[32];
 
-int lookup(int i)
+int lookup(unsigned i)
 {
-    if (i < 0 || i >= 32)
-        return -1;
-    return table[i];
+    unsigned slot = i % (sizeof table / sizeof table[0]);
+    return table[slot];
 }

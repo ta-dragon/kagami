@@ -3,4 +3,4 @@
 # reviewer: pending
 # target: KGM-INT-001 negative
 # family: accumulate-loop
-# reason: four additions of one thousand stay small.
+# reason: the addition is skipped when it would pass INT_MAX.
