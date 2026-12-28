@@ -2,6 +2,8 @@
 
 #include "capture/build.h"
 
+#include "core/path.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -74,7 +76,7 @@ std::string normalizePath(std::string path) {
 }
 
 bool isTuExtension(const std::string& path) {
-  const std::string ext = std::filesystem::path(path).extension().string();
+  const std::string ext = core::fromFsPath(core::toFsPath(path).extension());
   return ext == ".c" || ext == ".cpp" || ext == ".cc" || ext == ".cxx";
 }
 
@@ -209,9 +211,9 @@ BuildResult runBuild(const BuildOptions& opts) {
 
   std::string logPath = opts.logPath;
   if (logPath.empty())
-    logPath = (std::filesystem::temp_directory_path() / "kagami_build_calls.log").generic_string();
+    logPath = core::fromFsPath(std::filesystem::temp_directory_path() / "kagami_build_calls.log");
   std::error_code ec;
-  const std::filesystem::path log(logPath);
+  const std::filesystem::path log = core::toFsPath(logPath);
   if (!log.parent_path().empty())
     std::filesystem::create_directories(log.parent_path(), ec);
   {
@@ -239,7 +241,7 @@ BuildResult runBuild(const BuildOptions& opts) {
   std::string cwd;
   const std::filesystem::path cwdPath = std::filesystem::current_path(ec);
   if (!ec)
-    cwd = cwdPath.generic_string();
+    cwd = core::fromFsPath(cwdPath);
   EnvRestorer dirGuard("KAGAMI_BUILD_DIR", cwd);
 
   result.exitCode = std::system(opts.buildCommand.c_str());
@@ -289,7 +291,7 @@ BuildResult runBuild(const BuildOptions& opts) {
     result.error = "no TU entries";
 
   if (!opts.compileDbPath.empty()) {
-    std::ofstream out(opts.compileDbPath, std::ios::binary | std::ios::trunc);
+    std::ofstream out(core::toFsPath(opts.compileDbPath), std::ios::binary | std::ios::trunc);
     if (!out) {
       if (result.error.empty())
         result.error = "cannot write compile db " + opts.compileDbPath;

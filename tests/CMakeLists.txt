@@ -152,7 +152,7 @@ set_tests_properties(CliAnalyze.DiffFunctionSuccess PROPERTIES
 add_test(NAME CliAnalyze.DiffUsageError
   COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli
           --out ${CMAKE_CURRENT_BINARY_DIR}/cli-diff-usage.json
-          --format json --jobs 1 --diff-aware main)
+          --format json --jobs 1 --diff-aware kagami-no-such-ref)
 set_tests_properties(CliAnalyze.DiffUsageError PROPERTIES WILL_FAIL TRUE)
 add_test(NAME CliAnalyze.DiffFunctionUsageError
   COMMAND kagami analyze ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/cli

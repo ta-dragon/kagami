@@ -5,6 +5,8 @@
 
 #include "analysis/corpus.h"
 
+#include "core/path.h"
+
 #include "capture/capture.h"
 
 #include <algorithm>
@@ -91,7 +93,7 @@ CorpusLabel loadExpected(const std::string& sourcePath) {
   if (!exists)
     return CorpusLabel{sourcePath, {}, {}}; // no labels = good case
 
-  std::ifstream input(labelPath);
+  std::ifstream input(core::toFsPath(labelPath));
   if (!input)
     return invalidLabel(sourcePath, "cannot open expected labels: " + labelPath);
 

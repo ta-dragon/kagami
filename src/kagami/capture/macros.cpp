@@ -2,6 +2,8 @@
 
 #include "capture/macros.h"
 
+#include "core/path.h"
+
 #include "frontend/clang_frontend.h"
 #include "ir/ir_dump.h"
 
@@ -78,7 +80,7 @@ bool parseDefineLine(const std::string& line, const std::string& file, unsigned 
 
 MacroCapture captureMacros(const std::string& path, std::vector<std::string> clangArgs) {
   MacroCapture capture;
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(core::toFsPath(path), std::ios::binary);
   if (!in) {
     capture.error = "cannot open " + path;
     return capture;

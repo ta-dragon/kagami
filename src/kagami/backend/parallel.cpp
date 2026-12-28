@@ -18,6 +18,8 @@ namespace {
 struct WorkerResult {
   analysis::DriverResult driver;
   std::string error;
+  core::TuRecord tu;              ///< status/diagnostics of the parse
+  std::vector<std::string> files; ///< TU and included files
 };
 
 using WorkerFn = std::function<WorkerResult()>;
@@ -53,6 +55,9 @@ WorkerResult runDir(const std::string& path, const ParallelOptions& options,
   frontend::ParseOptions parseOptions;
   parseOptions.clangArgs = options.clangArgs;
   auto parsed = frontend.parse(path, parseOptions);
+  out.tu.status = parsed.status;
+  out.tu.diagnostics = std::move(parsed.errors);
+  out.files = std::move(parsed.files);
   if (!parsed.ok) {
     out.error = parsed.error.empty() ? "parse failed: " + path : parsed.error;
     return out;
@@ -151,14 +156,27 @@ ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& o
   // Aggregate by sorted task index, not by completion order.
   for (size_t i = 0; i < items.size(); ++i) {
     WorkerResult& worker = workerResults[i];
-    if (!worker.error.empty())
+    if (!worker.error.empty()) {
       out.errors.push_back({items[i].path, worker.error});
+      worker.tu.status = core::TuStatus::Failed;
+      if (worker.tu.diagnostics.empty())
+        worker.tu.diagnostics.push_back({"fatal", items[i].path, 0, 0, worker.error});
+    }
+    if (worker.tu.status != core::TuStatus::Complete) {
+      worker.tu.file = items[i].path;
+      out.incompleteTus.push_back(std::move(worker.tu));
+    }
+    out.files.push_back(items[i].path);
+    for (std::string& file : worker.files)
+      out.files.push_back(std::move(file));
     out.functionsAnalyzed += worker.driver.functionsAnalyzed;
     out.budgetExhausted = out.budgetExhausted || worker.driver.budgetExhausted;
     for (analysis::AnalysisResult& result : worker.driver.results)
       out.results.push_back(std::move(result));
   }
   canonicalize(out);
+  std::sort(out.files.begin(), out.files.end());
+  out.files.erase(std::unique(out.files.begin(), out.files.end()), out.files.end());
   return out;
 }
 

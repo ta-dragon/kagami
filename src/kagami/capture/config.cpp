@@ -2,6 +2,8 @@
 
 #include "capture/config.h"
 
+#include "core/path.h"
+
 #include <fstream>
 #include <sstream>
 
@@ -35,7 +37,7 @@ void finalizeSuppression(Config& cfg, Suppression& cur) {
 
 Config loadConfig(const std::string& path) {
   Config cfg;
-  std::ifstream in(path);
+  std::ifstream in(core::toFsPath(path));
   if (!in) {
     cfg.error = "cannot open " + path;
     return cfg;

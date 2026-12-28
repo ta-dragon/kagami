@@ -2,6 +2,8 @@
 
 #include "capture/capture.h"
 
+#include "core/path.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -60,7 +62,7 @@ ScanResult scanDir(const ScanOptions& opts) {
   ScanResult result;
   const std::vector<std::string>* exts = opts.extensions.empty() ? &kDefaultExts : &opts.extensions;
   std::error_code ec;
-  std::filesystem::path root(opts.dir);
+  const std::filesystem::path root = core::toFsPath(opts.dir);
   if (!std::filesystem::exists(root, ec) || !std::filesystem::is_directory(root, ec)) {
     result.manifestJson = manifestJson(result.entries); // empty arrays
     return result;
@@ -75,8 +77,8 @@ ScanResult scanDir(const ScanOptions& opts) {
     const auto& entry = *it;
     if (!entry.is_regular_file())
       continue;
-    std::string path = entry.path().generic_string();
-    std::string ext = entry.path().extension().string();
+    std::string path = core::fromFsPath(entry.path());
+    std::string ext = core::fromFsPath(entry.path().extension());
     bool match = std::find(exts->begin(), exts->end(), ext) != exts->end();
     result.entries.push_back({path, match});
   }

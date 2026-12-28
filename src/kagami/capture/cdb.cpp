@@ -2,6 +2,8 @@
 
 #include "capture/cdb.h"
 
+#include "core/path.h"
+
 #include <fstream>
 #include <optional>
 #include <sstream>
@@ -74,7 +76,7 @@ std::optional<std::string> argumentsValue(const std::string& obj) {
 
 CompileDB loadCompileDB(const std::string& path) {
   CompileDB db;
-  std::ifstream in(path);
+  std::ifstream in(core::toFsPath(path));
   if (!in) {
     db.error = "cannot open " + path;
     return db;
