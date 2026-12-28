@@ -5,3 +5,4 @@
 # family: swap-typo
 # reason: the third step of the hand swap assigns b to itself instead of restoring from tmp.
 KGM-LOG-005 5
+allow KGM-STY-001 6

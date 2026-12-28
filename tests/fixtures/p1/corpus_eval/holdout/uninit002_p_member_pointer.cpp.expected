@@ -6,3 +6,4 @@
 # reason: the constructor leaves cursor_ unset and read() dereferences it.
 KGM-UNINIT-002 6
 allow KGM-UNINIT-003 6
+allow KGM-UNINIT-001 6

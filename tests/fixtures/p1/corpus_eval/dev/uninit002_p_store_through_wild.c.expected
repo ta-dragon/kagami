@@ -5,3 +5,4 @@
 # family: store-through-wild
 # reason: the pointer is written through without ever being set.
 KGM-UNINIT-002 4
+allow KGM-UNINIT-001 4

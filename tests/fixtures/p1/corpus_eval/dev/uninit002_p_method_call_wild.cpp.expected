@@ -5,3 +5,4 @@
 # family: method-call-wild
 # reason: a method is called through an uninitialised object pointer.
 KGM-UNINIT-002 9
+allow KGM-UNINIT-001 9

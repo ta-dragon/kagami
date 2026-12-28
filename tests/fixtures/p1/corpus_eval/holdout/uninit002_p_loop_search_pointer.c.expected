@@ -5,3 +5,4 @@
 # family: loop-search-pointer
 # reason: best is only assigned for positive values and is read unconditionally.
 KGM-UNINIT-002 10
+allow KGM-UNINIT-001 10
