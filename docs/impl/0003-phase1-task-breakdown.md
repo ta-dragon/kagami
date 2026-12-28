@@ -182,7 +182,8 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-73a | R03 の残り: `try`→`catch`・range-for の辺、`[[noreturn]]`/`_Noreturn` の属性判定 | `tests/cfg_test.cpp` | T-73,T-74 | [ ] |
 | T-74 | R04: frontend の lowering 欠落の修正 | `tests/review/r04_test.cpp` | — | [x] |
 | T-75 | R05,R26: 偽の成功とパス正規化 | `tests/review/r05_test.cpp`、`tests/review/r26_test.cpp` | — | [x] |
-| T-76 | R16,R17: fingerprint v2 と DB スキーマ | `tests/review/r16_test.cpp`、`tests/review/r17_test.cpp` | — | [ ] |
+| T-76 | R16,R17: fingerprint v2 と DB スキーマ | `tests/review/r16_test.cpp`、`tests/review/r17_test.cpp` | — | [x] |
+| T-76a | R16 の残り: クラス外で定義したメンバ関数の所属クラスと、テンプレート実引数を関数の識別子に含める | `tests/review/r16_test.cpp` | T-74,T-76 | [ ] |
 | T-77 | R13,R24: 整数の幅・値域と executor の修正 | `tests/review/r13_test.cpp`、`tests/review/r24_test.cpp` | — | [ ] |
 | T-78 | R06: 独立コーパスと指標の是正 | `tests/review/r06_test.cpp` | — | [ ] |
 | T-79 | R02,R10: 共通の経路別エンジン | `tests/review/r02_test.cpp`、`tests/review/r10_test.cpp` | T-73,T-74,T-77 | [ ] |
