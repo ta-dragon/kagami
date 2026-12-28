@@ -1,0 +1,6 @@
+# T-71 acceptance record (roadmap 05 section 3.2)
+# full_limit_ms=900000
+# incremental_limit_ms=60000
+project,full_ms,incremental_ms,full_pass,incremental_pass
+samples/external/zlib,37320,77,true,true
+samples/external/cjson,2147,34,true,true

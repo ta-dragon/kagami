@@ -1,4 +1,5 @@
 add_executable(kagami_tests
+  acceptance_test.cpp
   analysis_test.cpp
   build_test.cpp
   cli_analyze_test.cpp
@@ -77,6 +78,15 @@ endif()
 gtest_discover_tests(kagami_tests
   DISCOVERY_TIMEOUT 120
   PROPERTIES TIMEOUT 3600) # sqlite3.c: 250k-line TU, Debug parse is minutes
+
+# T-71 fast acceptance bench script smoke (real OSS measurements are recorded
+# separately by tools/acceptance-bench.ps1 in docs/impl/acceptance-t71.csv).
+add_test(NAME Acceptance.BenchSmoke
+  COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass -File
+          ${CMAKE_SOURCE_DIR}/tools/acceptance-bench.ps1 -Fast
+          -Out ${CMAKE_CURRENT_BINARY_DIR}/acceptance-fast.csv)
+set_tests_properties(Acceptance.BenchSmoke PROPERTIES
+  PASS_REGULAR_EXPRESSION "full_limit_ms=900000")
 
 # Fuzz harness smoke: a short seeded run must stay crash-free.
 if(TARGET kagami_fuzz)

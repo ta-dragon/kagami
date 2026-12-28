@@ -6,6 +6,7 @@
 //   kagami parse <file> [clang args...] [options]
 
 #include "analysis/corpus.h"
+#include "backend/incremental.h"
 #include "cli/analyze.h"
 #include "cli/report.h"
 #include "cli/triage.h"
@@ -79,6 +80,7 @@ void printUsage() {
                "  kagami version\n"
                "  kagami analyze <DIR> --out <PATH> [--format json|html|sarif]\n"
                "  kagami corpus <DIR> [--jobs N]\n"
+               "  kagami incremental <DIR> --db <PATH> --snapshot <ID>\n"
                "  kagami report [snapshot-id] --db <PATH> --out <PATH>\n"
                "  kagami snapshot list|show|delete|export ...\n"
                "  kagami diff <BASE...TARGET> [--format table|json]\n"
@@ -121,6 +123,18 @@ void printAnalyzeUsage() {
                "  --gate-max-integrity3 <N>  integrity>=3 defect limit (-1 = unset)\n"
                "  --extension <EXT>    additional TU extension (repeatable)\n"
                "  --clang-arg <ARG>    forwarded frontend argument (repeatable)\n"
+               "  --help, -h           this message\n";
+}
+
+void printIncrementalUsage() {
+  std::cout << "Usage:\n"
+               "  kagami incremental <DIR> --db <PATH> --snapshot <ID>\n"
+               "\n"
+               "Options:\n"
+               "  --dir <DIR>          scan root (or pass DIR positionally)\n"
+               "  --db <PATH>          SQLite store (default :memory:)\n"
+               "  --snapshot <ID>      incremental snapshot id\n"
+               "  --extension <EXT>    additional TU extension (repeatable)\n"
                "  --help, -h           this message\n";
 }
 
@@ -256,6 +270,66 @@ bool parseDiffHunkArg(const std::string& text, cli::DiffHunk& hunk, bool functio
   hunk.startLine = startLine;
   hunk.endLine = endLine;
   return true;
+}
+
+int cmdIncremental(int argc, char** argv) {
+  backend::IncrementalOptions options;
+  std::string dbPath = ":memory:";
+  auto nextValue = [&](int& i, const std::string& option, std::string& value) {
+    if (i + 1 >= argc) {
+      std::cerr << "kagami incremental: missing value for " << option << "\n";
+      return false;
+    }
+    value = argv[++i];
+    return true;
+  };
+
+  for (int i = 2; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      printIncrementalUsage();
+      return 0;
+    }
+    if (arg == "--dir" || arg == "--scan") {
+      if (!nextValue(i, arg, options.dir))
+        return 3;
+    } else if (arg == "--db") {
+      if (!nextValue(i, arg, dbPath))
+        return 3;
+    } else if (arg == "--snapshot") {
+      if (!nextValue(i, arg, options.snapshotId))
+        return 3;
+    } else if (arg == "--extension") {
+      std::string value;
+      if (!nextValue(i, arg, value))
+        return 3;
+      options.extensions.push_back(std::move(value));
+    } else if (!arg.empty() && arg[0] != '-' && options.dir.empty()) {
+      options.dir = arg;
+    } else {
+      std::cerr << "kagami incremental: unknown option/argument '" << arg << "'\n";
+      return 3;
+    }
+  }
+  if (options.dir.empty() || options.snapshotId.empty()) {
+    std::cerr << "kagami incremental: scan directory and snapshot required\n";
+    return 3;
+  }
+
+  backend::Store store;
+  if (!store.open(dbPath)) {
+    std::cerr << "kagami incremental: " << store.error << "\n";
+    return 2;
+  }
+  auto result = incrementalScan(store, options);
+  store.close();
+  if (!result.error.empty()) {
+    std::cerr << "kagami incremental: " << result.error << "\n";
+    return 2;
+  }
+  std::cout << "incremental: changed=" << result.changed.size()
+            << " unchanged=" << result.unchanged.size() << "\n";
+  return 0;
 }
 
 int cmdCorpus(int argc, char** argv) {
@@ -1105,6 +1179,9 @@ int main(int argc, char** argv) {
   }
   if (cmd == "parse") {
     return cmdParse(argc, argv);
+  }
+  if (cmd == "incremental") {
+    return cmdIncremental(argc, argv);
   }
   if (cmd == "corpus") {
     return cmdCorpus(argc, argv);
