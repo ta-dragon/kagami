@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-NUL-006 negative
 # family: assign-then-if
 # reason: a lookup may replace the NULL before the test, so both outcomes are possible.

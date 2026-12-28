@@ -1,9 +1,10 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-UNINIT-002 positive
 # family: member-pointer
 # reason: the constructor leaves cursor_ unset and read() dereferences it.
+# review-note: UNINIT-003 is an equally good primary label.
 KGM-UNINIT-002 6
 allow KGM-UNINIT-003 6
 allow KGM-UNINIT-001 6

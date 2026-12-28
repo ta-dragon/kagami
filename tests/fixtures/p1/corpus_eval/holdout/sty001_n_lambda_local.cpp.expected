@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-STY-001 negative
 # family: lambda-local
 # reason: the outer local is captured by the lambda, which is a use.

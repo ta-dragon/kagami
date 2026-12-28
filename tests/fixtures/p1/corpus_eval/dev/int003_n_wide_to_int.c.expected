@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-INT-003 negative
 # family: wide-to-int
 # reason: the wide value is clamped to the int range before the cast.

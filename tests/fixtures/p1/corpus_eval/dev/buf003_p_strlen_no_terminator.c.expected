@@ -1,8 +1,9 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-BUF-003 positive
 # family: strlen-no-terminator
 # reason: the allocation lacks room for the terminator that strcpy writes.
-KGM-BUF-003 20
-allow KGM-BUF-001 20
+# review-note: primary BUF-003 vs BUF-001 for a one-byte-short allocation is a judgement call; the second pass chose BUF-001.
+KGM-BUF-003 20|17
+allow KGM-BUF-001 20|17

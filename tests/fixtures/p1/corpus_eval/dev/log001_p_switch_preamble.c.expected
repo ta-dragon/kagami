@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-LOG-001 positive
 # family: switch-preamble
 # reason: a statement placed before the first case label is never executed.

@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-MEM-002 negative
 # family: early-return-stream
 # reason: both returns after a successful open close the stream.

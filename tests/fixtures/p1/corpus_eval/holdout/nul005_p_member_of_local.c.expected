@@ -1,9 +1,10 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-NUL-005 positive
 # family: member-of-local
 # reason: the struct member pointer is compared with NULL before the struct is filled.
+# review-note: UNINIT-003 is an equally good primary label.
 KGM-NUL-005 8
 allow KGM-UNINIT-001 8
 allow KGM-UNINIT-002 8

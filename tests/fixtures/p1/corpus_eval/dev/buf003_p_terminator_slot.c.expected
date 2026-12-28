@@ -1,8 +1,9 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-BUF-003 positive
 # family: terminator-slot
 # reason: writing the terminator at index sizeof name is one past the end.
+# review-note: primary BUF-003 vs BUF-001 for an index exactly one past the end is a judgement call; the second pass chose BUF-001.
 KGM-BUF-003 4
 allow KGM-BUF-001 4

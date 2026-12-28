@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-MEM-001 negative
 # family: new-without-delete
 # reason: the object is deleted after its value is copied out.

@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-INT-003 positive
 # family: guarded-too-large
 # reason: on the branch len > 1000 the signed char conversion cannot hold the value.

@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-NUL-006 negative
 # family: delete-then-test
 # reason: only the reference parameter is nulled; the test precedes it.

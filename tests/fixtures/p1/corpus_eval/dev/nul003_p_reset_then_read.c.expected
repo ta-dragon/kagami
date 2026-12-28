@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-NUL-003 positive
 # family: reset-then-read
 # reason: cursor is set to NULL and read on the next statement that uses it.

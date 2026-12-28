@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-UNINIT-001 positive
 # family: method-out-flag
 # reason: the reference parameter is assigned only on success and read regardless.

@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-INT-002 positive
 # family: zero-branch-logs
 # reason: the zero test only records the problem and division still happens.

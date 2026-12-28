@@ -1,9 +1,10 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-NUL-005 positive
 # family: assigned-on-one-path
 # reason: when pick is zero the comparison reads a pointer that was never assigned.
+# review-note: UNINIT-002 is an equally good primary label; the pointer is assigned on one path only.
 KGM-NUL-005 10
 allow KGM-UNINIT-001 10
 allow KGM-UNINIT-002 10

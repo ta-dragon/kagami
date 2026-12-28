@@ -14,23 +14,27 @@ was first run on any of these files.
 
 **Limits.** The cases declare the few library functions they need and include
 only `stddef.h`, so noise from system headers is not measured. Every case is a
-single file. The author is one AI model and no case has had a second review yet
-(`reviewer: pending`).
+single file. The author is one AI model. A second pass by the same model, judging
+shuffled comment-stripped copies without the labels, reviewed every case
+(T-78a, `docs/impl/corpus-eval-review.csv`). No human has reviewed any label.
 
 **Sidecar** (`<source>.expected`)
 
 ```
 # origin: hand-written
 # author: <who wrote it>
-# reviewer: pending
+# reviewer: <who checked it; not empty, pending or the author>
 # target: <checker id> positive|negative
 # family: <code shape family>
 # reason: <why the label is right>
+# review-note: <optional: why the label is still debatable>
 <checker id> <line>[|<alternative line>...]     # one defect
 allow <checker id> <line>                        # overlap: neither TP nor FP
 ```
 
-**Defect line.** Dereference, use, access or arithmetic: that line. Double free:
+**Defect line.** Dereference, use, access or arithmetic: that line. For
+OFF_BY_ONE (also as an `allow` overlap) the line with the wrong boundary
+expression is accepted too. Double free:
 the second release. Leak: the allocation, or the exit that drops the last
 pointer. Unused variable or function: the declaration. Dead code: the first
 unreachable statement. Dead check: the condition.

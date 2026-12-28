@@ -1,8 +1,9 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-NUL-003 positive
 # family: out-param-zeroed
 # reason: the helper stores nullptr through the reference and the caller reads through it.
+# review-note: the null is assigned inside a callee; NUL-001 is an equally good primary label.
 KGM-NUL-003 13
 allow KGM-NUL-001 13

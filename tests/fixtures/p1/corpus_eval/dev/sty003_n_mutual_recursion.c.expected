@@ -1,6 +1,6 @@
 # origin: hand-written
 # author: Claude Sonnet 5.6
-# reviewer: pending
+# reviewer: claude-sonnet-5-6 (blind second pass)
 # target: KGM-STY-003 negative
 # family: mutual-recursion
 # reason: the mutually recursive pair is entered from an exported function.
