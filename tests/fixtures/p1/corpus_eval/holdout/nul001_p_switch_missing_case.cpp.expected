@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-001 positive
+# family: switch-missing-case
+# reason: for modes other than 0 and 1 the sink pointer is still null at the call.
+KGM-NUL-001 21

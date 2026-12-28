@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-003 negative
+# family: guarded-too-large
+# reason: the conversion happens only for values within signed char range.

@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-001 positive
+# family: strdup-dropped
+# reason: the strdup result is only inspected and never released.
+KGM-MEM-001 17

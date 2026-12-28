@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-002 positive
+# family: string-destination
+# reason: strcpy writes through an uninitialised destination pointer.
+KGM-UNINIT-002 14
+allow KGM-UNINIT-001 14

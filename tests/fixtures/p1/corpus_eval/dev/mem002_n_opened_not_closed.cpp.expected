@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-002 negative
+# family: opened-not-closed
+# reason: the open stream is returned so the caller owns it.

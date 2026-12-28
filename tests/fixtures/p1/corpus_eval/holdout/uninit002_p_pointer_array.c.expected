@@ -1,0 +1,9 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-002 positive
+# family: pointer-array
+# reason: an element of the pointer table that was never set is dereferenced.
+KGM-UNINIT-002 6
+allow KGM-UNINIT-001 6
+allow KGM-UNINIT-003 6

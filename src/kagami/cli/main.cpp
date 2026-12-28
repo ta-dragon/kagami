@@ -388,12 +388,15 @@ int cmdCorpus(int argc, char** argv) {
   }
   analysis::DriverOptions driver;
   auto result = analysis::runCorpus(options, registry, driver);
+  for (const backend::ParallelError& e : result.errors)
+    std::cerr << "kagami corpus: " << e.path << ": " << e.message << "\n";
   if (!result.error.empty()) {
     std::cerr << "kagami corpus: " << result.error << "\n";
     return 2;
   }
-  std::cout << result.rate.summary() << "\n";
-  return 0;
+  // Failed cases are counted in the report and also fail the command.
+  std::cout << result.rate.summary() << "\n\n" << result.rate.table();
+  return result.errors.empty() ? 0 : 2;
 }
 
 int cmdAnalyze(int argc, char** argv) {

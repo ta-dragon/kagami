@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-005 negative
+# family: assigned-on-one-path
+# reason: the pointer starts as NULL so both paths compare a defined value.

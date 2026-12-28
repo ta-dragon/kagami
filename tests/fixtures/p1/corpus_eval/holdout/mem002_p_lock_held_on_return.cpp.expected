@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-002 positive
+# family: lock-held-on-return
+# reason: the full-queue branch returns with the mutex still locked.
+KGM-MEM-002 12|14

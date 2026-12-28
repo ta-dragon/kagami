@@ -1,0 +1,9 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-002 positive
+# family: struct-pointer
+# reason: the struct pointer is used before it refers to anything.
+KGM-UNINIT-002 6
+allow KGM-UNINIT-003 6
+allow KGM-UNINIT-001 6

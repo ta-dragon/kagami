@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-003 negative
+# family: guard-greater-than
+# reason: the write happens only inside a half-open range check against the array size.

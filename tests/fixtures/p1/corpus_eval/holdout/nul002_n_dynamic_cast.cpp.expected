@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-002 negative
+# family: dynamic-cast
+# reason: the cast result is checked before the member access.

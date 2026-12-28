@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-STY-003 positive
+# family: macro-not-expanded
+# reason: the macro naming the helper is never expanded, so the helper is never used.
+KGM-STY-003 1

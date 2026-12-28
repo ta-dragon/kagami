@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-003 positive
+# family: reference-after-delete
+# reason: a reference bound to a member outlives the deleted object and is read.
+KGM-MEM-003 10

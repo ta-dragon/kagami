@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-004 positive
+# family: difference-with-null
+# reason: subtracting from a pointer known to be NULL is pointer arithmetic on NULL.
+KGM-NUL-004 6

@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-003 positive
+# family: template-size
+# reason: the loop bound uses <= with the template array size.
+KGM-BUF-003 6
+allow KGM-BUF-001 6

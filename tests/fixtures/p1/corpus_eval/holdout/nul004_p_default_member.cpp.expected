@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-004 positive
+# family: default-member
+# reason: the member pointer is still null when end() adds the size to it.
+KGM-NUL-004 8

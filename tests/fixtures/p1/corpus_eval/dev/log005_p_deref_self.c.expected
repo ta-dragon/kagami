@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-LOG-005 positive
+# family: deref-self
+# reason: the pointee is assigned to itself.
+KGM-LOG-005 3

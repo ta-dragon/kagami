@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-005 positive
+# family: char-promoted
+# reason: the promoted byte is shifted by 33.
+KGM-INT-005 4

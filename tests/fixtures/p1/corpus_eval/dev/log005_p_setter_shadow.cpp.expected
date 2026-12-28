@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-LOG-005 positive
+# family: setter-shadow
+# reason: the parameter is misspelled so the member is assigned to itself.
+KGM-LOG-005 5

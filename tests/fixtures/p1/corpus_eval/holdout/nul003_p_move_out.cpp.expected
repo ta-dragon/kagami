@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-003 positive
+# family: move-out
+# reason: after ownership is moved the source member is null and is still dereferenced.
+KGM-NUL-003 11
+allow KGM-NUL-001 11

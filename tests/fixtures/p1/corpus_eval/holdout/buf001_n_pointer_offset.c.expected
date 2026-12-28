@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-001 negative
+# family: pointer-offset
+# reason: the walk from the interior pointer stops at the end of the array.

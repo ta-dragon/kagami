@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-LOG-002 positive
+# family: size-type-compare
+# reason: size_t is unsigned, so the underflow check is always false.
+KGM-LOG-002 4
+allow KGM-LOG-001 5

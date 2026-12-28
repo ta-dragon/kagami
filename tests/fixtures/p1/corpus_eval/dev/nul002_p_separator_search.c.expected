@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-002 positive
+# family: separator-search
+# reason: strchr returns NULL when there is no '=' and the result is dereferenced.
+KGM-NUL-002 14
+allow KGM-NUL-001 14

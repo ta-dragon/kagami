@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-002 positive
+# family: second-stream-fails
+# reason: the input stream stays open when the output cannot be opened.
+KGM-MEM-002 15|20

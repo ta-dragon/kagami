@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-003 negative
+# family: heap-struct-member
+# reason: calloc zero-initialises the member.

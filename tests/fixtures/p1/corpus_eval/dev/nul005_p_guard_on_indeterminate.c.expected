@@ -1,0 +1,9 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-005 positive
+# family: guard-on-indeterminate
+# reason: buf is compared with NULL before anything was stored in it.
+KGM-NUL-005 8
+allow KGM-UNINIT-001 8
+allow KGM-UNINIT-002 8

@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-004 negative
+# family: goto-fallthrough
+# reason: the error path only jumps; the single free is at the label.

@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-002 positive
+# family: factory-method
+# reason: Registry::find returns nullptr for a missing key and the result is used directly.
+KGM-NUL-002 24
+allow KGM-NUL-001 24

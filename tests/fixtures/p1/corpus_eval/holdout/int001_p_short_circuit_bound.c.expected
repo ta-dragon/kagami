@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-001 positive
+# family: short-circuit-bound
+# reason: after the guard a is at least 2000000000 and b at least 1000000000, so the sum overflows.
+KGM-INT-001 5

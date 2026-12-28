@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-002 positive
+# family: realloc-result
+# reason: realloc may return NULL and the new pointer is written immediately.
+KGM-NUL-002 17
+allow KGM-NUL-001 17

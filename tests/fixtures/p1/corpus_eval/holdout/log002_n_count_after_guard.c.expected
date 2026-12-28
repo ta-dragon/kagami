@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-LOG-002 negative
+# family: count-after-guard
+# reason: the first guard excludes only negatives, so the zero test is live.

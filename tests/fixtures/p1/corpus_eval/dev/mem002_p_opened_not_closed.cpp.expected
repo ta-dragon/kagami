@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-002 positive
+# family: opened-not-closed
+# reason: the stream only proves that the file exists and is never closed.
+KGM-MEM-002 17|20

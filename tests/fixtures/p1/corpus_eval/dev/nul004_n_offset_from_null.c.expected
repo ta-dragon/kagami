@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-004 negative
+# family: offset-from-null
+# reason: base refers to a real array when the offset is added.

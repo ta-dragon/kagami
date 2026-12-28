@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-002 positive
+# family: pointer-decrement
+# reason: the pointer is stepped below the start of the buffer and written.
+KGM-BUF-002 6

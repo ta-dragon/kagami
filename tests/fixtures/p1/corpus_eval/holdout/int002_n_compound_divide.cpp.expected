@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-002 negative
+# family: compound-divide
+# reason: the compound division is inside the non-zero branch.

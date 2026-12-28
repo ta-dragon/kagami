@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-006 negative
+# family: copied-null
+# reason: the tested pointer comes from the caller.

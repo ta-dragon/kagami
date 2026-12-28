@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-003 negative
+# family: shift-right
+# reason: the pre-decrement makes the first written index 7.

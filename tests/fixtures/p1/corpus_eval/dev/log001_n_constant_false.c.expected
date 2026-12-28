@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-LOG-001 negative
+# family: constant-false
+# reason: the condition depends on a mutable global flag.

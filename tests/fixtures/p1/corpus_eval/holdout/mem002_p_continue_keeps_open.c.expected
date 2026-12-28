@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-002 positive
+# family: continue-keeps-open
+# reason: skipping a comment file continues without closing it.
+KGM-MEM-002 17|21

@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-002 negative
+# family: offset-subtraction
+# reason: i - 4 is only used when i is at least 4.

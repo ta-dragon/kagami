@@ -1,0 +1,11 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-006 positive
+# family: delete-then-test
+# reason: the pointer is nulled after delete and then tested.
+KGM-NUL-006 7
+allow KGM-LOG-002 7
+allow KGM-LOG-001 9
+allow KGM-NUL-001 9
+allow KGM-NUL-003 9

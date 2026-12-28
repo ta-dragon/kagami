@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-001 negative
+# family: condition-read
+# reason: the do-while body assigns the flag before the condition reads it.

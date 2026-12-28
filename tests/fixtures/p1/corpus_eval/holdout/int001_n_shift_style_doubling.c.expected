@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-001 negative
+# family: shift-style-doubling
+# reason: the unsigned type wraps by definition and only 30 doublings are needed.

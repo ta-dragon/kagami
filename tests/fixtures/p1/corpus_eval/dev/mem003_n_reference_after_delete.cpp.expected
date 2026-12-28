@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-003 negative
+# family: reference-after-delete
+# reason: the balance is copied by value before delete.

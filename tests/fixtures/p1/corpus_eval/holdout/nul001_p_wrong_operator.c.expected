@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-001 positive
+# family: wrong-operator
+# reason: with || the right operand is evaluated exactly when node is NULL.
+KGM-NUL-001 8

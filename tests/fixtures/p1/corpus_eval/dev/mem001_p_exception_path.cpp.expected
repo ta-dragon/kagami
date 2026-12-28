@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-001 positive
+# family: exception-path
+# reason: the throw leaves the function while buffer is still owned only by the local.
+KGM-MEM-001 3|5

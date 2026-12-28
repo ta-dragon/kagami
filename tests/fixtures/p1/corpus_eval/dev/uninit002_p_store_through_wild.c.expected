@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-002 positive
+# family: store-through-wild
+# reason: the pointer is written through without ever being set.
+KGM-UNINIT-002 4
+allow KGM-UNINIT-001 4

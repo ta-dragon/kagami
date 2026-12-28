@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-003 positive
+# family: delete-then-call
+# reason: a member function is called on a deleted object.
+KGM-MEM-003 12

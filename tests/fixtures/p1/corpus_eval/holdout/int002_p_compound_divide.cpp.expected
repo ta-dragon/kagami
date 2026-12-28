@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-002 positive
+# family: compound-divide
+# reason: the compound division is reached only when d is zero.
+KGM-INT-002 6

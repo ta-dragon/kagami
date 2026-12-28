@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-003 positive
+# family: pod-default-init
+# reason: default-initialising an aggregate leaves b indeterminate.
+KGM-UNINIT-003 10
+allow KGM-UNINIT-001 10

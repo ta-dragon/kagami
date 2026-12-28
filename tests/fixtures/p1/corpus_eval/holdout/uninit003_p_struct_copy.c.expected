@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-003 positive
+# family: struct-copy
+# reason: copying a partly filled struct and reading the unset member is still uninitialised.
+KGM-UNINIT-003 9
+allow KGM-UNINIT-001 9

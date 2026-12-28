@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-003 positive
+# family: partial-fill
+# reason: the y member is returned without ever being written.
+KGM-UNINIT-003 7
+allow KGM-UNINIT-001 7

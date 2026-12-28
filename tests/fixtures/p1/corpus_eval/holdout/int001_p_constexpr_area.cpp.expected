@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-001 positive
+# family: constexpr-area
+# reason: 70000 squared does not fit in int.
+KGM-INT-001 9

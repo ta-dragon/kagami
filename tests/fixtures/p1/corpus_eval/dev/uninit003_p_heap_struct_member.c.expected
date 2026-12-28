@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-003 positive
+# family: heap-struct-member
+# reason: malloc leaves the count member indeterminate and it is incremented.
+KGM-UNINIT-003 14
+allow KGM-UNINIT-001 14

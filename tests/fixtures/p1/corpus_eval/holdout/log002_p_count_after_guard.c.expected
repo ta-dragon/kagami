@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-LOG-002 positive
+# family: count-after-guard
+# reason: after returning on n <= 0 the later n < 0 test is always false.
+KGM-LOG-002 5
+allow KGM-LOG-001 6

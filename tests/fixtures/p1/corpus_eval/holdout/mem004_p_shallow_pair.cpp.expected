@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-004 positive
+# family: shallow-pair
+# reason: both holders carry the same array and each is released.
+KGM-MEM-004 10
+allow KGM-MEM-003 10

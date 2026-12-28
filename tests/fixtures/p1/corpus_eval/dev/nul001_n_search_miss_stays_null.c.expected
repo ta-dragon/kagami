@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-001 negative
+# family: search-miss-stays-null
+# reason: the miss path returns before hit is dereferenced.

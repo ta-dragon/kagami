@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-001 positive
+# family: optional-observer
+# reason: the observer may be null as the null test shows, yet notify dereferences it afterwards.
+KGM-NUL-001 8

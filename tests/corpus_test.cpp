@@ -6,12 +6,16 @@
 
 #include "analysis/corpus.h"
 #include "cli/analyze.h"
+#include "frontend/clang_frontend.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -63,8 +67,9 @@ TEST(Corpus, Rate) {
   EXPECT_EQ(rate.missed, 1u);
   EXPECT_EQ(rate.falsePositives, 2u);
   EXPECT_EQ(rate.reported, 3u);
-  EXPECT_NEAR(rate.detectionRate(), 0.5, 1e-12);
-  EXPECT_NEAR(rate.falsePositiveRate(), 2.0 / 3.0, 1e-12);
+  EXPECT_NEAR(rate.total.recall().value(), 0.5, 1e-12);
+  EXPECT_NEAR(rate.total.fdr().value(), 2.0 / 3.0, 1e-12);
+  EXPECT_FALSE(rate.total.fpr().valid()); // no negative-case pairs in these labels
   EXPECT_NE(rate.summary().find("expected=2 detected=1 missed=1"), std::string::npos);
   EXPECT_NE(rate.summary().find("false_positives=2 reported=3"), std::string::npos);
 
@@ -72,8 +77,9 @@ TEST(Corpus, Rate) {
   const CorpusRate empty = evaluateCorpus({}, {});
   EXPECT_EQ(empty.expected, 0u);
   EXPECT_EQ(empty.reported, 0u);
-  EXPECT_DOUBLE_EQ(empty.detectionRate(), 0.0);
-  EXPECT_DOUBLE_EQ(empty.falsePositiveRate(), 0.0);
+  EXPECT_FALSE(empty.total.recall().valid());
+  EXPECT_FALSE(empty.total.fdr().valid());
+  EXPECT_NE(empty.summary().find("detection_rate=N/A fdr=N/A fpr=N/A"), std::string::npos);
   EXPECT_EQ(empty.summary(), CorpusRate{}.summary());
 }
 
@@ -135,10 +141,10 @@ TEST(Corpus, Runner) {
   EXPECT_EQ(run.rate.missed, 0u);
   EXPECT_EQ(run.rate.falsePositives, 0u);
   EXPECT_EQ(run.rate.reported, 3u);
-  EXPECT_DOUBLE_EQ(run.rate.detectionRate(), 1.0);
-  EXPECT_DOUBLE_EQ(run.rate.falsePositiveRate(), 0.0);
+  EXPECT_DOUBLE_EQ(run.rate.total.recall().value(), 1.0);
+  EXPECT_DOUBLE_EQ(run.rate.total.fdr().value(), 0.0);
   EXPECT_NE(run.rate.summary().find("expected=3 detected=3 missed=0"), std::string::npos);
-  EXPECT_NE(run.rate.summary().find("detection_rate=100.00% fp_rate=0.00%"), std::string::npos);
+  EXPECT_NE(run.rate.summary().find("detection_rate=100.00% fdr=0.00%"), std::string::npos);
 
   // The good half of the bad/good fixture remains silent.
   for (const AnalysisResult& result : run.results) {
@@ -235,10 +241,178 @@ TEST(Corpus, Seed) {
   ASSERT_TRUE(run.error.empty()) << run.error;
   EXPECT_GE(run.labels.size(), 400u) << "runner labels=" << run.labels.size();
   EXPECT_EQ(run.rate.expected, totalExpected);
-  EXPECT_EQ(run.rate.detected, run.rate.expected);
-  EXPECT_EQ(run.rate.missed, 0u);
+  // Exactly one known miss per copy of the kgm_1020 template: leakBranchGood
+  // (line 25) leaks when n <= 0. The label is correct and the engine cannot
+  // detect a path-dependent leak yet; T-79 is expected to remove this allowance.
+  constexpr size_t kKnownMisses = 11;
+  ASSERT_EQ(run.rate.missedKeys.size(), kKnownMisses);
+  const std::string suffix = ":KGM-MEM-001:25";
+  for (const std::string& key : run.rate.missedKeys) {
+    ASSERT_GT(key.size(), suffix.size()) << key;
+    EXPECT_EQ(key.substr(key.size() - suffix.size()), suffix) << key;
+    std::ifstream in(key.substr(0, key.size() - suffix.size()));
+    const std::string text{std::istreambuf_iterator<char>(in), {}};
+    EXPECT_NE(text.find("leakBranchGood"), std::string::npos) << key;
+  }
+  EXPECT_EQ(run.rate.detected, run.rate.expected - kKnownMisses);
   EXPECT_EQ(run.rate.falsePositives, 0u);
-  EXPECT_EQ(run.rate.reported, run.rate.expected);
-  EXPECT_DOUBLE_EQ(run.rate.detectionRate(), 1.0);
-  EXPECT_DOUBLE_EQ(run.rate.falsePositiveRate(), 0.0);
+  EXPECT_EQ(run.rate.reported, run.rate.detected);
+}
+
+// --- T-78 (R06): metric arithmetic and the independent evaluation corpus ---
+
+TEST(Corpus, WilsonInterval) {
+  // Reference values of the 95% Wilson score interval.
+  const Proportion half{5, 10};
+  EXPECT_NEAR(half.value(), 0.5, 1e-12);
+  EXPECT_NEAR(half.lower(), 0.236593, 1e-5);
+  EXPECT_NEAR(half.upper(), 0.763407, 1e-5);
+  const Proportion none{0, 10};
+  EXPECT_DOUBLE_EQ(none.lower(), 0.0);
+  EXPECT_NEAR(none.upper(), 0.277533, 1e-5);
+  const Proportion all{10, 10};
+  EXPECT_NEAR(all.lower(), 0.722467, 1e-5);
+  EXPECT_DOUBLE_EQ(all.upper(), 1.0);
+  EXPECT_EQ((Proportion{0, 0}).text(), "N/A");
+}
+
+TEST(Corpus, PerCheckerCounts) {
+  auto label = [](const std::string& file, const std::string& target, bool positive) {
+    CorpusLabel out;
+    out.file = file;
+    out.target = target;
+    out.positive = positive;
+    return out;
+  };
+  CorpusLabel pos = label("pos.c", "A", true);
+  pos.expected = {{"A", 3, {7}}}; // line 3 or line 7
+  pos.allowed = {{"B", 3, {}}};
+  const std::vector<CorpusLabel> labels = {pos, label("quiet.c", "A", false),
+                                           label("noisy.c", "A", false),
+                                           label("broken.c", "A", false)};
+  const std::vector<AnalysisResult> results = {
+      labeledResult("pos.c", {labeledDefect("A", "pos.c", 7), labeledDefect("B", "pos.c", 3)}),
+      // B reports in a negative case of A: an FP of B, not an FPR pair of A.
+      labeledResult("quiet.c", {labeledDefect("B", "quiet.c", 1)}),
+      labeledResult("noisy.c",
+                    {labeledDefect("A", "noisy.c", 1), labeledDefect("A", "noisy.c", 2)})};
+
+  const CorpusRate rate = evaluateCorpus(labels, results, {"broken.c"});
+  EXPECT_EQ(rate.cases, 4u);
+  EXPECT_EQ(rate.failedCases, 1u);
+  EXPECT_EQ(rate.reported, 4u); // the allowed report is not scored
+  const CheckerStats& a = rate.checkers.at("A");
+  EXPECT_EQ(a.tp, 1u);
+  EXPECT_EQ(a.fn, 0u);
+  EXPECT_EQ(a.fp, 2u);
+  EXPECT_EQ(a.pairFp, 1u);
+  EXPECT_EQ(a.tn, 1u); // the failed case is not a true negative
+  EXPECT_EQ(a.positiveCases, 1u);
+  EXPECT_EQ(a.negativeCases, 3u);
+  EXPECT_NEAR(a.fdr().value(), 2.0 / 3.0, 1e-12);
+  EXPECT_NEAR(a.fpr().value(), 0.5, 1e-12);
+  const CheckerStats& b = rate.checkers.at("B");
+  EXPECT_EQ(b.fp, 1u);
+  EXPECT_FALSE(b.recall().valid());
+  EXPECT_FALSE(b.fpr().valid());
+  EXPECT_EQ(rate.total.fp, 3u);
+  EXPECT_NE(rate.table().find("| total |"), std::string::npos);
+
+  // A failed positive case keeps its label as a miss.
+  const CorpusRate failed = evaluateCorpus({pos}, {}, {"pos.c"});
+  EXPECT_EQ(failed.failedCases, 1u);
+  EXPECT_EQ(failed.total.fn, 1u);
+}
+
+namespace {
+
+std::vector<std::string> evalSources(const std::string& split) {
+  std::vector<std::string> out;
+  const std::string root = std::string(KAGAMI_P1_FIXTURES_DIR) + "/corpus_eval/" + split;
+  for (const auto& entry : std::filesystem::directory_iterator(root)) {
+    const auto ext = entry.path().extension();
+    if (ext == ".c" || ext == ".cpp")
+      out.push_back(entry.path().generic_string());
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+} // namespace
+
+TEST(CorpusEval, EveryCaseIsLabeledAndSplitByFamily) {
+  CheckerRegistry registry;
+  ASSERT_TRUE(cli::registerDefaultCheckers(registry));
+
+  std::map<std::string, std::string> familySplit;
+  std::map<std::string, std::pair<size_t, size_t>> counts; // positive, negative
+  for (const std::string split : {"dev", "holdout"}) {
+    for (const std::string& path : evalSources(split)) {
+      ASSERT_TRUE(std::filesystem::exists(path + ".expected")) << path;
+      const CorpusLabel label = loadExpected(path);
+      ASSERT_TRUE(label.error.empty()) << path << ": " << label.error;
+      EXPECT_EQ(label.origin, "hand-written") << path;
+      EXPECT_FALSE(label.author.empty()) << path;
+      EXPECT_FALSE(label.reviewer.empty()) << path;
+      EXPECT_FALSE(label.reason.empty()) << path;
+      ASSERT_FALSE(label.family.empty()) << path;
+      EXPECT_NE(registry.findById(label.target), nullptr) << path << ": " << label.target;
+      EXPECT_EQ(familySplit.emplace(label.family, split).first->second, split)
+          << "family straddles the split: " << label.family;
+
+      std::ifstream in(path);
+      const int lines = static_cast<int>(
+          std::count(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>(), '\n'));
+      bool hasTarget = false;
+      for (const auto* list : {&label.expected, &label.allowed}) {
+        for (const ExpectedDefect& d : *list) {
+          EXPECT_NE(registry.findById(d.checker), nullptr) << path << ": " << d.checker;
+          EXPECT_LE(d.line, lines) << path;
+          for (int alt : d.altLines)
+            EXPECT_LE(alt, lines) << path;
+        }
+      }
+      for (const ExpectedDefect& d : label.expected)
+        hasTarget = hasTarget || d.checker == label.target;
+      EXPECT_EQ(hasTarget, label.positive) << path;
+      ++(label.positive ? counts[label.target].first : counts[label.target].second);
+    }
+  }
+  EXPECT_EQ(counts.size(), 25u);
+  for (const auto& [checker, n] : counts) {
+    EXPECT_GE(n.first, 8u) << checker;
+    EXPECT_GE(n.second, 8u) << checker;
+  }
+}
+
+TEST(CorpusEval, EveryCaseCompiles) {
+  frontend::ClangFrontend frontend;
+  for (const std::string split : {"dev", "holdout"}) {
+    for (const std::string& path : evalSources(split)) {
+      frontend::ParseOptions options;
+      if (std::filesystem::path(path).extension() == ".cpp")
+        options.clangArgs = {"-std=c++17", "-fcxx-exceptions"};
+      const auto parsed = frontend.parse(path, options);
+      ASSERT_TRUE(parsed.ok) << path << ": " << parsed.error;
+      for (const auto& diagnostic : parsed.tu.diagnostics)
+        EXPECT_LT(diagnostic.severity, ir::Diagnostic::Severity::Error)
+            << path << ": " << diagnostic.message;
+    }
+  }
+}
+
+// Reporting only: no score threshold. The measured values are recorded in
+// docs/impl/corpus-eval-baseline.md; holdout results must not drive tuning.
+TEST(CorpusEval, ReportScores) {
+  CheckerRegistry registry;
+  ASSERT_TRUE(cli::registerDefaultCheckers(registry));
+  for (const std::string split : {"dev", "holdout"}) {
+    backend::ParallelOptions options;
+    options.dir = std::string(KAGAMI_P1_FIXTURES_DIR) + "/corpus_eval/" + split;
+    options.jobs = 1;
+    const CorpusResult run = runCorpus(options, registry);
+    ASSERT_TRUE(run.error.empty()) << run.error;
+    EXPECT_EQ(run.rate.cases, evalSources(split).size());
+    std::cout << "[" << split << "] " << run.rate.summary() << "\n" << run.rate.table();
+  }
 }

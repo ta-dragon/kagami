@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-005 negative
+# family: negated-test
+# reason: the pointer takes the argument first and is tested afterwards.

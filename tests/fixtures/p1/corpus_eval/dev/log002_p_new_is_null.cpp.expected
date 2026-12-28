@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-LOG-002 positive
+# family: new-is-null
+# reason: a throwing new expression never yields nullptr.
+KGM-LOG-002 8
+allow KGM-LOG-001 9

@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-004 negative
+# family: nullptr-local
+# reason: the decrement only happens on the path where q is the caller's pointer.

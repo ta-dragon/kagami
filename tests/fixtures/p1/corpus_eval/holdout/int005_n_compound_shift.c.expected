@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-005 negative
+# family: compound-shift
+# reason: the word is shifted eight bits at a time.

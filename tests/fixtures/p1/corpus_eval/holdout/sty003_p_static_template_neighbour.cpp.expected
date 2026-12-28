@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-STY-003 positive
+# family: static-template-neighbour
+# reason: the template calls one helper; the other is referenced nowhere.
+KGM-STY-003 6

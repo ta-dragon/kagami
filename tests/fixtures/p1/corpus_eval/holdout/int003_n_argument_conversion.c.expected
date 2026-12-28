@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-INT-003 negative
+# family: argument-conversion
+# reason: the long argument is reduced below 1000 before the conversion to int.

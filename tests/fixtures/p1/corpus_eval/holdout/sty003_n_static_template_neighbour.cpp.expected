@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-STY-003 negative
+# family: static-template-neighbour
+# reason: the helper is only reached through a template instantiation.

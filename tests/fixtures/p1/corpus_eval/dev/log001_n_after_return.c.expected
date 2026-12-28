@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-LOG-001 negative
+# family: after-return
+# reason: the return is conditional, so the following statement is reachable.

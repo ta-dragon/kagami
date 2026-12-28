@@ -1,0 +1,6 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-003 negative
+# family: returned-dangling
+# reason: the pointer variable gets a fresh allocation after the free.

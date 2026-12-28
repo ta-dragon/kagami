@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-002 positive
+# family: branch-binds-pointer
+# reason: the pointer is only bound when the flag is set.
+KGM-UNINIT-002 8
+allow KGM-UNINIT-001 8

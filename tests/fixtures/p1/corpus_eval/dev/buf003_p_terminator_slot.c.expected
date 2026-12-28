@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-BUF-003 positive
+# family: terminator-slot
+# reason: writing the terminator at index sizeof name is one past the end.
+KGM-BUF-003 4
+allow KGM-BUF-001 4

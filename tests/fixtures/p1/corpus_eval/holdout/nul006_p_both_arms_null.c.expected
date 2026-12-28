@@ -1,0 +1,9 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-NUL-006 positive
+# family: both-arms-null
+# reason: both arms assign NULL, so the following check is decided.
+KGM-NUL-006 10
+allow KGM-LOG-002 10
+allow KGM-LOG-001 12

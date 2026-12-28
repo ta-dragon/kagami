@@ -1,0 +1,7 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-STY-003 positive
+# family: table-neighbour
+# reason: the table lists the other handlers but not on_reset.
+KGM-STY-003 5

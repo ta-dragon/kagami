@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-004 positive
+# family: alias-free
+# reason: both names refer to the same block and each is freed.
+KGM-MEM-004 14
+allow KGM-MEM-003 14

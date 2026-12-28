@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-UNINIT-003 positive
+# family: nested-member
+# reason: the nested corner.y is never assigned before the read.
+KGM-UNINIT-003 10
+allow KGM-UNINIT-001 10

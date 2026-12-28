@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-003 positive
+# family: array-delete-read
+# reason: an element is read after delete[].
+KGM-MEM-003 6
+allow KGM-MEM-003 7

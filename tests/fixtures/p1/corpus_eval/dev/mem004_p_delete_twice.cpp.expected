@@ -1,0 +1,8 @@
+# origin: hand-written
+# author: Claude Sonnet 5.6
+# reviewer: pending
+# target: KGM-MEM-004 positive
+# family: delete-twice
+# reason: the object is deleted in the method and again by the caller's explicit delete.
+KGM-MEM-004 10
+allow KGM-MEM-003 10
