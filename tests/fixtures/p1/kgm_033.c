@@ -20,7 +20,7 @@ int truncShortBad(void) {
 
 int truncUCharBad(void) {
   int x = -1;
-  unsigned char u = (unsigned char)x;   /* line 23: -1 < 0 */
+  unsigned char u = (unsigned char)x;   /* line 23: defined, clean */
   return u;
 }
 

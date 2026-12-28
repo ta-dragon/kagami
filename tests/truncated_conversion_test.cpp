@@ -3,7 +3,7 @@
 //
 // Spec trace: docs/spec/03-checkers.md (int category); impl 0003
 // T-39. Fixture kgm_033.c: truncCharBad / Good / truncShortBad /
-// truncUCharBad / Good / truncUntrackedClean.
+// truncUCharBad (defined, clean) / Good / truncUntrackedClean.
 
 #include "analysis/budget.h"
 #include "checkers/truncated_conversion.h"
@@ -104,16 +104,12 @@ TEST(TruncatedConversion, ShortBadDetects) {
   EXPECT_EQ(defects[0].location.line, 17);
 }
 
-TEST(TruncatedConversion, UCharBadDetects) {
-  // -1 < 0 (unsigned target lower bound).
+TEST(TruncatedConversion, ExplicitUnsignedCastIsDefined) {
+  // (unsigned char)-1: conversion to an unsigned type is defined modulo 2^N,
+  // so it is not a truncation defect (review R13).
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
-
-  auto defects = runChecker(res.tu, "truncUCharBad");
-  ASSERT_EQ(defects.size(), 1u);
-  EXPECT_EQ(defects[0].function, "truncUCharBad");
-  EXPECT_EQ(defects[0].location.line, 23);
-  EXPECT_NE(defects[0].notes[0].find("[0, 255]"), std::string::npos);
+  EXPECT_TRUE(runChecker(res.tu, "truncUCharBad").empty());
 }
 
 TEST(TruncatedConversion, UCharGoodClean) {

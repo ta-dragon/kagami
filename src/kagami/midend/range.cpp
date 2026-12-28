@@ -154,11 +154,9 @@ long long divCorner(long long x, long long y) {
   return x / y;
 }
 
-/// |v| with the kMin saturation guard (llabs(kMin) is UB).
-long long absSafe(long long v) {
-  if (v >= 0)
-    return v;
-  return v == kMin ? kMax : -v;
+/// |v| without overflow (|kMin| = 2^63).
+unsigned long long magnitude(long long v) {
+  return v < 0 ? 0ULL - static_cast<unsigned long long>(v) : static_cast<unsigned long long>(v);
 }
 
 RangeArith boxArith(long long lo, long long hi, bool ovf) {
@@ -227,6 +225,7 @@ RangeArith rangeDiv(const IntRange& a, const IntRange& b) {
   }
   RangeArith r;
   r.range = iv(true, lo, hi);
+  r.overflow = a.contains(kMin) && b.contains(-1);
   return r;
 }
 
@@ -235,10 +234,11 @@ RangeArith rangeMod(const IntRange& a, const IntRange& b) {
     return {rangeEmpty(), false};
   if (b.lo <= 0 && b.hi >= 0)
     return {rangeFull(), false};
-  // |a % b| ≤ min(|b| - 1, |a|); sign follows a.
-  long long amax = std::max(absSafe(a.lo), absSafe(a.hi));
-  long long bmin = std::min(absSafe(b.lo), absSafe(b.hi));
-  long long mag = std::min(bmin - 1, amax);
+  // |a % b| ≤ min(max|b| - 1, max|a|); the sign follows a.
+  const unsigned long long amax = std::max(magnitude(a.lo), magnitude(a.hi));
+  const unsigned long long bmax = std::max(magnitude(b.lo), magnitude(b.hi));
+  // bmax ≥ 1 (0 is excluded) and bmax - 1 ≤ kMax.
+  const long long mag = static_cast<long long>(std::min(bmax - 1, amax));
   RangeArith r;
   if (a.lo >= 0) {
     r.range = iv(true, 0, mag);
@@ -247,6 +247,7 @@ RangeArith rangeMod(const IntRange& a, const IntRange& b) {
   } else {
     r.range = iv(true, -mag, mag);
   }
+  r.overflow = a.contains(kMin) && b.contains(-1);
   return r;
 }
 

@@ -4,6 +4,7 @@
 
 #include "engine/executor.h"
 
+#include "midend/int_walk.h"
 #include "midend/value.h"
 
 #include <algorithm>
@@ -13,95 +14,67 @@ namespace kagami::engine {
 
 namespace {
 
-bool isAssignOp(const std::string& op) {
-  static const char* kOps[] = {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="};
-  for (const char* o : kOps) {
-    if (op == o)
-      return true;
-  }
-  return false;
+const ir::Node* unwrap(const ir::Node* n) { return midend::unwrapExpr(n); }
+
+/// Type of a constant; plain int / long long when the IR gave none.
+midend::IntType typeOfConst(const SymValue& v) {
+  if (v.type)
+    return *v.type;
+  const bool small = v.constVal >= INT_MIN && v.constVal <= INT_MAX;
+  return midend::IntType{small ? 32u : 64u, true, false};
 }
 
-const ir::Node* unwrap(const ir::Node* n) {
-  while (n && (n->kind == ir::Node::Kind::ParenExpr || n->kind == ir::Node::Kind::Unexposed) &&
-         n->kids.size() == 1 && n->kids.front()) {
-    n = n->kids.front();
-  }
-  return n;
+SymValue constValue(long long bits, midend::IntType type) {
+  SymValue v;
+  v.kind = SymValue::Kind::Const;
+  v.constVal = bits;
+  v.type = type;
+  const bool huge = !type.isSigned && type.width >= 64 && bits < 0; // above LLONG_MAX
+  v.expr = huge ? std::to_string(static_cast<unsigned long long>(bits)) : std::to_string(bits);
+  if (!huge)
+    v.range = midend::rangeOf(bits); // T-19
+  return v;
 }
 
-/// Constant folding; false when not foldable.
-bool fold(const std::string& op, long long a, long long b, long long& out) {
-  if (op == "+") {
-    out = a + b;
-    return true;
+SymValue symbolic(std::string expr) {
+  SymValue v;
+  v.kind = SymValue::Kind::Symbolic;
+  v.expr = std::move(expr);
+  return v;
+}
+
+/// Convert a value on assignment / cast to the given IR type. Pointers and
+/// other non-arithmetic types keep the value; floating types are not modeled.
+SymValue convertTo(SymValue v, const ir::Type* type) {
+  const auto t = midend::intTypeOf(type);
+  if (!t) {
+    if (type &&
+        (type->canonicalKind == ir::Type::Kind::Float ||
+         type->canonicalKind == ir::Type::Kind::Double ||
+         type->canonicalKind == ir::Type::Kind::LongDouble) &&
+        v.isConst())
+      return symbolic("(double) " + v.expr);
+    return v;
   }
-  if (op == "-") {
-    out = a - b;
-    return true;
+  if (v.isConst())
+    return constValue(midend::normalizeInt(static_cast<unsigned long long>(v.constVal), *t), *t);
+  return v;
+}
+
+/// Storage key of an assignable variable: a plain variable, or a member of
+/// the current object ("this->m"). Empty otherwise.
+std::string variableKey(const ir::Node* n) {
+  const ir::Node* u = unwrap(n);
+  if (!u || u->name.empty())
+    return {};
+  if (u->kind == ir::Node::Kind::DeclRef)
+    return u->name;
+  if (u->kind == ir::Node::Kind::MemberRef) {
+    const ir::Node* base = u->kids.empty() ? nullptr : unwrap(u->kids.front());
+    if (!base || base->name == "CXXThisExpr") // implicit or explicit this
+      return "this->" + u->name;
   }
-  if (op == "*") {
-    out = a * b;
-    return true;
-  }
-  if (op == "/" || op == "%") {
-    if (b == 0)
-      return false; // div by zero ↁEsymbolic (checker: T-21)
-    out = (op == "/") ? a / b : a % b;
-    return true;
-  }
-  if (op == "&") {
-    out = a & b;
-    return true;
-  }
-  if (op == "|") {
-    out = a | b;
-    return true;
-  }
-  if (op == "^") {
-    out = a ^ b;
-    return true;
-  }
-  if (op == "<<" || op == ">>") {
-    if (b < 0 || b >= 64)
-      return false; // shift ≥ width ↁEsymbolic (checker: T-40)
-    out = (op == "<<") ? (a << b) : (a >> b);
-    return true;
-  }
-  // Comparisons / logical ops ↁE0/1 (branch conditions need these).
-  if (op == "<") {
-    out = a < b ? 1 : 0;
-    return true;
-  }
-  if (op == ">") {
-    out = a > b ? 1 : 0;
-    return true;
-  }
-  if (op == "<=") {
-    out = a <= b ? 1 : 0;
-    return true;
-  }
-  if (op == ">=") {
-    out = a >= b ? 1 : 0;
-    return true;
-  }
-  if (op == "==") {
-    out = a == b ? 1 : 0;
-    return true;
-  }
-  if (op == "!=") {
-    out = a != b ? 1 : 0;
-    return true;
-  }
-  if (op == "&&") {
-    out = (a && b) ? 1 : 0;
-    return true;
-  }
-  if (op == "||") {
-    out = (a || b) ? 1 : 0;
-    return true;
-  }
-  return false;
+  return {};
 }
 
 struct WorkItem {
@@ -296,47 +269,57 @@ class Executor {
       if (!n.name.empty() && !n.kids.empty()) {
         if (budget_.exhausted())
           return;
-        vars[n.name] = eval(*unwrap(n.kids.front()), vars);
+        vars[n.name] = convertTo(eval(*unwrap(n.kids.front()), vars), n.type);
       }
       break;
     }
     case ir::Node::Kind::Binary:
     case ir::Node::Kind::Unary: {
-      // Inc/Dec (T-19): x++ / x-- with overflow-aware range.
+      // Inc/Dec (T-19): computed like `x += 1`.
       if ((n.opSpelling == "++" || n.opSpelling == "--") && !n.kids.empty()) {
-        const ir::Node* lhs = unwrap(n.kids.front());
-        if (lhs && lhs->kind == ir::Node::Kind::DeclRef && !lhs->name.empty()) {
-          auto it = vars.find(lhs->name);
-          if (it != vars.end() && it->second.isConst()) {
-            long long step = n.opSpelling == "++" ? 1 : -1;
-            SymValue nv;
-            nv.kind = SymValue::Kind::Const;
-            nv.constVal = it->second.constVal + step;
-            nv.expr = std::to_string(nv.constVal);
-            nv.range = midend::rangeOf(nv.constVal);
-            // Overflow: saturated endpoint crossed by the step.
-            if (step > 0 && it->second.constVal == LLONG_MAX)
-              nv.range = midend::rangeFull();
-            if (step < 0 && it->second.constVal == LLONG_MIN)
-              nv.range = midend::rangeFull();
-            vars[lhs->name] = nv;
-          }
+        const std::string key = variableKey(n.kids.front());
+        if (!key.empty()) {
+          const ir::Node* lhs = unwrap(n.kids.front());
+          auto it = vars.find(key);
+          const SymValue old = it != vars.end() ? it->second : symbolic(lhs->name);
+          const SymValue one = constValue(1, midend::IntType{32, true, false});
+          const std::string op = n.opSpelling.substr(0, 1);
+          vars[key] = convertTo(binary(op, old, one, "(" + old.expr + " " + op + " 1)"), lhs->type);
         }
         break; // no further descent needed
       }
-      if (isAssignOp(n.opSpelling) && !n.kids.empty()) {
+      if (midend::isAssignOpSpelling(n.opSpelling) && !n.kids.empty()) {
         const ir::Node* lhs = unwrap(n.kids[0]);
-        if (lhs && lhs->kind == ir::Node::Kind::DeclRef && !lhs->name.empty()) {
+        const std::string key = variableKey(lhs);
+        if (!key.empty()) {
           if (!budget_.exhausted() && n.kids.size() >= 2) {
-            vars[lhs->name] = eval(*unwrap(n.kids[1]), vars);
+            SymValue value = eval(*unwrap(n.kids[1]), vars);
+            if (n.opSpelling != "=") { // compound: combine with the old value
+              std::string op = n.opSpelling;
+              op.pop_back();
+              auto it = vars.find(key);
+              const SymValue old = it != vars.end() ? it->second : symbolic(lhs->name);
+              value = binary(op, old, value, "(" + old.expr + " " + op + " " + value.expr + ")");
+            }
+            vars[key] = convertTo(value, lhs->type);
           }
         } else if (lhs && lhs->kind == ir::Node::Kind::MemberRef && !lhs->name.empty() &&
-                   n.kids.size() >= 2) {
+                   !lhs->kids.empty() && n.kids.size() >= 2) {
           // Field store (T-16): p->f = v.
-          SymValue base = eval(*unwrap(lhs->kids.empty() ? nullptr : lhs->kids.front()), vars);
+          SymValue base = eval(*unwrap(lhs->kids.front()), vars);
           if (isHeapToken(base)) {
             HeapObject& obj = heap_[base.expr];
-            obj.fields[lhs->name] = eval(*unwrap(n.kids[1]), vars);
+            SymValue value = eval(*unwrap(n.kids[1]), vars);
+            if (n.opSpelling != "=") { // compound: combine with the old value
+              std::string op = n.opSpelling;
+              op.pop_back();
+              auto f = obj.fields.find(lhs->name);
+              const SymValue old = f != obj.fields.end()
+                                       ? f->second
+                                       : symbolic("(" + base.expr + "." + lhs->name + ")");
+              value = binary(op, old, value, "(" + old.expr + " " + op + " " + value.expr + ")");
+            }
+            obj.fields[lhs->name] = convertTo(value, lhs->type);
           }
         }
       }
@@ -378,7 +361,7 @@ class Executor {
               continue;
             }
             if (idx < params.size())
-              cvars[params[idx]] = eval(*u, cvars);
+              cvars[params[idx]] = convertTo(eval(*u, vars), paramType(*calleeNode, idx));
             ++idx;
           }
           idx = 0;
@@ -413,7 +396,8 @@ class Executor {
     case ir::Node::Kind::Return: {
       // Record the returned value as "return" (checker-readable).
       if (!n.kids.empty())
-        vars["return"] = eval(*unwrap(n.kids[0]), vars);
+        vars["return"] =
+            convertTo(eval(*unwrap(n.kids[0]), vars), fn_.type ? fn_.type->returnType : nullptr);
       break;
     }
     default:
@@ -442,6 +426,31 @@ class Executor {
         out.push_back(k->name);
     }
     return out;
+  }
+
+  static const ir::Type* paramType(const ir::Node& fn, size_t index) {
+    size_t i = 0;
+    for (ir::Node* k : fn.kids) {
+      if (k && k->kind == ir::Node::Kind::ParmVar && !k->name.empty() && i++ == index)
+        return k->type;
+    }
+    return nullptr;
+  }
+
+  /// The callee body writes one of its parameters (the summary would see the
+  /// stale argument value).
+  static bool writesAny(const ir::Node& n, const std::vector<std::string>& names) {
+    const bool write =
+        (n.kind == ir::Node::Kind::Binary && midend::isAssignOpSpelling(n.opSpelling)) ||
+        (n.kind == ir::Node::Kind::Unary && (n.opSpelling == "++" || n.opSpelling == "--"));
+    if (write && !n.kids.empty() &&
+        std::find(names.begin(), names.end(), variableKey(n.kids[0])) != names.end())
+      return true;
+    for (ir::Node* k : n.kids) {
+      if (k && writesAny(*k, names))
+        return true;
+    }
+    return false;
   }
 
   /// Return expression of a simple single-return function (no control
@@ -516,7 +525,7 @@ class Executor {
     SymValue out;
     switch (v.kind) {
     case midend::Value::Kind::Literal: {
-      // Integer literal ↁEconstant when fully parseable.
+      // Integer literal → constant when fully parseable.
       bool numeric = !v.text.empty();
       long long iv = 0;
       if (numeric) {
@@ -528,16 +537,16 @@ class Executor {
           numeric = false;
         }
       }
+      const auto type = midend::intTypeOf(v.type);
+      if (v.text == "true" || v.text == "false")
+        return constValue(v.text == "true", type.value_or(midend::IntType{8, false, true}));
       if (numeric) {
-        out.kind = SymValue::Kind::Const;
-        out.constVal = iv;
-        out.expr = v.text;
-        out.range = midend::rangeOf(iv); // T-19
-        return out;
+        SymValue num;
+        num.constVal = iv;
+        num.type = type;
+        return constValue(iv, typeOfConst(num));
       }
-      out.kind = SymValue::Kind::Symbolic;
-      out.expr = v.text;
-      return out;
+      return symbolic(v.text);
     }
     case midend::Value::Kind::Symbol: {
       auto it = vars.find(v.text);
@@ -548,66 +557,35 @@ class Executor {
       return out;
     }
     case midend::Value::Kind::Op: {
-      SymValue a, b;
-      bool haveAB = false, haveA = false;
       if (v.ops.size() == 2) {
-        a = evalValue(v.ops[0], vars);
-        b = evalValue(v.ops[1], vars);
-        haveAB = true;
-      } else if (v.ops.size() == 1) {
-        a = evalValue(v.ops[0], vars);
-        haveA = true;
+        SymValue a = evalValue(v.ops[0], vars);
+        SymValue b = evalValue(v.ops[1], vars);
+        if (v.text == "=" || v.text == ",")
+          return v.text == "=" ? convertTo(b, v.type) : b;
+        std::string op = v.text;
+        if (midend::isAssignOpSpelling(op))
+          op.pop_back();
+        SymValue r = binary(op, a, b, midend::valueToString(v));
+        return midend::isAssignOpSpelling(v.text) ? convertTo(r, v.type) : r;
       }
-      if (haveAB) {
-        long long r = 0;
-        if (a.isConst() && b.isConst() && fold(v.text, a.constVal, b.constVal, r)) {
-          out.kind = SymValue::Kind::Const;
-          out.constVal = r;
-          out.expr = std::to_string(r);
-          out.range = midend::rangeOf(r); // T-19
-          return out;
+      if (v.ops.size() == 1) {
+        SymValue a = evalValue(v.ops[0], vars);
+        // Inc/Dec as expression (T-19): the postfix value is the operand
+        // value; execStmt's descent applies the side effect. (v0: prefix
+        // treated the same — a documented limitation.)
+        if (v.text == "++" || v.text == "--")
+          return a;
+        if (a.isConst() && (v.text == "-" || v.text == "!" || v.text == "~" || v.text == "+")) {
+          const auto f = midend::foldUnary(v.text, a.constVal, typeOfConst(a));
+          if (f.value)
+            return constValue(*f.value, f.type);
         }
-      }
-      // Unary folding (T-15): - ! ~
-      if (haveA && a.isConst()) {
-        bool ok = false;
-        if (v.text == "-") {
-          out.constVal = -a.constVal;
-          ok = true;
-        } else if (v.text == "!") {
-          out.constVal = a.constVal == 0 ? 1 : 0;
-          ok = true;
-        } else if (v.text == "~") {
-          out.constVal = ~a.constVal;
-          ok = true;
-        }
-        if (ok) {
-          out.kind = SymValue::Kind::Const;
-          out.expr = std::to_string(out.constVal);
-          out.range = midend::rangeOf(out.constVal); // T-19
-          return out;
-        }
-      }
-      // Inc/Dec as expression (T-19): the postfix value is the operand
-      // value; execStmt's descent applies the side effect. (v0: prefix
-      // treated the same — a documented limitation.)
-      if (haveA && (v.text == "++" || v.text == "--")) {
-        out.kind = a.kind;
-        out.constVal = a.constVal;
-        out.expr = a.expr;
-        out.range = a.range;
+        out = symbolic(midend::valueToString(v));
+        if (a.range && v.text == "-")
+          out.range = midend::rangeUnary(v.text, *a.range).range; // T-19
         return out;
       }
-      // Range propagation (T-19): precise for + - * / %, sound-full
-      // elsewhere; overflow saturates the interval.
-      if (haveAB && a.range && b.range) {
-        out.range = midend::rangeBinaryOp(v.text, *a.range, *b.range).range;
-      } else if (haveA && a.range) {
-        out.range = midend::rangeUnary(v.text, *a.range).range;
-      }
-      out.kind = SymValue::Kind::Symbolic;
-      out.expr = midend::valueToString(v);
-      return out;
+      return symbolic(midend::valueToString(v));
     }
     case midend::Value::Kind::Call: {
       // Known function summaries (spec 02 §3.7 v0 subset).
@@ -620,10 +598,15 @@ class Executor {
       if (v.text == "abs" && v.ops.size() == 1) {
         SymValue a = evalValue(v.ops[0], vars);
         if (a.isConst()) {
-          out.kind = SymValue::Kind::Const;
-          out.constVal = a.constVal < 0 ? -a.constVal : a.constVal;
-          out.expr = std::to_string(out.constVal);
-          return out;
+          const midend::IntType intType{32, true, false};
+          const long long x =
+              midend::normalizeInt(static_cast<unsigned long long>(a.constVal), intType);
+          if (x >= 0)
+            return constValue(x, intType);
+          const auto f = midend::foldUnary("-", x, intType);
+          if (f.value)
+            return constValue(*f.value, intType);
+          return symbolic(midend::valueToString(v)); // abs(INT_MIN) is undefined
         }
       }
       // Interproc v0 (T-17): known same-TU callee, single level
@@ -632,17 +615,15 @@ class Executor {
         const ir::Node* calleeNode = findCallee(v.text);
         if (calleeNode) {
           std::vector<std::string> params = paramNames(*calleeNode);
-          ++interprocDepth_;
           SymState cvars;
           for (size_t i = 0; i < params.size(); ++i) {
-            if (i < v.ops.size()) {
-              cvars[params[i]] = evalValue(v.ops[i], cvars);
-            } else {
-              SymValue op;
-              op.expr = params[i];
-              cvars[params[i]] = op;
-            }
+            // Arguments are evaluated in the caller's environment.
+            if (i < v.ops.size())
+              cvars[params[i]] = convertTo(evalValue(v.ops[i], vars), paramType(*calleeNode, i));
+            else
+              cvars[params[i]] = symbolic(params[i]);
           }
+          ++interprocDepth_;
           // Out args: &x argument + `*p = v` store in the callee.
           for (size_t i = 0; i < params.size() && i < v.ops.size(); ++i) {
             const midend::Value& arg = v.ops[i];
@@ -656,8 +637,9 @@ class Executor {
             }
           }
           const ir::Node* ret = findReturnExpr(*calleeNode);
-          if (ret) {
-            SymValue rv = eval(*unwrap(ret), cvars);
+          if (ret && !writesAny(*calleeNode, params)) {
+            SymValue rv = convertTo(eval(*unwrap(ret), cvars),
+                                    calleeNode->type ? calleeNode->type->returnType : nullptr);
             --interprocDepth_;
             return rv;
           }
@@ -672,7 +654,14 @@ class Executor {
     }
     case midend::Value::Kind::Member: {
       // Field load (T-16): p->f → heap object field; unset → "(heapN.f)".
-      if (!v.ops.empty()) {
+      // A member without a base expression belongs to the implicit `this`.
+      if (v.ops.empty() || v.ops[0].kind == midend::Value::Kind::Unknown) {
+        auto it = vars.find("this->" + v.text);
+        if (it != vars.end())
+          return it->second;
+        return symbolic("this->" + v.text);
+      }
+      {
         SymValue base = evalValue(v.ops[0], vars);
         if (isHeapToken(base)) {
           auto h = heap_.find(base.expr);
@@ -690,13 +679,35 @@ class Executor {
       out.expr = midend::valueToString(v);
       return out;
     }
-    case midend::Value::Kind::Cast:
+    case midend::Value::Kind::Cast: {
+      if (v.ops.empty())
+        break;
+      const SymValue a = evalValue(v.ops.back(), vars);
+      if (a.isConst() || isHeapToken(a))
+        return convertTo(a, v.type);
+      break;
+    }
     case midend::Value::Kind::Index:
     case midend::Value::Kind::Unknown:
       break;
     }
     out.kind = SymValue::Kind::Symbolic;
     out.expr = midend::valueToString(v);
+    return out;
+  }
+
+  /// a op b with C conversions; symbolic `text` when not a defined constant.
+  static SymValue binary(const std::string& op, const SymValue& a, const SymValue& b,
+                         std::string text) {
+    if (a.isConst() && b.isConst()) {
+      const auto f = midend::foldBinary(op, a.constVal, typeOfConst(a), b.constVal, typeOfConst(b));
+      if (f.value)
+        return constValue(*f.value, f.type);
+    }
+    SymValue out = symbolic(std::move(text));
+    // Range propagation (T-19): + - * / %; overflow saturates the interval.
+    if (a.range && b.range)
+      out.range = midend::rangeBinaryOp(op, *a.range, *b.range).range;
     return out;
   }
 

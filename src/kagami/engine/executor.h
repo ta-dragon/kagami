@@ -16,6 +16,7 @@
 #include "analysis/budget.h"
 #include "ir/ir.h"
 #include "midend/cfg.h"
+#include "midend/int_type.h"
 #include "midend/range.h"
 
 #include <cstddef>
@@ -36,6 +37,8 @@ struct SymValue {
   long long constVal = 0;
   std::string expr;                      ///< symbolic rendering (e.g. "(a + 1)")
   std::optional<midend::IntRange> range; ///< known range (T-19)
+  /// C type of a constant (constVal is its bit pattern, see int_type.h).
+  std::optional<midend::IntType> type;
 
   bool isConst() const { return kind == Kind::Const; }
 };

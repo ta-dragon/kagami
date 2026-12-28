@@ -5,6 +5,7 @@
 #include "midend/value.h"
 
 #include "ir/ir_dump.h" // typeToString
+#include "midend/int_type.h"
 
 namespace kagami::midend {
 
@@ -59,10 +60,13 @@ Value extractValue(const ir::Node& e) {
   Value v;
   v.type = e.type;
   switch (e.kind) {
-  case ir::Node::Kind::IntegerLiteral:
+  case ir::Node::Kind::IntegerLiteral: {
     v.kind = Value::Kind::Literal;
-    v.text = e.intValue ? std::to_string(*e.intValue) : std::string();
+    // An unreadable (macro-expanded) literal stays symbolic.
+    const auto value = literalValue(e);
+    v.text = value ? std::to_string(*value) : e.stringValue;
     break;
+  }
   case ir::Node::Kind::NullLiteral:
     v.kind = Value::Kind::Literal;
     v.text = "0";
