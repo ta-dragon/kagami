@@ -61,9 +61,11 @@ PState stateOf(const Ctx& ctx, const std::string& name) {
 /// Pointer state produced by an RHS expression (T-25 scheme).
 PState ptrStateOf(const ir::Node& rhs, const Ctx& ctx) {
   const ir::Node* u = unwrapNode(&rhs);
+  if (ir::isNullConstant(u))
+    return PState::Null;
+  if (u->kind == ir::Node::Kind::New)
+    return PState::NonNull;
   if (u->kind == ir::Node::Kind::IntegerLiteral) {
-    if (u->intValue && *u->intValue == 0)
-      return PState::Null;
     return PState::Unknown;
   }
   if (u->kind == ir::Node::Kind::Unary && u->opSpelling == "&")
@@ -215,9 +217,7 @@ std::optional<CondFact> evalCond(const ir::Node& cond, const Ctx& ctx) {
     bool bRef = b->kind == ir::Node::Kind::DeclRef && !b->name.empty();
 
     // Pointer-vs-zero shapes (`p == 0`, `p != 0`, swapped).
-    auto zeroLit = [](const ir::Node* n) {
-      return n->kind == ir::Node::Kind::IntegerLiteral && n->intValue && *n->intValue == 0;
-    };
+    auto zeroLit = [](const ir::Node* n) { return ir::isNullConstant(n); };
     if (aRef && (zeroLit(b) || zeroLit(a)) && (u->opSpelling == "==" || u->opSpelling == "!=")) {
       // The pointer side is the non-zero operand.
       const ir::Node* p = nullptr;
@@ -312,8 +312,8 @@ std::optional<Fact> extractFact(const ir::Node& cond) {
     const ir::Node* a = unwrapNode(u->kids[0]);
     const ir::Node* b = unwrapNode(u->kids[1]);
     const ir::Node* ptr = nullptr;
-    bool aZero = a && a->kind == ir::Node::Kind::IntegerLiteral && a->intValue && *a->intValue == 0;
-    bool bZero = b && b->kind == ir::Node::Kind::IntegerLiteral && b->intValue && *b->intValue == 0;
+    bool aZero = ir::isNullConstant(a);
+    bool bZero = ir::isNullConstant(b);
     if (a && a->kind == ir::Node::Kind::DeclRef && bZero)
       ptr = a;
     else if (b && b->kind == ir::Node::Kind::DeclRef && aZero)

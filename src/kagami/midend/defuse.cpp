@@ -4,6 +4,10 @@
 
 #include "midend/defuse.h"
 
+#include "ir/ir_dump.h" // walkPreorder
+
+#include <unordered_set>
+
 namespace kagami::midend {
 
 std::string kindName(DefUseKind k) {
@@ -54,11 +58,44 @@ class Builder {
 
  private:
   void emit(DefUseKind kind, const std::string& sym, const ir::Node* n) {
-    pts_.push_back({kind, sym, n});
+    emit(kind, sym, n, n->declId);
+  }
+  void emit(DefUseKind kind, const std::string& sym, const ir::Node* n, int declId) {
+    pts_.push_back({kind, sym, n, declId});
+  }
+
+  /// Reads of enclosing symbols made by a lambda body or its captures.
+  void walkLambda(const ir::Node& n) {
+    for (const ir::Node* r : n.refCaptures)
+      walk(*r);
+    if (!n.lambdaFn)
+      return;
+    Builder body;
+    body.run(*n.lambdaFn);
+    std::unordered_set<int> own;
+    for (const ir::Node* k : ir::walkPreorder(n.lambdaFn)) {
+      if (k->kind == ir::Node::Kind::Var || k->kind == ir::Node::Kind::ParmVar)
+        own.insert(k->declId);
+    }
+    for (const DefUsePoint& p : body.points()) {
+      if (p.kind == DefUseKind::Use && !own.count(p.declId))
+        pts_.push_back(p);
+    }
   }
 
   void walk(const ir::Node& n) {
+    for (ir::Node* k : n.unevaluatedKids) {
+      if (k)
+        walk(*unwrap(k)); // `sizeof x` still counts as using x
+    }
     switch (n.kind) {
+    case ir::Node::Kind::Lambda:
+      walkLambda(n);
+      for (ir::Node* k : n.kids) {
+        if (k)
+          walk(*unwrap(k));
+      }
+      break;
     case ir::Node::Kind::Var: {
       // Declaration: Def(symbol); initializer walked for uses.
       if (!n.name.empty())
@@ -76,10 +113,10 @@ class Builder {
       if (assign && n.kids.size() >= 1) {
         const ir::Node* lhs = unwrap(n.kids[0]);
         if (lhs && lhs->kind == ir::Node::Kind::DeclRef && !lhs->name.empty()) {
-          emit(DefUseKind::Def, lhs->name, &n);
+          emit(DefUseKind::Def, lhs->name, &n, lhs->declId);
           if (isCompoundOp(n.opSpelling))
-            emit(DefUseKind::Use, lhs->name, &n); // r *= n reads r
-          start = 1;                              // LHS handled; walk the RHS only
+            emit(DefUseKind::Use, lhs->name, &n, lhs->declId); // r *= n reads r
+          start = 1;                                           // LHS handled; walk the RHS only
         }
       }
       for (size_t i = start; i < n.kids.size(); ++i) {

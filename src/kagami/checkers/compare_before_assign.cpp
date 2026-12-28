@@ -69,9 +69,7 @@ bool isPointerTyped(const ir::Node& ref) {
   return ref.type->kind == ir::Type::Kind::Pointer;
 }
 
-bool isZeroLit(const ir::Node* n) {
-  return n && n->kind == ir::Node::Kind::IntegerLiteral && n->intValue && *n->intValue == 0;
-}
+bool isZeroLit(const ir::Node* n) { return ir::isNullConstant(n); }
 
 /// NULL-comparison condition check: bare `p`, `!p`, `p == 0`,
 /// `p != 0` (both operand orders) on a tracked uninitialized symbol.

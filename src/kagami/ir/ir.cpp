@@ -191,6 +191,26 @@ const char* Node::kindName() const {
     return "ParenExpr";
   case Kind::Unexposed:
     return "Unexposed";
+  case Kind::NullLiteral:
+    return "NullLiteral";
+  case Kind::Conditional:
+    return "ConditionalOperator";
+  case Kind::New:
+    return "NewExpr";
+  case Kind::Delete:
+    return "DeleteExpr";
+  case Kind::Try:
+    return "TryStmt";
+  case Kind::Catch:
+    return "CatchStmt";
+  case Kind::Throw:
+    return "ThrowExpr";
+  case Kind::ForRange:
+    return "ForRangeStmt";
+  case Kind::Lambda:
+    return "LambdaExpr";
+  case Kind::MemberInit:
+    return "MemberInit";
   }
   return "?";
 }
@@ -232,6 +252,9 @@ bool Node::isStmt() const {
   case Kind::ExprStmt:
   case Kind::NullStmt:
   case Kind::Attributed:
+  case Kind::Try:
+  case Kind::Catch:
+  case Kind::ForRange:
     return true;
   default:
     return false;
@@ -271,6 +294,9 @@ void collectDeclsRecursive(Node* n, std::vector<Node*>& out) {
     out.push_back(n);
   for (Node* k : n->kids)
     collectDeclsRecursive(k, out);
+  for (Node* k : n->unevaluatedKids)
+    collectDeclsRecursive(k, out);
+  collectDeclsRecursive(n->lambdaFn, out);
 }
 
 } // namespace
@@ -315,12 +341,39 @@ std::vector<Node*> walkPreorder(Node* root) {
     Node* n = stack.back();
     stack.pop_back();
     out.push_back(n);
+    if (n->lambdaFn)
+      stack.push_back(n->lambdaFn);
+    for (auto it = n->refCaptures.rbegin(); it != n->refCaptures.rend(); ++it)
+      stack.push_back(*it);
+    for (auto it = n->unevaluatedKids.rbegin(); it != n->unevaluatedKids.rend(); ++it)
+      stack.push_back(*it);
     for (auto it = n->kids.rbegin(); it != n->kids.rend(); ++it) {
       if (*it)
         stack.push_back(*it);
     }
   }
   return out;
+}
+
+const Node* stripWrappers(const Node* n) {
+  while (n && (n->kind == Node::Kind::ParenExpr || n->kind == Node::Kind::Unexposed) &&
+         n->kids.size() == 1 && n->kids.front()) {
+    n = n->kids.front();
+  }
+  return n;
+}
+
+bool isNullConstant(const Node* n) {
+  n = stripWrappers(n);
+  if (!n)
+    return false;
+  if (n->kind == Node::Kind::NullLiteral)
+    return true;
+  if (n->kind == Node::Kind::IntegerLiteral)
+    return n->intValue && *n->intValue == 0;
+  if (n->kind == Node::Kind::Cast && n->type && n->type->isPointer && !n->kids.empty())
+    return isNullConstant(n->kids.back());
+  return false;
 }
 
 } // namespace kagami::ir

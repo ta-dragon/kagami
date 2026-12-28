@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -86,6 +87,12 @@ struct Type {
   unsigned sizeBytes = 0;  ///< clang Type_getSizeOf (0 = unknown)
   unsigned alignBytes = 0; ///< clang Type_getAlignOf (0 = unknown)
 
+  // Canonical type (clang_getCanonicalType): typedefs/auto resolved.
+  Kind canonicalKind = Kind::Unresolved; ///< References map to Pointer
+  unsigned bitWidth = 0;                 ///< sizeof * 8 (0 = unknown / no size)
+  bool isSigned = false;                 ///< Signed integer, enum or floating type
+  bool isPointer = false;                ///< Pointer (not a reference or array)
+
   const char* kindName() const;
 };
 
@@ -144,6 +151,17 @@ struct Node {
     InitList,
     ParenExpr,
     Unexposed,
+    // T-74 (R04). Child layouts (kids):
+    NullLiteral, ///< nullptr / __null; intValue = 0; no kids
+    Conditional, ///< [cond, then, else]
+    New,         ///< [placement args..., array size?, initializer?]
+    Delete,      ///< [operand]
+    Try,         ///< [Compound body, Catch...]
+    Catch,       ///< [Var exception (absent for `...`), Compound handler]
+    Throw,       ///< [operand?]  (no kids: rethrow)
+    ForRange,    ///< [Var loop variable, range expression, body]
+    Lambda,      ///< [capture initializers...]; body in lambdaFn
+    MemberInit,  ///< name = member; [initializer] (constructor init list)
   };
 
   Kind kind = Kind::Unexposed;
@@ -162,6 +180,21 @@ struct Node {
   bool isEntry = false;              ///< Function: known program entry point
   bool isExported = false;           ///< Function: external/public reachability root
   bool isInternal = false;           ///< Function: static/anonymous-namespace candidate
+
+  /// Identity of the declaration this node declares or references: one id
+  /// per canonical clang declaration, unique within the TU, so shadowed
+  /// names differ. Set on decl nodes, DeclRef and MemberRef (-1 = none).
+  int declId = -1;
+  /// Operands that are never evaluated (sizeof, alignof, noexcept, decltype,
+  /// constant array bounds, non-polymorphic typeid). Deliberately not in
+  /// `kids`, so runtime checkers cannot report inside them; every node in
+  /// these subtrees has isUnevaluated set.
+  std::vector<Node*> unevaluatedKids;
+  bool isUnevaluated = false;
+  Node* lambdaFn = nullptr;       ///< Lambda: the body as a Function [ParmVar..., Compound]
+  std::vector<Node*> refCaptures; ///< Lambda: DeclRef per by-reference capture
+  bool isArrayForm = false;       ///< New/Delete: new[] / delete[]
+  bool isPlacement = false;       ///< New: placement form (no heap allocation)
 
   const char* kindName() const;
   bool isDecl() const;
@@ -209,7 +242,17 @@ struct TranslationUnit {
   std::string std;
   Node* root = nullptr; ///< Node of Kind::TranslationUnit
   std::vector<Diagnostic> diagnostics;
+  /// Cursor kinds lowered as opaque Unexposed nodes (children kept): name → count.
+  std::map<std::string, unsigned> unhandledKinds;
+  /// Expression/statement cursors the lowering did not visit (expected: 0).
+  unsigned droppedChildren = 0;
   std::unique_ptr<Arena> arena; ///< Owns all nodes and types
 };
+
+/// Skip ParenExpr and single-child Unexposed (implicit cast) wrappers.
+const Node* stripWrappers(const Node* n);
+
+/// nullptr, __null, literal 0, or a pointer cast of one (`((void*)0)`).
+bool isNullConstant(const Node* n);
 
 } // namespace kagami::ir

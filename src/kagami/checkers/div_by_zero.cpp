@@ -133,7 +133,17 @@ void checkDivOp(const ir::Node& op, Ctx& ctx) {
 }
 
 /// Check operators inside an expression subtree (no env updates).
+void walk(const ir::Node& n, Ctx& ctx);
+
 void checkOpTree(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda) {
+    for (const ir::Node* r : n.refCaptures)
+      ctx.env.erase(r->name); // the lambda may write it
+  }
+  if (n.kind == ir::Node::Kind::Conditional) {
+    walk(n, ctx); // arms see the facts of the condition
+    return;
+  }
   if (n.kind == ir::Node::Kind::Binary && !n.kids.empty()) {
     const ir::Node* lu = unwrapNode(n.kids[0]);
     static const char* kOps[] = {"=", "+=", "-=", "*=", "/=", "%="};
@@ -162,6 +172,10 @@ void checkOpTree(const ir::Node& n, Ctx& ctx) {
 
 /// Statement walk with range tracking + branch-guard propagation.
 void walk(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda) {
+    checkOpTree(n, ctx);
+    return;
+  }
   if (n.kind == ir::Node::Kind::Var && !n.name.empty() && !n.kids.empty()) {
     const ir::Node* init = n.kids.front();
     ctx.pendingTarget = n.name;
@@ -201,9 +215,12 @@ void walk(const ir::Node& n, Ctx& ctx) {
   if (n.kind == ir::Node::Kind::Return && !n.kids.empty()) {
     ctx.events.push_back(makeEvent(ctx, "assign", "return", "", n.kids.front()->loc));
   }
-  if (n.kind == ir::Node::Kind::If && n.kids.size() >= 2) {
+  if ((n.kind == ir::Node::Kind::If || n.kind == ir::Node::Kind::Conditional) &&
+      n.kids.size() >= 2) {
     // Branch-guard context (T-21): symbols referenced by the condition
     // guard divisions inside the branch subtrees.
+    if (n.kind == ir::Node::Kind::Conditional)
+      checkOpTree(*n.kids[0], ctx);
     std::set<std::string> condNames;
     collectDeclRefs(*n.kids[0], condNames);
     for (size_t i = 1; i < n.kids.size(); ++i) {

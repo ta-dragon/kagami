@@ -32,6 +32,8 @@ struct Symbol {
   Storage storage = Storage::Local;
   const ir::Type* type = nullptr; ///< IR type (never owned)
   ir::SourceLocation decl;        ///< declaration site
+  int declId = -1;                ///< ir::Node::declId (distinct when shadowed)
+  bool isImplicit = false;        ///< range-for / catch variable
 };
 
 /// Per-function symbol table. Deterministic: declaration order

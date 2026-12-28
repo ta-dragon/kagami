@@ -46,6 +46,13 @@
 | **SizeOf/AlignOf が error 型でクラッシュ** | 未宣言 identifier 由来のエラー型(=`clang_getCanonicalType` も Unexposed)で `clang_Type_getSizeOf` が 0xC0000005。fuzz 発見 → size/align クエリは **canonical kind のホワイトリスト**( scalar/Pointer/Record/Enum/Array 系/reference のみ)でガード |
 | **`clang_tokenize` の range は end 込み** | `[s, e)` の e に乗るトークンも返される(実測)。演算子テキストは「子 cursor 隣接 range + e 位置のトークンで break」で抽出(`opTextAdjacent`)。併せて **operator cursor の `clang_getCursorSpelling` は extent 全体を tokenize するため入れ子式で O(n²)**(sqlite3.c で 37 分→数分) |
 | **深い AST でスタックオーバーフロー** | sqlite3.c(25 万行)の lowering 再帰で 0xC00000FD。MSVC 既定 1MB スタックでは不足 → 全 exe に `/STACK:16777216` |
+| **VarDecl の子は初期化子だけではない** | 配列長 `int a[2]`、`decltype(e)` の式も子に現れる(T-74)。`clang_Cursor_getVarDeclInitializer` が非 null のとき**最後の式の子**が初期化子。他は評価されない式として `unevaluatedKids` へ |
+| **lambda の子** | 明示キャプチャは `VariableRef`、値キャプチャ・init-capture の初期化式は裸の式。参照キャプチャは式を持たない(既定 `[&]` は子に何も出ない)→ 導入子のトークンと本体の参照先から復元。init-capture の式は**演算子が落ちて平坦化**される(`[r=1/d]` は `1` と `d` だけ) |
+| **new/delete の形を問う API がない** | 配列形・placement 形はトークンから判定(マクロ展開内では既定の非配列・非 placement) |
+| **range-for のループ変数** | `VarDecl` の子に合成された `*__begin1` が現れる → 取り込まず `ImplicitValueInit` を与える |
+| **特殊化の実引数** | `struct X<false>` の実引数式は record cursor の直接の子 |
+| **式 cursor の同一性** | 到達経路で `data[0]`(親 decl)が変わる → 照合は `data[1]`(Stmt*)と kind。decl は canonical cursor の `data[0]` を ID の鍵にする |
+| **演算子種** | `clang_getCursorBinaryOperatorKind` / `UnaryOperatorKind`(T-74 でトークン切り出しを廃止。上の tokenize 行の回避策は不要になった) |
 
 ### デバッグ facility
 
@@ -56,7 +63,7 @@
 
 - **(+) インストーラのみで動作**: vcpkg ビルド不要、安定 C API、libclang.dll 同梱で配布容易。
 - **(−) cursor _level の忠実度**: 暗黙 cast・構築式が不透明ラッパー、MSVC 独自拡張未モデル化、テンプレート内部は限定的。
-- **緩和**: UnexposedExpr/Stmt は children を再帰的に lowering(構造保持)。ギャップは IR ダンプで可視。
+- **緩和**: 未対応の cursor 種も children を必ず lowering し(T-74)、種ごとの件数を `TranslationUnit::unhandledKinds`、取りこぼした式・文の数を `droppedChildren`(期待値 0)に記録する。
 
 ## Migration path(Phase 1 以降)
 

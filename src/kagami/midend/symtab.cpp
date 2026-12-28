@@ -67,6 +67,8 @@ void SymbolTable::add(const ir::Node& decl, Storage storage) {
     return; // shadowing: first declaration wins (v0)
   index_[decl.name] = syms_.size();
   Symbol s;
+  s.declId = decl.declId;
+  s.isImplicit = decl.isImplicit;
   s.name = decl.name;
   s.storage = storage;
   s.type = decl.type;

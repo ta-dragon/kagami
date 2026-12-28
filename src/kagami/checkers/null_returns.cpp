@@ -130,8 +130,8 @@ std::optional<Fact> extractFact(const ir::Node& cond) {
     const ir::Node* a = unwrapNode(u->kids[0]);
     const ir::Node* b = unwrapNode(u->kids[1]);
     const ir::Node* ptr = nullptr;
-    bool aZero = a && a->kind == ir::Node::Kind::IntegerLiteral && a->intValue && *a->intValue == 0;
-    bool bZero = b && b->kind == ir::Node::Kind::IntegerLiteral && b->intValue && *b->intValue == 0;
+    bool aZero = ir::isNullConstant(a);
+    bool bZero = ir::isNullConstant(b);
     if (a && a->kind == ir::Node::Kind::DeclRef && bZero)
       ptr = a;
     else if (b && b->kind == ir::Node::Kind::DeclRef && aZero)

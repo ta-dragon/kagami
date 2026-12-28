@@ -100,6 +100,10 @@ void copyMemberState(const std::string& src, const std::string& dst, Ctx& ctx) {
 }
 
 void walk(const ir::Node& n, Ctx& ctx) {
+  if (n.kind == ir::Node::Kind::Lambda) {
+    for (const ir::Node* r : n.refCaptures)
+      ctx.fullyInited.insert(r->name); // the lambda may initialize it
+  }
   // Variable declaration (Record-typed).
   if (n.kind == ir::Node::Kind::Var && !n.name.empty() && isRecordType(n)) {
     ctx.events.push_back(makeEvent(ctx, "decl", n.name, n.loc));
@@ -108,7 +112,8 @@ void walk(const ir::Node& n, Ctx& ctx) {
       return;
     }
     const ir::Node* init = unwrapNode(n.kids.front());
-    if (init && init->kind == ir::Node::Kind::InitList) {
+    if (init && (init->kind == ir::Node::Kind::InitList ||
+                 init->kind == ir::Node::Kind::ImplicitValueInit)) {
       ctx.fullyInited.insert(n.name); // v0: any initializer → full
       return;
     }

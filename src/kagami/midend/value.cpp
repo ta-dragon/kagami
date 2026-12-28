@@ -63,6 +63,10 @@ Value extractValue(const ir::Node& e) {
     v.kind = Value::Kind::Literal;
     v.text = e.intValue ? std::to_string(*e.intValue) : std::string();
     break;
+  case ir::Node::Kind::NullLiteral:
+    v.kind = Value::Kind::Literal;
+    v.text = "0";
+    break;
   case ir::Node::Kind::FloatingLiteral:
     v.kind = Value::Kind::Literal;
     if (e.floatValue)

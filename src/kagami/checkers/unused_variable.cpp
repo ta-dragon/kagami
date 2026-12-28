@@ -27,16 +27,17 @@ UnusedVariableChecker::analyzeFunction(const ir::Node& fn, analysis::AnalysisBud
 
   auto table = midend::SymbolTable::build(fn);
   const auto points = midend::buildDefUse(fn);
-  std::unordered_set<std::string> used;
+  // Keyed by declaration identity, so a shadowed name does not hide a use.
+  std::unordered_set<int> used;
   for (const midend::DefUsePoint& point : points) {
-    if (point.kind == midend::DefUseKind::Use && !point.symbol.empty())
-      used.insert(point.symbol);
+    if (point.kind == midend::DefUseKind::Use && point.declId >= 0)
+      used.insert(point.declId);
   }
 
   std::vector<analysis::Defect> defects;
   for (const midend::Symbol& symbol : table.symbols()) {
-    if (symbol.storage != midend::Storage::Local || used.count(symbol.name) != 0 ||
-        !symbol.decl.valid())
+    if (symbol.storage != midend::Storage::Local || used.count(symbol.declId) != 0 ||
+        symbol.isImplicit || !symbol.decl.valid())
       continue;
 
     analysis::Defect defect;
