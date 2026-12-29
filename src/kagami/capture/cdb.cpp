@@ -1,114 +1,103 @@
-// src/kagami/capture/cdb.cpp — Capture.CDB (T-45).
+// src/kagami/capture/cdb.cpp — Capture.CDB (T-45, T-82).
 
 #include "capture/cdb.h"
 
+#include "core/json_reader.h"
 #include "core/path.h"
 
 #include <fstream>
-#include <optional>
-#include <sstream>
+#include <iterator>
 
 namespace kagami::capture {
 
 namespace {
 
-/// Parse a JSON string starting at/after pos (handles \" and \\).
-std::optional<std::string> parseJsonString(const std::string& s, size_t& pos) {
-  while (pos < s.size() && isspace(static_cast<unsigned char>(s[pos])))
-    ++pos;
-  if (pos >= s.size() || s[pos] != '"')
-    return std::nullopt;
-  ++pos; // opening quote
-  std::string out;
-  while (pos < s.size()) {
-    char c = s[pos++];
-    if (c == '\\' && pos < s.size()) {
-      out += s[pos++];
-      continue;
+bool readEntry(const core::Json& value, const std::string& base, CompileEntry& entry,
+               std::string& command, std::string& error) {
+  if (value.type != core::Json::Type::Object) {
+    error = "not an object";
+    return false;
+  }
+  const auto text = [&](const char* key, std::string& out) {
+    const core::Json* member = value.find(key);
+    if (!member)
+      return true;
+    if (!member->isString()) {
+      error = std::string("\"") + key + "\" is not a string";
+      return false;
     }
-    if (c == '"')
-      return out;
-    out += c;
+    out = member->text;
+    return true;
+  };
+  std::string directory;
+  if (!text("directory", directory) || !text("file", entry.file) || !text("output", entry.output) ||
+      !text("command", command))
+    return false;
+  if (entry.file.empty()) {
+    error = "\"file\" is missing";
+    return false;
   }
-  return std::nullopt;
+  entry.directory = directory.empty() ? base : core::absolutePath(directory, base);
+  if (const core::Json* arguments = value.find("arguments")) {
+    if (arguments->type != core::Json::Type::Array) {
+      error = "\"arguments\" is not an array";
+      return false;
+    }
+    command.clear();
+    for (const core::Json& item : arguments->items) {
+      if (!item.isString()) {
+        error = "\"arguments\" holds a non-string";
+        return false;
+      }
+      entry.arguments.push_back(item.text);
+      command += (command.empty() ? "" : " ") + item.text;
+    }
+    entry.quoting = quotingFor(joinCommand(entry.arguments), directory);
+  } else {
+    entry.quoting = quotingFor(command, directory);
+    entry.arguments = splitCommand(command, entry.quoting);
+  }
+  if (entry.arguments.empty()) {
+    error = "no \"arguments\" or \"command\"";
+    return false;
+  }
+  return true;
 }
 
-/// Find "key": value (string) within obj text.
-std::optional<std::string> stringValue(const std::string& obj, const std::string& key) {
-  size_t pos = obj.find(key);
-  if (pos == std::string::npos)
-    return std::nullopt;
-  pos += key.size();
-  size_t colon = obj.find(':', pos);
-  if (colon == std::string::npos)
-    return std::nullopt;
-  pos = colon + 1;
-  return parseJsonString(obj, pos);
-}
-
-/// Find "arguments": [ "a", "b", ... ] and join with spaces.
-std::optional<std::string> argumentsValue(const std::string& obj) {
-  size_t pos = obj.find("\"arguments\"");
-  if (pos == std::string::npos)
-    return std::nullopt;
-  pos = obj.find('[', pos);
-  if (pos == std::string::npos)
-    return std::nullopt;
-  ++pos;
-  std::string joined;
-  while (pos < obj.size()) {
-    while (pos < obj.size() && (isspace(static_cast<unsigned char>(obj[pos])) || obj[pos] == ','))
-      ++pos;
-    if (pos >= obj.size() || obj[pos] == ']')
-      return joined;
-    if (obj[pos] != '"')
-      return std::nullopt;
-    auto part = parseJsonString(obj, pos);
-    if (!part)
-      return std::nullopt;
-    if (!joined.empty())
-      joined += " ";
-    joined += *part;
-  }
-  return std::nullopt;
-}
 } // namespace
 
 CompileDB loadCompileDB(const std::string& path) {
   CompileDB db;
-  std::ifstream in(core::toFsPath(path));
+  std::ifstream in(core::toFsPath(path), std::ios::binary);
   if (!in) {
     db.error = "cannot open " + path;
     return db;
   }
-  std::stringstream ss;
-  ss << in.rdbuf();
-  std::string s = ss.str();
-
-  size_t fpos = 0;
-  while ((fpos = s.find("\"file\"", fpos)) != std::string::npos) {
-    size_t objStart = s.rfind('{', fpos);
-    size_t objEnd = s.find('}', fpos);
-    if (objStart == std::string::npos || objEnd == std::string::npos || objEnd < fpos) {
-      fpos += 6;
-      continue;
-    }
-    std::string obj = s.substr(objStart, objEnd - objStart + 1);
-    auto file = stringValue(obj, "\"file\"");
-    if (!file) {
-      fpos = objEnd + 1;
-      continue;
-    }
-    std::string command;
-    if (auto c = stringValue(obj, "\"command\""))
-      command = *c;
-    else if (auto a = argumentsValue(obj))
-      command = *a;
-    if (!command.empty())
-      db.tuToCommand[*file] = command;
-    fpos = objEnd + 1;
+  const std::string content{std::istreambuf_iterator<char>(in), {}};
+  core::Json root;
+  std::string error;
+  if (!core::parseJson(content, root, error)) {
+    db.error = path + ": " + error;
+    return db;
   }
-  if (db.tuToCommand.empty())
+  if (root.type != core::Json::Type::Array) {
+    db.error = path + ": the top-level value is not an array";
+    return db;
+  }
+  const std::string base = core::fromFsPath(core::toFsPath(core::absolutePath(path)).parent_path());
+  for (size_t i = 0; i < root.items.size(); ++i) {
+    CompileEntry entry;
+    std::string command;
+    if (!readEntry(root.items[i], base, entry, command, error)) {
+      db.error = path + ": entry " + std::to_string(i + 1) + ": " + error;
+      db.entries.clear();
+      db.tuToCommand.clear();
+      return db;
+    }
+    db.tuToCommand[entry.file] = command;
+    db.entries.push_back(std::move(entry));
+  }
+  if (db.entries.empty())
     db.error = "no TU entries";
   return db;
 }

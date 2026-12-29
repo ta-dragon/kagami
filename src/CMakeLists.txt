@@ -20,6 +20,7 @@ add_library(kagami_core STATIC
   kagami/cli/database.cpp
   kagami/cli/git_diff.cpp
   kagami/core/path.cpp
+  kagami/core/json_reader.cpp
   kagami/cli/report.cpp
   kagami/cli/triage.cpp
   kagami/backend/determinism.cpp
@@ -34,6 +35,8 @@ add_library(kagami_core STATIC
   kagami/backend/store.cpp
   kagami/capture/build.cpp
   kagami/capture/cdb.cpp
+  kagami/capture/command.cpp
+  kagami/capture/process.cpp
   kagami/capture/capture.cpp
   kagami/capture/config.cpp
   kagami/capture/manifest.cpp
