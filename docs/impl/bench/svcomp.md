@@ -1,5 +1,27 @@
 # SV-COMP 2026: preliminary harness experiment
 
+## Repeat with `.i` capture support
+
+The same 380-case population was rerun with the release build including
+`b62aa56`, with the same command and options below. Wall time was 11 seconds;
+there were zero errors or timeouts. `incomplete` counts source files per case
+whose database status is not `complete` (a source used in multiple property
+cases is counted more than once). Errors do not have a completeness count.
+
+| split | group | bad hit / bad | clean hit / clean | errors | incomplete |
+|---|---|---:|---:|---:|---:|
+| tune | no-overflow | 0/23 | 1/46 | 0 | 0 |
+| tune | termination | 0/12 | 0/42 | 0 | 0 |
+| tune | valid-memsafety | 6/14 | 6/30 | 0 | 1 |
+| holdout | def-behavior | 0/2 | 0/0 | 0 | 0 |
+| holdout | no-overflow | 0/20 | 0/41 | 0 | 3 |
+| holdout | termination | 0/11 | 0/53 | 0 | 1 |
+| holdout | valid-memcleanup | 0/3 | 0/1 | 0 | 0 |
+| holdout | valid-memsafety | 11/33 | 16/49 | 0 | 1 |
+
+This repeat does not resolve the population, split or tune-only case-review
+limitations described below. The observations below refer to the earlier run.
+
 This is an incomplete experiment, not an SV-COMP score or a representative
 sample. The checkout at tag `svcomp26` contained only `array-memsafety`,
 `array-memsafety-realloc`, `bitvector`, `memsafety`, `memsafety-ext`,

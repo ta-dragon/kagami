@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -132,7 +133,12 @@ def run_batch(kagami, root, work, index, cases, timeout, extra):
             owner[os.path.normpath(f)].append(c["id"])
     # A header belongs to the case whose directory holds it.
     dirs = {d: c["id"] for c in cases for d in c.get("dirs", [])}
-    res = {c["id"]: {"defects": [], "seconds": seconds / len(cases)} for c in cases}
+    with sqlite3.connect(os.path.join(tmp, "k.db")) as db:
+        statuses = {os.path.normpath(os.path.relpath(p, root) if os.path.isabs(p) else p): status
+                    for p, status in db.execute("SELECT c.source_path, i.status FROM compilation_unit c JOIN unit_info i ON i.snapshot_id=c.snapshot_id AND i.unit_id=c.id")}
+    res = {c["id"]: {"defects": [], "seconds": seconds / len(cases),
+                     "incomplete": sum(statuses.get(os.path.normpath(f)) != "complete" for f in c["files"])}
+           for c in cases}
     for fn in report:
         for d in fn.get("defects", []):
             path = d["location"]["file"]
@@ -204,6 +210,7 @@ def cmd_score(a):
             for key in ((c["split"], c["group"]), (c["split"], "TOTAL")):
                 t = rows[key]
                 t["errors"] += "error" in r
+                t["incomplete"] += r.get("incomplete", 0)
                 t["bad"] += c["bad"]
                 t["near"] += c["bad"] and not n["tp"] and n["near"] > 0
                 t["hit"] += c["bad"] and n["tp"] > 0
@@ -223,12 +230,12 @@ def cmd_score(a):
         if not keys:
             continue
         print(f"\n[{split}]\n{'group':44} {'recall':>18} {'near':>4} {'clean hit':>16} {'FDR':>7} "
-              f"{'other':>6} {'err':>4}")
+              f"{'other':>6} {'err':>4} {'incomplete':>10}")
         for k in [*keys, (split, "TOTAL")]:
             t = rows[k]
             print(f"{k[1][:44]:44} {pct(t['hit'], t['bad'])} {t['hit']:>5}/{t['bad']:<5} {t['near']:>4} "
                   f"{pct(t['dirty'], t['clean'])} {t['dirty']:>4}/{t['clean']:<5}"
-                  f"{pct(t['fp'], t['fp'] + t['tp'])} {t['other']:>6} {t['errors']:>4}")
+                  f"{pct(t['fp'], t['fp'] + t['tp'])} {t['other']:>6} {t['errors']:>4} {t['incomplete']:>10}")
     if a.list:
         print("\n[tune] missed:")
         print("\n".join(sorted(missed)[:a.list]))
