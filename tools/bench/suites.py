@@ -59,3 +59,57 @@ def juliet(root, split):
 
 
 PREPARE = {"castle": castle, "juliet": juliet}
+
+
+def _sate6(root, split, name):
+    """SARD trace locations in the shared buggy and fixed source trees."""
+    truth_dir = os.path.join(os.path.dirname(__file__), "truth")
+    def read(suffix):
+        with open(os.path.join(truth_dir, f"sate6-{name}{suffix}.json"), encoding="utf-8") as f:
+            return json.load(f)
+    records = [(r, True) for r in read("")]
+    if name == "wireshark":
+        records += [(r, False) for r in read("-fixed")]
+    # Join connected cases by their source paths across both trees.
+    parent = list(range(len(records)))
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    owners = {}
+    for i, (r, _) in enumerate(records):
+        for path in r["lines"]:
+            if path in owners:
+                parent[find(i)] = find(owners[path])
+            else:
+                owners[path] = i
+    components = {}
+    for i, (r, _) in enumerate(records):
+        components.setdefault(find(i), set()).update(r["lines"])
+    for i, (r, bad) in enumerate(records):
+        half = split("sate6-" + name + ":" + "|".join(sorted(components[find(i)])))
+        tree = ("x/sqlite-3.21-buggy" if name == "sqlite" else
+                "x/wireshark-1.2-" + ("buggy" if bad else "fixed"))
+        lines = {tree + "/" + p: ns for p, ns in r["lines"].items()}
+        sources = [p for p in lines if p.endswith((".c", ".cpp"))]
+        if name == "sqlite":
+            args = ["-I", tree, "-I", tree + "/src", "-I", tree + "/ext/rtree",
+                    "-I", tree + "/ext/icu", "-DSQLITE_OS_UNIX=1", "-DHAVE_CONFIG_H"]
+        else:
+            args = ["-I", tree, "-I", tree + "/epan", "-DHAVE_CONFIG_H", "-DINET6",
+                    "-D_U_=__attribute__((unused))"]
+        yield {"id": r["id"], "group": "SATE6-" + name, "cwes": r["cwes"],
+               "bad": bad, "files": sources, "args": args, "match": "lines", "lines": lines,
+               "split": half, "shared": True, "clean_lines_only": not bad}
+
+
+def sate6_sqlite(root, split):
+    return _sate6(root, split, "sqlite")
+
+
+def sate6_wireshark(root, split):
+    return _sate6(root, split, "wireshark")
+
+
+PREPARE.update({"sate6_sqlite": sate6_sqlite, "sate6_wireshark": sate6_wireshark})
