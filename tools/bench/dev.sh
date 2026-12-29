@@ -11,8 +11,19 @@ dir=$bench/dev/$name; tree=$dir/src; build=$dir/build
 [ -f "$bench/env.sh" ] && . "$bench/env.sh"   # PATH and KAGAMI_LLVM_ROOT
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$tree" "$dir/tmp"
+files() { # git ls-files; the .git file of a Windows worktree holds a C:/ path
+  local dir
+  if [ -f "$src/.git" ] && dir=$(sed -n 's/^gitdir: //p' "$src/.git") && [[ $dir == [A-Za-z]:* ]]; then
+    dir=$(wslpath "$dir")
+    # ls-files only reads. Never run `git init` or `git config` here: it is the shared repository.
+    (cd "$src" && GIT_DIR=$dir GIT_WORK_TREE=$src GIT_OPTIONAL_LOCKS=0 GIT_COMMON_DIR=$(realpath "$dir/../..") \
+      git -c safe.directory='*' ls-files -co --exclude-standard -z)
+  else
+    (cd "$src" && git -c safe.directory='*' ls-files -co --exclude-standard -z)
+  fi
+}
 copy() { # tracked and new files only, unchanged ones keep their time stamp
-  (cd "$src" && git -c safe.directory='*' ls-files -co --exclude-standard -z) |
+  files |
     rsync -a --checksum --no-times --from0 --files-from=- --ignore-missing-args "$src/" "$tree/"
   # files removed from the checkout
   (cd "$tree" && find src tests tools -type f -print0) | while IFS= read -r -d '' f; do

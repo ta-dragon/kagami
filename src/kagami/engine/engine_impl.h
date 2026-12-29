@@ -249,6 +249,7 @@ class Engine {
   void escape(State& st, const Value& v);
   void escapeRegion(State& st, RegionId region);
   void escapeContents(State& st, RegionId region);
+  void escapeAll(State& st, std::vector<Value> values, std::vector<RegionId> regions);
   /// `hidden`: the code is a function of this unit that was not explored, so
   /// it may write the unit's own statics too.
   void clobber(State& st, bool hidden = false);

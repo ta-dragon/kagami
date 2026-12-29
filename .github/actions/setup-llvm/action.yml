@@ -33,12 +33,19 @@ runs:
         curl.exe -sSfL -o $archive "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:VERSION/$name"
         if ($LASTEXITCODE) { throw "download failed: $name" }
         if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:SHA256) { throw "hash mismatch: $name" }
-        New-Item -ItemType Directory -Force C:\llvm-pinned | Out-Null
+        # The runner's tar.exe hangs on this .tar.xz; 7-Zip is preinstalled.
+        $raw = Join-Path $env:RUNNER_TEMP 'llvm-raw'
+        7z x $archive "-o$raw" -bso0 -bsp0 -y
+        if ($LASTEXITCODE) { throw "decompression failed" }
+        Remove-Item $archive
         # Only what the build and the format check need.
-        & "$env:SystemRoot\System32\tar.exe" -xf $archive -C C:\llvm-pinned --strip-components=1 `
-          '*/include/clang-c' '*/lib/libclang.lib' '*/lib/clang' `
-          '*/bin/libclang.dll' '*/bin/clang.exe' '*/bin/clang-format.exe'
+        $tar = (Get-ChildItem $raw -Filter *.tar).FullName
+        7z x $tar "-o$raw" -bso0 -bsp0 -y -r '*\include\clang-c\*' '*\lib\libclang.lib' '*\lib\clang\*' `
+          '*\bin\libclang.dll' '*\bin\clang.exe' '*\bin\clang-format.exe'
         if ($LASTEXITCODE) { throw "extraction failed" }
+        Move-Item (Get-ChildItem $raw -Directory)[0].FullName C:\llvm-pinned
+        Remove-Item -Recurse -Force $raw
+        if (-not (Test-Path C:\llvm-pinned\include\clang-c\Index.h)) { throw "headers missing" }
 
     - if: runner.os == 'Windows'
       shell: pwsh

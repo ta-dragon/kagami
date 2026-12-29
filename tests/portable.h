@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdio>
+#include <filesystem>
 #include <string>
 
 #ifdef _WIN32
@@ -22,12 +23,14 @@ inline constexpr const char* kNullDevice = "/dev/null";
 inline int processId() { return static_cast<int>(getpid()); }
 #endif
 
-/// Run a shell command; its stdout is appended to out. Returns the exit code,
+/// Run a shell command given in UTF-8; its stdout is appended to out. Returns the exit code,
 /// -1 when it could not be started or did not exit normally.
 inline int runShell(const std::string& command, std::string& out) {
 #ifdef _WIN32
   // cmd /c strips the outer quotes, which keeps a quoted program path intact.
-  FILE* pipe = _popen(("\"" + command + "\"").c_str(), "rb");
+  // The wide API: the ANSI codepage of the machine may lack the characters.
+  const std::u8string utf8(command.begin(), command.end());
+  FILE* pipe = _wpopen((L"\"" + std::filesystem::path(utf8).wstring() + L"\"").c_str(), L"rb");
 #else
   FILE* pipe = popen(command.c_str(), "r");
 #endif
