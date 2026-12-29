@@ -4,6 +4,7 @@ split(key) must be called with a key shared by near-identical cases, so that
 one half of a family is never tuned on while the other half is held out.
 """
 import concurrent.futures
+import glob
 import json
 import os
 import re
@@ -58,4 +59,94 @@ def juliet(root, split):
                 yield {**case, "split": split(JULIET_VARIANT.sub("", stem))}
 
 
-PREPARE = {"castle": castle, "juliet": juliet}
+SV_PROPERTIES = {
+    "valid-memsafety": [119, 476, 416, 457, 401],
+    "valid-deref": [119, 476, 416, 457],
+    "valid-free": [415, 590],
+    "valid-memtrack": [401],
+    "valid-memcleanup": [401],
+    "no-overflow": [190, 191],
+    "no-data-race": [362],
+    "termination": [835],
+    "def-behavior": [758],
+}
+
+
+def _sv_scalar(value):
+    return value.strip().strip("'\"")
+
+
+def _sv_task(path):
+    """Read the task-definition YAML subset, without interpreting YAML as code."""
+    inputs, properties, current, model = [], [], None, None
+    section = None
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.rstrip()
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line.startswith(" "):
+                key, _, value = line.partition(":")
+                section = key
+                if key == "input_files" and value.strip():
+                    value = value.strip()
+                    if value.startswith("[") and value.endswith("]"):
+                        inputs.extend(_sv_scalar(x) for x in value[1:-1].split(","))
+                    else:
+                        inputs.append(_sv_scalar(value))
+                continue
+            s = line.strip()
+            if section == "input_files" and s.startswith("- "):
+                inputs.append(_sv_scalar(s[2:]))
+            elif section == "properties":
+                if s.startswith("- property_file:"):
+                    current = {"property": os.path.splitext(os.path.basename(_sv_scalar(s.split(":", 1)[1])))[0]}
+                    properties.append(current)
+                elif current is not None and ":" in s:
+                    key, value = s.split(":", 1)
+                    current[key] = _sv_scalar(value)
+            elif section == "options" and s.startswith("data_model:"):
+                model = _sv_scalar(s.split(":", 1)[1])
+    return inputs, properties, model
+
+
+def svcomp(root, split):
+    """SV-COMP tasks in checked-out directories selected by the suite .set files."""
+    croot = os.path.join(root, "c")
+    tasks = set()
+    for setfile in sorted(glob.glob(os.path.join(croot, "*.set"))):
+        if os.path.basename(setfile).startswith("Unused_"):
+            continue
+        with open(setfile, encoding="utf-8") as f:
+            for line in f:
+                pattern = line.strip()
+                if pattern and not pattern.startswith("#") and not pattern.startswith("!"):
+                    tasks.update(glob.glob(os.path.join(croot, pattern), recursive=True))
+    for path in sorted(tasks):
+        if not path.endswith(".yml") or "/Juliet_Test/" in path.replace("\\", "/"):
+            continue
+        inputs, properties, model = _sv_task(path)
+        if not inputs or model not in ("ILP32", "LP64"):
+            continue
+        files = [os.path.relpath(os.path.join(os.path.dirname(path), p), root).replace("\\", "/")
+                 for p in inputs]
+        if not all(os.path.isfile(os.path.join(root, p)) for p in files):
+            continue
+        rel = os.path.relpath(path, root).replace("\\", "/")
+        # Keep numeric and true/false suffix variants in the same split.
+        stem = os.path.splitext(os.path.basename(path))[0]
+        stem = re.sub(r"(?:[-_](?:\d+[a-z]?|true|false|safe|unsafe|valid|invalid))+$", "", stem, flags=re.I)
+        for p in properties:
+            group = p["property"]
+            verdict = p.get("expected_verdict")
+            if group not in SV_PROPERTIES or verdict not in ("true", "false"):
+                continue
+            subtype = p.get("subproperty", group) if verdict == "false" else group
+            cwes = SV_PROPERTIES.get(subtype, SV_PROPERTIES[group])
+            yield {"id": rel + "#" + group, "group": group, "cwes": cwes,
+                   "bad": verdict == "false", "files": files,
+                   "args": ["-m32" if model == "ILP32" else "-m64"], "match": "file",
+                   "split": split(os.path.dirname(rel) + "/" + stem)}
+
+
+PREPARE = {"castle": castle, "juliet": juliet, "svcomp": svcomp}
