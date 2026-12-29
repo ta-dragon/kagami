@@ -4,9 +4,6 @@ on:
   push:
   pull_request:
 
-# Windows only: the sources are not Linux-buildable yet (tests/review/support.h
-# uses <process.h>, _getpid and _popen), so there is no Linux job.
-
 jobs:
   # A fresh clone must configure, build and pass the tests on its own.
   clean-build:
@@ -17,6 +14,15 @@ jobs:
       - name: Clean-clone build and test
         shell: pwsh
         run: ./tools/check-clean-build.ps1 -WorkRoot $env:RUNNER_TEMP
+
+  # The same on Linux x64 with the "linux" presets (GCC, pinned libclang).
+  linux-clean-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-llvm
+      - name: Clean-clone build and test
+        run: bash tools/check-clean-build.sh -w "$RUNNER_TEMP"
 
   # Adds what needs external input or extra tools: real-project samples,
   # fuzzing and the format check.
