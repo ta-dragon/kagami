@@ -727,8 +727,10 @@ void Engine::exitPath(const Frame& f, State st, ExitKind kind, const ir::Node* n
 
 std::vector<RegionId> Engine::lostByRealloc(const State& st, ExitKind kind, const ir::Node* node) {
   std::vector<std::pair<const ir::Node*, RegionId>> candidates = st.lost;
+  // Never checked: a block allocated here is taken to be used as if it could
+  // not fail; a field or global keeps the null for others to see.
   for (const auto& [s, p] : st.reallocs) {
-    if (p.overwrote)
+    if (p.overwrote && u_.rootKind(p.old) != RegionKind::Heap)
       candidates.emplace_back(p.overwrote, p.old);
   }
   std::vector<RegionId> reported;

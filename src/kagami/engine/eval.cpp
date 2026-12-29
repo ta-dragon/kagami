@@ -1117,7 +1117,8 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   const std::string name = callee ? callee->name : std::string();
   const bool function = callee && callee->kind == K::DeclRef && callee->type &&
                         callee->type->canonicalKind == ir::Type::Kind::Function;
-  const FunctionModel* model = function ? findModel(name) : nullptr;
+  const FunctionModel* model =
+      function || name == "__builtin_alloca" ? findModel(name) : nullptr;
   // A function of the program that shares a name with a system call.
   if (model && ((model->usesHandle && !args.empty() && isPointerValue(args[0])) ||
                 (model->handle && model->allocates != Family::None &&
