@@ -196,6 +196,8 @@ class Engine {
                const ir::Node* expr);
   Value allocate(State& st, const ir::Node* site, Family family, bool nonNull);
   void forgetRegionReferences(State& st, RegionId region);
+  void noteExtent(RegionId array, const ir::Type* type);
+  void noteSize(State& st, const Value& block, const Value& count, const Value& element);
 
   // --- reports (trace.cpp) --------------------------------------------------
   void record(State& st, PathEvent e);
@@ -227,6 +229,7 @@ class Engine {
   bool truncated_ = false;
   bool stopped_ = false;
   int inlineDepth_ = 0;
+  const ir::Node* loop_ = nullptr; ///< loop whose condition is being evaluated
 
   // Declarations of the function.
   std::set<int> locals_;                 ///< automatic variables and parameters

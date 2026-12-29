@@ -169,6 +169,8 @@ std::vector<State> Engine::exec(Frame& f, State st, const ir::Node* s) {
       if (expr) {
         if (isPointerType(type))
           o.value = asPointer(o.value, expr);
+        if (midend::intTypeOf(type))
+          emit(o.state, &Hooks::onOperator, OperatorEvent{s, o.value, Value{}, type});
         o.value = convert(o.state, o.value, type);
         escape(o.state, o.value);
       }
@@ -246,6 +248,7 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
   }
 
   const Place target{region, var->type, decl, var->name, {decl}};
+  noteExtent(region, var->type);
   for (Out& o : eval(std::move(st), init)) {
     if (aggregate && o.value.kind != Value::Kind::Aggregate) {
       escape(o.state, o.value); // unknown contents, but written
@@ -261,6 +264,8 @@ void Engine::assign(State& st, const Place& p, Value v, const ir::Node* node, co
                     bool accumulates) {
   if (!accumulates && isPointerType(p.type))
     v = asPointer(v, rhs);
+  if (p.type && midend::intTypeOf(p.type))
+    emit(st, &Hooks::onOperator, OperatorEvent{node, v, Value{}, p.type});
   store(st, p, v);
   if (p.region && !u_.get(p.region).weak) {
     if (const Value* stored = st.store.find(p.region))
@@ -392,7 +397,7 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
     for (Out& i : eval(std::move(st), index)) {
       const bool known = i.value.kind == Value::Kind::Int && i.value.bits >= 0;
       const long long at = known ? i.value.bits : -1;
-      const auto element = [&](State&& s, RegionId object) {
+      const auto element = [&](State&& s, RegionId object, const Value& pointer) {
         Place p;
         p.type = typeOf(n);
         p.name = exprText(n);
@@ -406,20 +411,22 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
           else
             p.region = u_.region(RegionKind::Element, object, 0, at);
         }
-        emit(s, &Hooks::onIndex, IndexEvent{n, object, i.value, typeOf(base)});
+        emit(s, &Hooks::onIndex, IndexEvent{n, pointer, i.value, access});
         out.push_back({std::move(s), std::move(p)});
       };
       if (isArrayType(typeOf(base))) {
         for (PlaceOut& b : place(i.state, base, access)) {
           const RegionId a = b.place.region;
-          element(std::move(b.state), a ? u_.region(RegionKind::Element, a, 0, 0) : 0);
+          noteExtent(a, typeOf(base));
+          const RegionId first = a ? u_.region(RegionKind::Element, a, 0, 0) : 0;
+          element(std::move(b.state), first, first ? Value::address(first) : Value{});
         }
       } else {
         for (Out& b : eval(i.state, base)) {
           if (access && !deref(b.state, b.value, n, base))
             continue;
           const bool null = nullness(b.state, b.value) == Nullness::Null;
-          element(std::move(b.state), null ? 0 : targetOf(b.value));
+          element(std::move(b.state), null ? 0 : targetOf(b.value), b.value);
         }
       }
     }
@@ -505,14 +512,22 @@ Outs Engine::eval(State st, const ir::Node* n) {
       return one(std::move(st),
                  Value::integer(*v, midend::intTypeOf(*n).value_or(IntType{8, true, false})));
     return one(std::move(st), fresh("(char)", n->type));
-  case K::FloatingLiteral:
   case K::SizeOf:
+    if (n->sizeValue) {
+      const auto t = midend::intTypeOf(n->type);
+      const Value v = Value::sym(u_.intern("sizeof " + std::to_string(*n->sizeValue), {}, t));
+      u_.sym(v.id).constant = *n->sizeValue;
+      return one(std::move(st), v);
+    }
+    return one(std::move(st), fresh(exprText(n), n->type));
+  case K::FloatingLiteral:
   case K::ImplicitValueInit:
     return one(std::move(st), fresh(exprText(n), n->type));
   case K::NullLiteral:
     return one(std::move(st), Value::null());
   case K::StringLiteral: {
     const RegionId text = u_.region(RegionKind::Literal, 0, n->id);
+    noteExtent(text, n->type);
     return one(std::move(st), Value::address(u_.region(RegionKind::Element, text, 0, 0)));
   }
   case K::DeclRef: {
@@ -553,6 +568,8 @@ Outs Engine::eval(State st, const ir::Node* n) {
     if (isPointerType(n->type) && ir::isNullConstant(n))
       return one(std::move(st), Value::null());
     for (Out& o : eval(std::move(st), n->kids.back())) {
+      if (midend::intTypeOf(n->type))
+        emit(o.state, &Hooks::onOperator, OperatorEvent{n, o.value, Value{}, n->type});
       o.value = convert(o.state, o.value, n->type);
       out.push_back(std::move(o));
     }
@@ -651,6 +668,7 @@ Outs Engine::evalUnary(State st, const ir::Node* n) {
     for (PlaceOut& p : place(std::move(st), kid, true)) {
       const Value old = load(p.state, p.place, n);
       const ir::Type* type = typeOf(kid);
+      emit(p.state, &Hooks::onOperator, OperatorEvent{n, old, Value::integer(1, kInt)});
       const Value next = arithmetic(p.state, op.substr(0, 1), old, Value::integer(1, kInt), type);
       assign(p.state, p.place, next, n, n, true);
       const Value result = prefix ? convert(p.state, next, type) : old;
@@ -982,6 +1000,8 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   };
   if ((model && model->noReturn) || (callee && callee->isNoReturn))
     return out; // the path ends here
+  if (function)
+    emit(st, &Hooks::onCall, CallEvent{call, name, args});
 
   if (function && options_.inlineCallees && inlineDepth_ == 0 && !model) {
     const auto it = options_.inlineCallees->find(name);
@@ -1008,6 +1028,10 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
     }
     if (model->allocates != Family::None) {
       const Value v = allocate(st, call, model->allocates, false);
+      if (name == "malloc" && args.size() == 1)
+        noteSize(st, v, args[0], Value::integer(1, kInt));
+      else if (name == "calloc" && args.size() == 2)
+        noteSize(st, v, args[0], args[1]);
       return done(std::move(st), v);
     }
     if (model->reallocates && !args.empty()) {
@@ -1022,6 +1046,8 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
         release(st, old, Family::Malloc, call, argExpr(0));
       }
       const Value v = allocate(st, call, Family::Malloc, false);
+      if (args.size() == 2)
+        noteSize(st, v, args[1], Value::integer(1, kInt));
       std::erase_if(st.uninit,
                     [&](RegionId r) { return r == u_.sym(v.id).region; }); // contents copied
       if (pending.old)
@@ -1132,6 +1158,10 @@ Outs Engine::evalNew(State st, const ir::Node* n) {
       escape(p.state, v);
     }
     const Value v = allocate(p.state, n, n->isArrayForm ? Family::NewArray : Family::New, !nothrow);
+    // new T[n]: the size expression is the first operand that is an integer.
+    if (n->isArrayForm && n->type && n->type->pointee && n->type->pointee->sizeBytes &&
+        !p.values.empty() && intTypeOfValue(p.values.front()))
+      noteSize(p.state, v, p.values.front(), Value::integer(n->type->pointee->sizeBytes, kInt));
     // A constructor given a pointer (often `this`) may register the object.
     if (shared && n->type && isRecordType(n->type->pointee))
       escape(p.state, v);
@@ -1216,7 +1246,8 @@ Conds Engine::condition(State st, const ir::Node* n, const ir::Node* stmt) {
       for (Out& l : eval(std::move(st), s->kids[0])) {
         const Value a = l.value;
         for (Out& r : eval(std::move(l.state), s->kids[1])) {
-          emit(r.state, &Hooks::onOperator, OperatorEvent{s, a, r.value});
+          const ir::Node* loop = stmt && stmt == loop_ ? loop_ : nullptr;
+          emit(r.state, &Hooks::onOperator, OperatorEvent{s, a, r.value, nullptr, loop});
           const Value x = isPointerValue(r.value) ? asPointer(a, s->kids[0]) : a;
           const Value y = isPointerValue(a) ? asPointer(r.value, s->kids[1]) : r.value;
           append(out, branchCompare(std::move(r.state), op, x, y, s, stmt));

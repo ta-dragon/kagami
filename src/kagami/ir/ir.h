@@ -179,7 +179,8 @@ struct Node {
   Type* type = nullptr;   ///< Type of var/field/param/call/declref/literal/cast
   /// Integer/character/bool literal, EnumConstant, Case; empty when unknown.
   std::optional<long long> intValue;
-  std::optional<double> floatValue; ///< FloatingLiteral
+  std::optional<double> floatValue;   ///< FloatingLiteral
+  std::optional<long long> sizeValue; ///< SizeOf: sizeof / alignof as clang computed it
   /// Literals: the literal's own text as spelled (in the macro definition for
   /// a macro body); empty when clang only has it in a scratch buffer.
   std::string stringValue;

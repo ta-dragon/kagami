@@ -607,12 +607,31 @@ bool Engine::isPrivate(const State& st, RegionId region) const {
   return (k == RegionKind::Local || k == RegionKind::Heap) && !st.escaped(u_.rootOf(region));
 }
 
+void Engine::noteExtent(RegionId array, const ir::Type* type) {
+  if (!array || !isArrayType(type) || !type->sizeBytes || !type->arraySize)
+    return;
+  // `T tail[1]` at the end of a struct stands for a longer array.
+  if (u_.get(array).kind == RegionKind::Field && *type->arraySize <= 1)
+    return;
+  const long long n = static_cast<long long>(*type->arraySize);
+  if (n > 0)
+    u_.setExtent(array, {type->sizeBytes, type->sizeBytes / n});
+}
+
+void Engine::noteSize(State& st, const Value& block, const Value& count, const Value& element) {
+  if (block.isSym() && u_.sym(block.id).region) {
+    if (Object* o = st.objects.find(u_.sym(block.id).region))
+      o->size = {count, element};
+  }
+}
+
 Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   if (p.decl >= 0)
     eraseValue(st.fresh, p.decl);
   if (isArrayType(p.type)) {
     if (!p.region)
       return fresh(p.name, p.type);
+    noteExtent(p.region, p.type);
     return Value::address(u_.region(RegionKind::Element, p.region, 0, 0));
   }
   if (!p.region)

@@ -1,97 +1,100 @@
-// src/kagami/checkers/int_overflow.cpp  EKGM-INT-001 implementation.
+// src/kagami/checkers/int_overflow.cpp — KGM-INT-001 implementation.
 
 #include "checkers/int_overflow.h"
 
-#include "midend/int_walk.h"
+#include "checkers/path_values.h"
+#include "midend/int_type.h"
 
 namespace kagami::checkers {
 
+IntOverflowChecker::IntOverflowChecker()
+    : PathChecker("KGM-INT-001", "INTEGER_OVERFLOW", "int", analysis::EngineKind::Symbolic, 3,
+                  analysis::Impact::Medium) {}
+
 namespace {
 
-using namespace kagami::analysis;
-using namespace kagami::midend;
+using K = ir::Node::Kind;
 
-struct Ctx {
-  std::vector<Defect> defects;
-  std::vector<DefectEvent> events;
-  int seq = 0;
-  const ir::Node* fn = nullptr;
-};
-
-DefectEvent makeEvent(Ctx& ctx, const std::string& kind, const std::string& symbol,
-                      const std::string& value, const ir::SourceLocation& loc) {
-  DefectEvent e;
-  e.seq = ctx.seq++;
-  e.kind = kind;
-  e.symbol = symbol;
-  e.value = value;
-  e.hasTaken = false;
-  e.taken = false;
-  e.loc.file = loc.file;
-  e.loc.line = static_cast<int>(loc.line);
-  e.loc.column = static_cast<int>(loc.col);
-  return e;
+std::optional<midend::IntType> typeOfExpr(const ir::Node* n) {
+  while (n && !n->type && n->kids.size() == 1)
+    n = n->kids.front();
+  return n ? midend::intTypeOf(n->type) : std::nullopt;
 }
 
-/// Signed overflow of one operator whose operand ranges are known.
-void checkOp(const ir::Node& op, const IntWalkState& state, Ctx& ctx) {
-  if (op.kind == ir::Node::Kind::Cast)
-    return;
-  const RangeResult r = evalInt(op, state.env);
-  if (!r.overflow)
-    return;
-  const std::string val = r.exact.toString();
-  const std::string sym = state.target.empty() ? "?" : state.target;
-
-  ctx.events.push_back(makeEvent(ctx, "overflow", sym, val, op.loc));
-  Defect d;
-  d.checker.id = "KGM-INT-001";
-  d.checker.name = "INTEGER_OVERFLOW";
-  d.taxonomy.cwe = {190};
-  d.taxonomy.standards = {{"CERT", {"INT33-C"}}, {"MISRA C++", {"0-1-1"}}, {"MISRA C", {"10.8"}}};
-  d.integrity = 3; // constant-range demonstration, no path conditions
-  d.impact = Impact::Medium;
-  d.location.file = op.loc.file;
-  d.location.line = static_cast<int>(op.loc.line);
-  d.location.column = static_cast<int>(op.loc.col);
-  d.function = ctx.fn->name;
-  d.events = ctx.events; // snapshot so far (return event appended later)
-  d.notes.push_back("demonstrable signed overflow: " + val);
-  ctx.defects.push_back(std::move(d));
+/// The first corner of the operand bounds whose result leaves `type`.
+std::optional<midend::IntRange> overflow(const std::string& op, const Bounds& a, const Bounds& b,
+                                         midend::IntType type) {
+  using Side = std::optional<long long>;
+  std::vector<std::pair<Side, Side>> corners;
+  if (op == "+")
+    corners = {{a.hi, b.hi}, {a.lo, b.lo}};
+  else if (op == "-")
+    corners = {{a.hi, b.lo}, {a.lo, b.hi}};
+  else
+    corners = {{a.hi, b.hi}, {a.lo, b.lo}, {a.lo, b.hi}, {a.hi, b.lo}};
+  for (const auto& [x, y] : corners) {
+    if (!x || !y)
+      continue;
+    const auto r = midend::rangeBinaryOp(op, midend::rangeOf(*x), midend::rangeOf(*y));
+    if (r.overflow || !midend::fitsType(r.range, type))
+      return r.range;
+  }
+  return std::nullopt;
 }
 
 } // namespace
 
-std::vector<Defect> IntOverflowChecker::analyzeFunction(const ir::Node& fn,
-                                                        AnalysisBudget& /*budget*/) {
-  Ctx ctx;
-  ctx.fn = &fn;
-  IntWalkHooks hooks;
-  hooks.onOperator = [&](const ir::Node& op, const IntWalkState& state) {
-    checkOp(op, state, ctx);
-  };
-  hooks.onAssign = [&](const std::string& name, const ir::SourceLocation& loc) {
-    ctx.events.push_back(makeEvent(ctx, "assign", name, "", loc));
-  };
-  walkIntRanges(fn, hooks);
+void IntOverflowChecker::onOperator(engine::Context& context, const engine::OperatorEvent& event) {
+  const ir::Node* n = event.node;
+  if (event.convertTo || !n || n->kids.empty())
+    return;
+  std::string op = n->opSpelling;
+  Bounds a = boundsOf(context, event.lhs), b;
+  std::optional<midend::IntType> type;
+  if (n->kind == K::Binary && n->kids.size() == 2) {
+    const bool compound = op == "+=" || op == "-=" || op == "*=";
+    if (compound) {
+      op.pop_back();
+      const auto ta = typeOfExpr(n->kids[0]), tb = typeOfExpr(n->kids[1]);
+      if (ta && tb)
+        type = midend::commonType(*ta, *tb);
+    } else if (op == "+" || op == "-" || op == "*") {
+      type = typeOfExpr(n);
+    }
+    b = boundsOf(context, event.rhs);
+  } else if (n->kind == K::Unary) {
+    const auto operand = typeOfExpr(n->kids.front());
+    if (operand)
+      type = midend::promoteType(*operand);
+    if (op == "++" || op == "--") {
+      op = op.substr(0, 1);
+      b = {1, 1};
+    } else if (op == "-") {
+      b = a;
+      a = {0, 0};
+    } else {
+      return;
+    }
+  }
+  if (!type || !type->isSigned || (op != "+" && op != "-" && op != "*"))
+    return;
+  const auto result = overflow(op, a, b, *type);
+  if (!result)
+    return;
 
-  // Defect events: the full walk trace (v0: path trace = the whole
-  // statement-order walk; per-defect truncation lands with fingerprints,
-  // T-50).
-  for (Defect& d : ctx.defects)
-    d.events = ctx.events;
-  return ctx.defects;
-}
-
-IntOverflowChecker::IntOverflowChecker() {
-  meta_.id = "KGM-INT-001";
-  meta_.name = "INTEGER_OVERFLOW";
-  meta_.kind = CheckerKind::Defect;
-  meta_.category = "int";
-  meta_.engine = EngineKind::Symbolic;
-  meta_.integrity = 3;
-  meta_.impact = Impact::Medium;
-  meta_.defaultEnabled = true;
+  engine::Context::Report r;
+  r.defect = defect(190, "INT33-C");
+  r.defect.taxonomy.standards.push_back({"MISRA C++", {"0-1-1"}});
+  r.defect.taxonomy.standards.push_back({"MISRA C", {"10.8"}});
+  r.defect.notes.push_back("demonstrable signed overflow: " + result->toString());
+  r.sink = n;
+  r.eventKind = "overflow";
+  r.symbol = context.targetName(*n);
+  if (r.symbol.empty())
+    r.symbol = "?";
+  r.value = result->toString();
+  r.decls = declsOf(*n);
+  context.report(std::move(r));
 }
 
 } // namespace kagami::checkers
