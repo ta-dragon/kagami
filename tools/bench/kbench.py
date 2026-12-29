@@ -126,7 +126,10 @@ def run_batch(kagami, root, work, index, cases, timeout, extra):
         return res
     with open(out, encoding="utf-8", errors="replace") as f:
         report = json.load(f)
-    owner = {os.path.normpath(f): c["id"] for c in cases for f in c["files"]}
+    owner = collections.defaultdict(list)
+    for c in cases:
+        for f in c["files"]:
+            owner[os.path.normpath(f)].append(c["id"])
     # A header belongs to the case whose directory holds it.
     dirs = {d: c["id"] for c in cases for d in c.get("dirs", [])}
     res = {c["id"]: {"defects": [], "seconds": seconds / len(cases)} for c in cases}
@@ -134,9 +137,8 @@ def run_batch(kagami, root, work, index, cases, timeout, extra):
         for d in fn.get("defects", []):
             path = d["location"]["file"]
             path = os.path.normpath(os.path.relpath(path, root) if os.path.isabs(path) else path)
-            case = owner.get(path) or next(
-                (i for p, i in dirs.items() if path.startswith(p + "/")), None)
-            if case:
+            case_ids = owner.get(path) or [i for p, i in dirs.items() if path.startswith(p + "/")]
+            for case in case_ids:
                 res[case]["defects"].append({
                     "checker": d["checker"]["name"], "cwe": d["taxonomy"]["cwe"],
                     "file": path, "line": d["location"]["line"], "function": d["function"],
