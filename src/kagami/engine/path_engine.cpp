@@ -508,7 +508,7 @@ void Engine::collect(State& st, const std::set<int>* live) {
 
   const auto observable = [&](const auto& self, SymId s, int depth) -> bool {
     const SymInfo& info = u_.sym(s);
-    if (syms.count(s) || info.constant)
+    if (syms.count(s))
       return true;
     if (!info.interned || info.args.empty() || depth > 6)
       return false;

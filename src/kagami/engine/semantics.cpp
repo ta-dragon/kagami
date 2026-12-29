@@ -462,7 +462,7 @@ bool Engine::isOpen(const State& st, const Value& v, bool high) const {
       return true;
   }
   return std::any_of(info.args.begin(), info.args.end(), [&](const Value& a) {
-    return a.isSym() && !u_.sym(a.id).constant && (isOpen(st, a, false) || isOpen(st, a, true));
+    return a.isSym() && (isOpen(st, a, false) || isOpen(st, a, true));
   });
 }
 

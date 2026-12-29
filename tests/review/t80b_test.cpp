@@ -228,3 +228,48 @@ KAGAMI_REVIEW_CASES(
 KAGAMI_REVIEW_CASES(T80bOverflowOnly,
                     Case{"overflow_is_not_truncation", "c", TRUNC, false,
                          "int f(int x){ if(x > 100000) return x * 100000; return x; }"});
+
+// sizeof of a complete type is a constant in conditions too.
+KAGAMI_REVIEW_CASES(
+    T80bSizeof,
+    Case{"loop_fills_array", "c", "UNINIT_ARRAY|UNINIT_SCALAR", false,
+         "int f(void){ char l[10]; for(int i=0;i<(int)(sizeof l/sizeof l[0]);i++) l[i]='-';\n"
+         "return l[0]; }"},
+    Case{"dead_branch", "c", "DIV_BY_ZERO", false,
+         "int f(void){ int z=0; if(sizeof(char) != 1) return 1/z; return 0; }"},
+    Case{"live_branch", "c", "DIV_BY_ZERO", true,
+         "int f(void){ int z=0; if(sizeof(char) == 1) return 1/z; return 0; }"},
+    Case{"loop_one_too_far", "c", OBO, true,
+         "void f(void){ int a[4]; for(unsigned long long i=0;i<=sizeof a/sizeof a[0];i++) a[i]=0; "
+         "}"},
+    Case{"index_at_count", "c", OBO "|" FWD, true,
+         "void f(void){ int a[4]; a[sizeof a/sizeof a[0]]=0; }"});
+
+// A function with a compile error may lack the statement that changes a value:
+// only what constants and declared arrays show is still claimed.
+#define GAP "{ unknown_t gap; } "
+KAGAMI_REVIEW_CASES(
+    T80bIncomplete,
+    Case{"overflow_of_variable", "c", OVF, false,
+         "int f(void){ int a=2147483647; " GAP "return a+1; }"},
+    Case{"shift_of_variable", "c", SHIFT, false, "int f(void){ int n=40; " GAP "return 1<<n; }"},
+    Case{"constant_shift", "c", SHIFT, true, "int f(void){ " GAP "return 1<<40; }"},
+    Case{"truncation_of_variable", "c", TRUNC, false,
+         "char f(void){ int a=300; " GAP "char c=a; return c; }"},
+    Case{"index_variable", "c", FWD, false,
+         "int f(void){ int a[4]={0}; int i=9; " GAP "return a[i]; }"},
+    Case{"constant_index", "c", FWD, true, "int f(void){ int a[4]={0}; " GAP "return a[9]; }"},
+    Case{"negative_variable", "c", BWD, false,
+         "int f(void){ int a[4]={0}; int i=-1; " GAP "return a[i]; }"},
+    Case{"heap_size", "c", FWD, false,
+         LIBC "void f(void){ char* p=malloc(4); " GAP "if(p) p[9]=0; free(p); }"},
+    Case{"library_length", "c", FWD, false,
+         LIBC "void f(void){ char d[4]; int n=9; " GAP "memset(d,0,n); }"},
+    Case{"library_constant", "c", FWD, true,
+         LIBC "void f(void){ char d[4]; " GAP "memset(d,0,9); }"},
+    Case{"deref", "c", FWD, false,
+         "int f(void){ int a[4]={0}; int* p=a+9; " GAP "return *p; }"},
+    Case{"compare_before_assign", "c", CMP, false,
+         "int f(void){ int* p; " GAP "if(p==0) return 1; p=0; return 0; }"},
+    Case{"error_elsewhere", "c", OVF, true,
+         "void g(void){ " GAP "}\nint f(void){ int a=2147483647; return a+1; }"});

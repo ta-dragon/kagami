@@ -108,8 +108,6 @@ Bounds bounds(const engine::Context& context, const Value& v, int depth) {
   if (!v.isSym() || depth > 6)
     return {};
   const engine::SymInfo& info = context.universe().sym(v.id);
-  if (info.constant)
-    return {info.constant, info.constant};
   if (info.pointer)
     return {};
   const auto facts = context.knownRange(v);
@@ -289,6 +287,20 @@ std::vector<int> declsOf(const ir::Node& node) {
   return out;
 }
 
+bool settled(const engine::Context& context, const ir::Node& value) {
+  return !context.incomplete() || declsOf(value).empty();
+}
+
+namespace {
+
+/// A declared array keeps its size whatever statements are missing.
+bool fixedSize(const engine::Context& context, const ir::Node* object) {
+  object = unwrap(object);
+  return !context.incomplete() || (object && object->type && object->type->arraySize);
+}
+
+} // namespace
+
 std::string textOf(const ir::Node* n) {
   n = unwrap(n);
   if (!n)
@@ -396,6 +408,8 @@ std::vector<Overrun> overruns(const engine::Context& context, const engine::Inde
   const ir::Node* index = n.kids[1];
   if (!pointeeSize(base) && pointeeSize(index))
     std::swap(base, index);
+  if (!fixedSize(context, base) || !index || !settled(context, *index))
+    return out;
   const long long size = n.type->sizeBytes;
   const auto target = targetOf(context, event.pointer, size);
   if (!target || (target->element && target->element != size && !target->offset.exact()))
@@ -447,6 +461,8 @@ std::vector<Overrun> overruns(const engine::Context& context, const engine::Inde
 
 std::vector<Overrun> overruns(const engine::Context& context, const engine::DerefEvent& event) {
   std::vector<Overrun> out;
+  if (context.incomplete()) // where a pointer points is path state
+    return out;
   const ir::Node* n = event.node;
   // `p[i]` comes as an IndexEvent; a member access has no size of its own.
   if (!n || n->kind != K::Unary || n->opSpelling != "*" || !n->type || !n->type->sizeBytes ||
@@ -494,6 +510,8 @@ std::vector<Overrun> overruns(const engine::Context& context, const engine::Call
     // Byte offsets are only known through byte pointers and whole objects.
     if (!target)
       return;
+    if (!fixedSize(context, argument(pointer)))
+      return;
     Overrun what;
     what.node = event.node;
     what.cause = argument(pointer);
@@ -506,6 +524,10 @@ std::vector<Overrun> overruns(const engine::Context& context, const engine::Call
   for (const Use& u : uses) {
     if (u.pointer >= args || static_cast<size_t>(u.count) >= args ||
         (u.times >= 0 && static_cast<size_t>(u.times) >= args))
+      continue;
+    const ir::Node* amount = argument(u.count);
+    const ir::Node* times = u.times >= 0 ? argument(u.times) : nullptr;
+    if ((amount && !settled(context, *amount)) || (times && !settled(context, *times)))
       continue;
     Bounds length = boundsOf(context, event.args[u.count]);
     if (u.times >= 0)

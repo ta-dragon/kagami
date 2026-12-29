@@ -29,6 +29,10 @@ Bounds multiply(const Bounds& a, const Bounds& b);
 /// Variables `node` reads, for the event trace.
 std::vector<int> declsOf(const ir::Node& node);
 
+/// False when a claim about `value` may rest on a statement the function lost
+/// to a compile error: only what involves no variable stays certain.
+bool settled(const engine::Context& context, const ir::Node& value);
+
 /// Where a pointer points inside an object of known size.
 struct Target {
   Bounds offset;                      ///< bytes from the start of the object

@@ -15,6 +15,8 @@ void ShiftProblemChecker::onOperator(engine::Context& context, const engine::Ope
   const ir::Node* n = event.node;
   if (event.convertTo || !n || n->kind != ir::Node::Kind::Binary || n->kids.size() != 2)
     return;
+  if (!settled(context, *event.node))
+    return;
   const std::string& op = n->opSpelling;
   if (op != "<<" && op != ">>" && op != "<<=" && op != ">>=")
     return;

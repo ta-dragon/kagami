@@ -137,8 +137,6 @@ struct SymInfo {
   /// A pure operation: the same operands give this symbol again.
   bool interned = false;
   RegionId region = 0; ///< object pointed to (0: not created yet)
-  /// A sizeof: its value, which conditions deliberately do not use.
-  std::optional<long long> constant;
   /// Result of a call or allocation: the node, and the symbol itself; pointer
   /// arithmetic on it keeps the symbol here.
   const ir::Node* source = nullptr;

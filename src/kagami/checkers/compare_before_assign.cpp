@@ -77,7 +77,7 @@ const ir::Node* declaration(const ir::Node& n, int decl) {
 
 void CompareBeforeAssignChecker::onUninitRead(engine::Context& context,
                                               const engine::UninitEvent& event) {
-  if (!event.node || event.node->kind != K::DeclRef)
+  if (context.incomplete() || !event.node || event.node->kind != K::DeclRef)
     return;
   const ir::Node* test = testOf(context.function(), event.node);
   if (!test)

@@ -544,12 +544,9 @@ Outs Engine::eval(State st, const ir::Node* n) {
                  Value::integer(*v, midend::intTypeOf(*n).value_or(IntType{8, true, false})));
     return one(std::move(st), fresh("(char)", n->type));
   case K::SizeOf:
-    if (n->sizeValue) {
-      const auto t = midend::intTypeOf(n->type);
-      const Value v = Value::sym(u_.intern("sizeof " + std::to_string(*n->sizeValue), {}, t));
-      u_.sym(v.id).constant = *n->sizeValue;
-      return one(std::move(st), v);
-    }
+    if (n->sizeValue)
+      return one(std::move(st), Value::integer(*n->sizeValue, midend::intTypeOf(*n).value_or(
+                                                                  IntType{64, false, false})));
     return one(std::move(st), fresh(exprText(n), n->type));
   case K::FloatingLiteral:
   case K::ImplicitValueInit:

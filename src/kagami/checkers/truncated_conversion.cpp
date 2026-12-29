@@ -17,6 +17,8 @@ void TruncatedConversionChecker::onOperator(engine::Context& context,
   const auto target = midend::intTypeOf(event.convertTo);
   if (!n || !target || !target->isSigned || target->isBool || target->width >= 64)
     return;
+  if (!settled(context, *event.node))
+    return;
   const Bounds v = boundsOf(context, event.lhs);
   const midend::IntRange range = midend::typeRange(*target);
   const bool explicitCast = n->kind == ir::Node::Kind::Cast;

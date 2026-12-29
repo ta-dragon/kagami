@@ -58,6 +58,8 @@ void IntOverflowChecker::onOperator(engine::Context& context, const engine::Oper
   const ir::Node* n = event.node;
   if (event.convertTo || !n || n->kids.empty())
     return;
+  if (!settled(context, *event.node))
+    return;
   std::string op = n->opSpelling;
   if (isComparison(op))
     return;
