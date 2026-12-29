@@ -52,6 +52,10 @@ python3 tools/bench/kbench.py score --root ~/kagami-bench/castle --out ~/kagami-
   the reports on cJSON and zlib. `kbench.py score --list N --filter CWE416` lists
   missed cases and wrong reports of the tune half; `run --filter CWE416 --split tune`
   analyses only those.
+- Benchmark runs of all checkouts share one lock and use `BENCH_JOBS` (10) each, so
+  they queue instead of slowing each other down. The default Juliet sample is 4,000
+  cases; use `SAMPLE=12000` once, for the final before/after numbers. Results of the
+  same sources are reused, so the baseline needs no run of its own.
 - Tests go to `tests/bench/t<task>_test.cpp`, with self-written code: for every new
   detection one test that it is reported and one that the corrected code is silent.
 - CI checks the format: run `clang-format -i` (23.1, `C:\Program Files\LLVM\bin`) on
