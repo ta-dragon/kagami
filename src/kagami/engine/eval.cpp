@@ -13,6 +13,7 @@ using midend::IntType;
 namespace {
 
 constexpr IntType kInt{32, true, false};
+constexpr int kPointerOfUnion = -3;
 
 template <class T> void append(std::vector<T>& to, std::vector<T>&& from) {
   to.insert(to.end(), std::make_move_iterator(from.begin()), std::make_move_iterator(from.end()));
@@ -387,6 +388,9 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
       if (record && isPointerType(record))
         record = record->pointee;
       p.unionMember = record && record->isUnion;
+      // The pointer members of a union are one pointer under several names.
+      if (p.unionMember && p.region && isPointerType(p.type))
+        p.region = u_.region(RegionKind::Field, object, kPointerOfUnion);
       out.push_back({std::move(s), std::move(p)});
     };
     if (!base || base->name == "CXXThisExpr") {
@@ -1117,12 +1121,11 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   const std::string name = callee ? callee->name : std::string();
   const bool function = callee && callee->kind == K::DeclRef && callee->type &&
                         callee->type->canonicalKind == ir::Type::Kind::Function;
-  const FunctionModel* model =
-      function || name == "__builtin_alloca" ? findModel(name) : nullptr;
+  const FunctionModel* model = function || name == "__builtin_alloca" ? findModel(name) : nullptr;
   // A function of the program that shares a name with a system call.
-  if (model && ((model->usesHandle && !args.empty() && isPointerValue(args[0])) ||
-                (model->handle && model->allocates != Family::None &&
-                 !midend::intTypeOf(call->type))))
+  if (model &&
+      ((model->usesHandle && !args.empty() && isPointerValue(args[0])) ||
+       (model->handle && model->allocates != Family::None && !midend::intTypeOf(call->type))))
     model = nullptr;
   const auto done = [&](State&& s, const Value& v) {
     out.push_back({std::move(s), v});
@@ -1196,9 +1199,9 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
       if (name == "fdopen" && !args.empty())
         escape(st, args[0]);
       // mmap and alloca do not return null.
-      const Value v = allocate(st, call, model->allocates,
-                               model->allocates == Family::Mapping ||
-                                   model->allocates == Family::Stack);
+      const Value v =
+          allocate(st, call, model->allocates,
+                   model->allocates == Family::Mapping || model->allocates == Family::Stack);
       if (name == "malloc" && args.size() == 1)
         noteSize(st, v, args[0], Value::integer(1, kInt));
       else if (name == "calloc" && args.size() == 2)
