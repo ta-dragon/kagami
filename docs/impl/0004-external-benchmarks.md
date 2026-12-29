@@ -66,5 +66,5 @@ python3 tools/bench/kbench.py score --root ~/kagami-bench/castle --out ~/kagami-
 | Juliet, 12,000 of 64,098 cases | 8.5% (496/5843) | 1.8% (105/5843) | 7.3% (447/6157) | 1.5% (95/6157) |
 
 The denominators hold all CWEs of the suites, also those without a checker.
-cJSON: 4 reports; zlib: 127 (57 UNUSED_FUNCTION, 35 UNUSED_VARIABLE, 28 DEAD_CODE,
+cJSON: 1 report; zlib: 127 (57 UNUSED_FUNCTION, 35 UNUSED_VARIABLE, 28 DEAD_CODE,
 7 NULL_RETURNS).
