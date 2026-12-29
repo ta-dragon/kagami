@@ -78,6 +78,7 @@ add_library(kagami_core STATIC
   kagami/engine/path_engine.cpp
   kagami/engine/summary.cpp
   kagami/engine/semantics.cpp
+  kagami/engine/taint.cpp
   kagami/engine/trace.cpp
   kagami/ir/ir.cpp
   kagami/ir/ir_dump.cpp

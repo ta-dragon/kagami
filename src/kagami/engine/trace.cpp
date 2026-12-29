@@ -203,6 +203,11 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
       d.symbol = e.text;
       d.value = tokens_.count(e.region) ? tokens_[e.region] : "";
       break;
+    case PathEvent::Kind::Source:
+    case PathEvent::Kind::Flow:
+      d.kind = e.kind == PathEvent::Kind::Source ? "source" : "flow";
+      d.symbol = nameOf(e.target);
+      break;
     case PathEvent::Kind::Decl:
       d.kind = "decl";
       d.symbol = nameOf(e.target);
@@ -235,6 +240,17 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
     }
   }
 
+  // Input that no kept step shows: a returned pointer, or a parameter of main.
+  if (r.origin && std::none_of(out.begin(), out.end(), [&](const analysis::DefectEvent& e) {
+        return e.kind == "source";
+      })) {
+    analysis::DefectEvent d;
+    d.kind = "source";
+    d.symbol = r.origin->kind == K::Call && !r.origin->kids.empty() ? exprText(r.origin->kids[0])
+                                                                    : exprText(r.origin);
+    d.loc = location(r.origin);
+    out.insert(out.begin(), std::move(d));
+  }
   out.insert(out.begin(), r.before.begin(), r.before.end());
 
   analysis::DefectEvent sink;

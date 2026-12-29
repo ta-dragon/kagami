@@ -1569,6 +1569,8 @@ class Lowering {
       CXCursor ref = clang_getCursorReferenced(c);
       if (clang_getCursorKind(ref) == CXCursor_FieldDecl)
         n->name = cxstr(clang_getCursorSpelling(ref));
+      else if (clang_getCursorKind(ref) == CXCursor_CXXMethod)
+        n->method = cxstr(clang_getCursorSpelling(ref));
       n->declId = declIdOf(ref);
       noteNoReturn(ref, n->declId);
       refs_.push_back(n);

@@ -215,6 +215,7 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
   const RegionId region = u_.region(RegionKind::Local, 0, decl);
   havoc(st, region);
   st.objects.erase(region);
+  st.taint.text.eraseIf([&](const auto& item) { return u_.within(item.first, region); });
   eraseValue(st.fresh, decl);
   const bool aggregate = isRecordType(var->type) || isArrayType(var->type);
   const ir::Type* element = var->type;
@@ -240,8 +241,11 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
       if (const ir::Node* s = strip(k); s && s->kind == K::Call && s->kids.empty())
         continue;
       std::vector<State> sized;
-      for (Out& o : eval(st, k))
+      for (Out& o : eval(st, k)) {
+        if (isArrayType(var->type) && intTypeOfValue(o.value))
+          emit(o.state, &Hooks::onSize, SizeEvent{var, k, o.value});
         sized.push_back(std::move(o.state));
+      }
       if (!sized.empty())
         st = std::move(sized.front());
     }
@@ -275,6 +279,7 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
     if (aggregate && o.value.kind != Value::Kind::Aggregate) {
       escape(o.state, o.value); // unknown contents, but written
       havoc(o.state, region);
+      taintInit(o.state, region, o.value);
     } else {
       assign(o.state, target, o.value, var, init, false);
     }
@@ -548,7 +553,11 @@ Outs Engine::eval(State st, const ir::Node* n) {
       return one(std::move(st), Value::integer(*n->sizeValue, midend::intTypeOf(*n).value_or(
                                                                   IntType{64, false, false})));
     return one(std::move(st), fresh(exprText(n), n->type));
-  case K::FloatingLiteral:
+  case K::FloatingLiteral: {
+    const Value v = fresh(exprText(n), n->type);
+    u_.sym(v.id).source = n; // tells a zero literal
+    return one(std::move(st), v);
+  }
   case K::ImplicitValueInit:
     return one(std::move(st), fresh(exprText(n), n->type));
   case K::NullLiteral:
@@ -569,7 +578,10 @@ Outs Engine::eval(State st, const ir::Node* n) {
     return loadFrom(place(std::move(st), n, true));
   }
   case K::MemberRef:
+    return loadFrom(place(std::move(st), n, true));
   case K::ArraySubscript:
+    if (!st.taint.text.empty() && n->kids.size() == 2 && isClassTable(n->kids.front()))
+      return classTest(std::move(st), n);
     return loadFrom(place(std::move(st), n, true));
   case K::Unary:
     return evalUnary(std::move(st), n);
@@ -637,6 +649,7 @@ Outs Engine::eval(State st, const ir::Node* n) {
   case K::Construct: {
     // Every element may keep its operand, not only the last one.
     out.push_back({std::move(st), Value{}});
+    std::vector<Value> parts; // of the last path: where tainted data may sit
     for (const ir::Node* k : n->kids) {
       Outs next;
       for (Out& o : out) {
@@ -647,11 +660,14 @@ Outs Engine::eval(State st, const ir::Node* n) {
       }
       out = std::move(next);
       cap(out);
+      if (!out.empty())
+        parts.push_back(out.back().value);
     }
     for (Out& o : out) {
       if (n->kind == K::Construct)
         clobber(o.state);
       o.value = fresh("(object)", n->type);
+      taintBuilt(o.state, o.value, parts);
     }
     return out;
   }
@@ -840,15 +856,17 @@ void Engine::pointerArith(const State& st, const ir::Node* n, const ir::Node* ex
 /// Reports through the hook. A certain trap does not end the path, so that
 /// every such division is reported; afterwards an unknown divisor is nonzero.
 void Engine::divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d) {
-  if (!midend::intTypeOf(n->type))
+  const bool floating = isFloatType(n->type);
+  if (!floating && !midend::intTypeOf(n->type))
     return;
   DivideEvent e;
   e.node = n;
   e.divisor = d;
   e.name = exprText(divisorExpr);
   declRefs(divisorExpr, e.decls);
+  e.floating = floating;
   emit(st, &Hooks::onDivide, e);
-  if (d.isSym())
+  if (d.isSym() && !floating)
     exclude(st, d, 0); // the program survived it
 }
 
@@ -1050,6 +1068,7 @@ Outs Engine::evalOperatorCall(State st, const ir::Node* n, const ir::Node* op) {
 
   std::vector<State> states;
   states.push_back(std::move(st));
+  std::vector<Value> values; // of the last path, for taint
   for (size_t i = 0; i < operands.size(); ++i) {
     const ir::Type* param =
         type && i >= object && i - object < params ? type->paramTypes[i - object] : nullptr;
@@ -1059,10 +1078,14 @@ Outs Engine::evalOperatorCall(State st, const ir::Node* n, const ir::Node* op) {
       if (written) {
         for (PlaceOut& p : place(std::move(s), operands[i], true)) {
           handOver(p.state, p.place.region);
+          if (values.size() == i)
+            values.push_back(p.place.region ? Value::address(p.place.region) : Value{});
           next.push_back(std::move(p.state));
         }
       } else {
         for (Out& o : eval(std::move(s), operands[i])) {
+          if (values.size() == i)
+            values.push_back(o.value);
           if (!isConstTarget(param))
             escape(o.state, o.value);
           next.push_back(std::move(o.state));
@@ -1081,6 +1104,7 @@ Outs Engine::evalOperatorCall(State st, const ir::Node* n, const ir::Node* op) {
   for (State& s : states) {
     clobber(s);
     const Value v = fresh(op->name, n->type);
+    taintOperator(s, n, op->name, operands, values, v);
     out.push_back({std::move(s), v});
   }
   return out;
@@ -1088,6 +1112,29 @@ Outs Engine::evalOperatorCall(State st, const ir::Node* n, const ir::Node* op) {
 
 Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
                        std::vector<Value> args, const std::vector<Place>& refs) {
+  // Member functions and constructors are sinks of tainted data too.
+  if (callee && callee->kind == K::MemberRef && !callee->method.empty()) {
+    emit(st, &Hooks::onCall, CallEvent{call, "." + callee->method, args});
+  } else if (!callee && call->type) {
+    emit(st, &Hooks::onCall, CallEvent{call, "new:" + call->type->spelling, args});
+  }
+  const std::string name = callee ? callee->name : std::string();
+  if (callee && callee->kind == K::DeclRef && !name.empty() && callee->type &&
+      callee->type->canonicalKind == ir::Type::Kind::Function && !callee->isNoReturn) {
+    if (const FunctionModel* model = findModel(name); !model || !model->noReturn)
+      emit(st, &Hooks::onCall, CallEvent{call, name, args});
+  }
+  const TaintPlan plan = taintBefore(st, call, callee, name, args);
+  Outs out = applyEffects(std::move(st), call, callee, std::move(args), refs);
+  if (!plan.steps.empty()) {
+    for (Out& o : out)
+      taintAfter(o.state, plan, o.value);
+  }
+  return out;
+}
+
+Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee,
+                          std::vector<Value> args, const std::vector<Place>& refs) {
   Outs out;
   const ir::Type* type = functionType(callee);
   const std::string name = callee ? callee->name : std::string();
@@ -1114,8 +1161,6 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   };
   if ((model && model->noReturn) || (callee && callee->isNoReturn))
     return out; // the path ends here
-  if (function)
-    emit(st, &Hooks::onCall, CallEvent{call, name, args});
 
   if (function && options_.inlineCallees && inlineDepth_ == 0 && !model) {
     const auto it = options_.inlineCallees->find(name);
@@ -1283,6 +1328,8 @@ Outs Engine::evalNew(State st, const ir::Node* n) {
       out.push_back({std::move(p.state), where});
       continue;
     }
+    if (n->isArrayForm && !p.values.empty() && intTypeOfValue(p.values.front()))
+      emit(p.state, &Hooks::onSize, SizeEvent{n, n->kids.front(), p.values.front()});
     bool shared = false;
     for (const Value& v : p.values) {
       shared = shared || isPointerValue(v);

@@ -20,7 +20,7 @@ using NodeSet = std::unordered_set<const ir::Node*>;
 
 /// One step recorded on a path; the chain is a tree in an arena.
 struct PathEvent {
-  enum class Kind { Assign, Alloc, Branch, Free, Escape, Havoc, Decl };
+  enum class Kind { Assign, Alloc, Branch, Free, Escape, Havoc, Decl, Source, Flow };
   Kind kind = Kind::Assign;
   const ir::Node* node = nullptr; ///< where it happened
   const ir::Node* stmt = nullptr; ///< Branch: the controlling statement
@@ -61,6 +61,19 @@ using Conds = std::vector<CondOut>;
 
 enum class CmpOp { Eq = 0, Lt = 1, Le = 2 };
 
+/// What a call does to taint, worked out from the state before it (taint.cpp).
+struct TaintStep {
+  enum class Op { Set, Add, Clear, Remember, Result, ResultText };
+  Op op = Op::Set;
+  Value to; ///< the pointer whose memory changes
+  Taint taint;
+  std::vector<int> toDecls, fromDecls; ///< for the trace
+};
+struct TaintPlan {
+  const ir::Node* call = nullptr;
+  std::vector<TaintStep> steps;
+};
+
 /// What the whole exploration saw of one `if` condition.
 struct ConditionLog {
   bool sawTrue = false, sawFalse = false;
@@ -89,6 +102,8 @@ struct Frame {
 bool isAssignOp(const std::string& op);
 bool isComparisonOp(const std::string& op);
 const ir::Node* strip(const ir::Node* n);
+/// `*__ctype_b_loc()`, what glibc's isalnum and friends index.
+bool isClassTable(const ir::Node* n);
 /// `++x` / `--x`, as opposed to `x++` / `x--`.
 bool isPrefix(const ir::Node& unary);
 std::string exprText(const ir::Node* n);
@@ -153,7 +168,11 @@ class Engine {
   Outs evalUnread(State st, const ir::Node* arg);
   Outs applyCall(State st, const ir::Node* call, const ir::Node* callee, std::vector<Value> args,
                  const std::vector<Place>& refs);
+  /// The call's effects apart from taint.
+  Outs applyEffects(State st, const ir::Node* call, const ir::Node* callee, std::vector<Value> args,
+                    const std::vector<Place>& refs);
   Outs evalNew(State st, const ir::Node* n);
+  Outs classTest(State st, const ir::Node* n);
   Outs evalDelete(State st, const ir::Node* n);
   Outs inlineCall(State st, const ir::Node& callee, const std::vector<Value>& args);
   Outs havocExpression(State st, const ir::Node* n);
@@ -210,6 +229,30 @@ class Engine {
   void forgetRegionReferences(State& st, RegionId region);
   void noteExtent(RegionId array, const ir::Type* type);
   void noteSize(State& st, const Value& block, const Value& count, const Value& element);
+
+  // --- taint (taint.cpp) ----------------------------------------------------
+  std::optional<Taint> valueTaint(const State& st, const Value& v, int depth = 0) const;
+  const Taint* regionTaint(const State& st, RegionId region) const;
+  std::optional<Taint> textTaint(const State& st, const Value& pointer, int depth = 0) const;
+  RegionId textRegion(const Value& pointer);
+  std::uint32_t capacityOf(const Value& pointer);
+  void taintText(State& st, const Value& pointer, const Taint& taint);
+  void untaintText(State& st, const Value& pointer);
+  void markText(State& st, const Value& pointer, std::uint16_t flags);
+  void markValue(State& st, const Value& v, std::uint16_t flags, int depth);
+  void taintEntry(State& st);
+  void taintRead(State& st, RegionId region, const Value& v, const ir::Type* type);
+  void taintWrite(State& st, const Place& p, const Value& v);
+  void taintInit(State& st, RegionId region, const Value& v);
+  void taintBuilt(State& st, const Value& object, const std::vector<Value>& parts);
+  void checkedText(State& st, const Value& x, const Value& other, bool equal);
+  void taintChecked(State& st, CmpOp op, const Value& a, const Value& b, bool truth);
+  TaintPlan taintBefore(const State& st, const ir::Node* call, const ir::Node* callee,
+                        const std::string& name, const std::vector<Value>& args);
+  void taintAfter(State& st, const TaintPlan& plan, const Value& result);
+  void taintOperator(State& st, const ir::Node* n, const std::string& name,
+                     const std::vector<const ir::Node*>& operands, const std::vector<Value>& values,
+                     const Value& result);
 
   // --- reports (trace.cpp) --------------------------------------------------
   void record(State& st, PathEvent e);

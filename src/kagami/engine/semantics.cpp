@@ -185,8 +185,23 @@ Value Engine::convert(State& st, Value v, const ir::Type* type) {
       return v.bits == 0 ? Value::null() : fresh("(int→pointer)", type);
     return v;
   }
-  if (isFloatType(type))
-    return v.kind == Value::Kind::Sym || v.kind == Value::Kind::Int ? fresh("(double)", type) : v;
+  if (isFloatType(type)) {
+    if (v.kind == Value::Kind::Sym) {
+      const SymInfo& info = u_.sym(v.id);
+      const bool zero = info.source && info.source->floatValue == 0.0;
+      const auto taint = valueTaint(st, v);
+      // A number that is followed keeps its identity between floating types.
+      if (zero || (taint && !info.type))
+        return v;
+      const Value out = fresh("(double)", type);
+      if (taint) {
+        st.taint.values[out.id] = *taint;
+        st.taint.values[out.id].alias = v.id;
+      }
+      return out;
+    }
+    return v.kind == Value::Kind::Int ? fresh("(double)", type) : v;
+  }
   const auto t = midend::intTypeOf(type);
   if (!t)
     return v;
@@ -614,7 +629,10 @@ bool Engine::assume(State& st, const std::string& op, const Value& a, const Valu
   const bool wanted = op == "!=" ? !truth : truth;
   if (auto known = decide(st, base, x, y))
     return *known == wanted;
-  return assumeBase(st, base, x, y, wanted);
+  if (!assumeBase(st, base, x, y, wanted))
+    return false;
+  taintChecked(st, base, x, y, wanted);
+  return true;
 }
 
 bool Engine::assumeTruth(State& st, const Value& v, bool truth) {
@@ -630,7 +648,10 @@ bool Engine::assumeTruth(State& st, const Value& v, bool truth) {
       return false;
     return truth ? setNonNull(st, v) : setNull(st, v);
   }
-  return truth ? setNonNull(st, v) : setNull(st, v);
+  if (!(truth ? setNonNull(st, v) : setNull(st, v)))
+    return false;
+  taintChecked(st, CmpOp::Eq, v, zeroFor(v), !truth);
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -678,14 +699,18 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
     return v;
   }
   // Which element is read at an unknown index is not known either.
-  if (u_.get(p.region).weak)
-    return fresh(p.name, p.type);
+  if (u_.get(p.region).weak) {
+    const Value v = fresh(p.name, p.type);
+    taintRead(st, p.region, v, p.type);
+    return v;
+  }
   if (const Value* v = st.store.find(p.region)) {
     if (v->kind != Value::Kind::Uninit)
       return *v;
   } else if (!unwritten(st, p.region)) {
     const Value v = fresh(p.name, p.type);
     st.store[p.region] = v;
+    taintRead(st, p.region, v, p.type);
     return v;
   }
   // Reading a freed block is USE_AFTER_FREE, whatever it held.
@@ -703,6 +728,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   }
   const Value v = fresh(name, p.type);
   st.store[p.region] = v; // reported once per path
+  taintRead(st, p.region, v, p.type);
   return v;
 }
 
@@ -762,6 +788,9 @@ void Engine::escape(State& st, const Value& v) {
 /// Unknown code ran or an unknown address was written.
 void Engine::clobber(State& st) {
   st.store.eraseIf([&](const auto& item) { return !isPrivate(st, item.first); });
+  st.taint.text.eraseIf([&](const auto& item) {
+    return item.first && u_.rootKind(item.first) == RegionKind::Global;
+  });
 }
 
 void Engine::havoc(State& st, RegionId region) {
@@ -784,6 +813,7 @@ void Engine::store(State& st, const Place& p, Value v) {
     return;
   }
   const Region target = u_.get(p.region);
+  taintWrite(st, p, v);
   if (p.unionMember)
     havoc(st, target.parent); // the other members share the bytes
   if (!isPrivate(st, p.region)) {
