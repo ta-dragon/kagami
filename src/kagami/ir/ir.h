@@ -188,6 +188,7 @@ struct Node {
   std::string stringValue;
   bool isLineNumber = false; ///< IntegerLiteral from __LINE__ (moves with edits)
   int refId = -1;            ///< DeclRef target node id (-1 = unresolved)
+  long long fieldOffset = -1; ///< MemberRef: offset of the field in bytes (-1 = unknown)
   bool isImplicit = false;   ///< Implicit cast, etc.
   bool isEntry = false;      ///< Function: known program entry point
   bool isExported = false;   ///< Function: external/public reachability root

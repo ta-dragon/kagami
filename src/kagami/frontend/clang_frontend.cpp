@@ -1555,8 +1555,17 @@ class Lowering {
       auto* n = mk(K::MemberRef, c);
       n->type = lowerType(clang_getCursorType(c));
       CXCursor ref = clang_getCursorReferenced(c);
-      if (clang_getCursorKind(ref) == CXCursor_FieldDecl)
+      if (clang_getCursorKind(ref) == CXCursor_FieldDecl) {
         n->name = cxstr(clang_getCursorSpelling(ref));
+        const CXType record = clang_getCursorType(clang_getCursorSemanticParent(ref));
+        // Error and dependent records have no layout.
+        if (record.kind != CXType_Invalid && record.kind != CXType_Unexposed &&
+            !clang_Cursor_isBitField(ref)) {
+          const long long bits = clang_Cursor_getOffsetOfField(ref);
+          if (bits >= 0)
+            n->fieldOffset = bits / 8;
+        }
+      }
       n->declId = declIdOf(ref);
       noteNoReturn(ref, n->declId);
       refs_.push_back(n);

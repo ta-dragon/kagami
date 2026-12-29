@@ -119,6 +119,17 @@ void Engine::collectDeclarations(const ir::Node& fn) {
       if (target && target->kind == K::DeclRef)
         addressTaken_.insert(target->declId);
     }
+    if (((n.kind == K::Binary && isAssignOp(n.opSpelling)) ||
+         (n.kind == K::Unary && (n.opSpelling == "++" || n.opSpelling == "--"))) &&
+        !n.kids.empty()) {
+      // `s[i].x = v` writes `s[i]` too; `p->x = v` does not write `p`.
+      for (const ir::Node* t = strip(n.kids.front()); t;) {
+        written_.insert(t);
+        if (t->kind != K::MemberRef || t->kids.empty() || isPointerType(typeOf(t->kids.front())))
+          break;
+        t = strip(t->kids.front());
+      }
+    }
     // Allocation sites are numbered in source order.
     bool file = false, allocates = n.kind == K::New;
     if (n.kind == K::Call && !n.kids.empty()) {
@@ -453,6 +464,10 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
     const Region root = u_.get(u_.rootOf(r));
     return memory || (root.kind == RegionKind::Local && written.count(root.key));
   });
+  st.strings.eraseIf([&](const auto& item) {
+    const Region root = u_.get(u_.rootOf(item.first));
+    return memory || (root.kind == RegionKind::Local && written.count(root.key));
+  });
   st.relations.clear();
   st.fresh.clear();
 }
@@ -491,6 +506,10 @@ void Engine::collect(State& st, const std::set<int>* live) {
       markValue(object.size->second);
     }
   }
+  for (const auto& [region, text] : st.strings) {
+    if (roots.count(u_.rootOf(region)))
+      markValue(text.length);
+  }
   while (!todo.empty()) {
     const RegionId root = todo.back();
     todo.pop_back();
@@ -505,6 +524,7 @@ void Engine::collect(State& st, const std::set<int>* live) {
     return u_.get(item.first).kind == RegionKind::Pointee && !roots.count(item.first);
   });
   st.reallocs.eraseIf([&](const auto& item) { return !syms.count(item.first); });
+  st.strings.eraseIf([&](const auto& item) { return !roots.count(u_.rootOf(item.first)); });
 
   const auto observable = [&](const auto& self, SymId s, int depth) -> bool {
     const SymInfo& info = u_.sym(s);
@@ -683,6 +703,15 @@ std::string Engine::fingerprint(const State& st) const {
     d.key.put(static_cast<std::uint64_t>(r.op) * 2 + (r.truth ? 1 : 0));
     d.value(r.a);
     d.value(r.b);
+  }
+  d.key.bytes += '|';
+  for (const auto& [r, text] : st.strings) {
+    d.region(r);
+    d.key.put(static_cast<std::uint64_t>(text.width));
+    d.key.put(static_cast<std::uint64_t>(text.nonzero));
+    d.key.put(text.end ? static_cast<std::uint64_t>(*text.end) + 1 : 0);
+    d.key.put((text.restUnset ? 1u : 0u) | (text.limit ? 2u : 0u));
+    d.value(text.length);
   }
   d.key.bytes += '|';
   for (RegionId r : st.uninit)

@@ -21,9 +21,45 @@ struct FunctionModel {
   bool mayReturnNull = false;  ///< the result may be null (allocations: always)
   bool handle = false;         ///< works on an integer descriptor (open, close)
   int stream = -1;             ///< argument that must be a valid stream
+  bool stackBlock = false;     ///< alloca: a new object nothing releases
 };
 
 /// nullptr for a function the engine knows nothing about.
 const FunctionModel* findModel(const std::string& name);
+
+/// Which memory a library call reads and writes, and how much of it.
+enum class Transfer {
+  Copy,       ///< memcpy: writes and reads `count`
+  Fill,       ///< memset: writes `count` of `src` (bzero: zeros)
+  Compare,    ///< memcmp: reads `count` of both
+  StrCopy,    ///< strcpy: writes the string `src` and its terminator
+  StrNCopy,   ///< strncpy: writes exactly `count`, reads at most that
+  StrCat,     ///< strcat: appends the string `src`
+  StrNCat,    ///< strncat: appends at most `count` of it
+  StrLCopy,   ///< strlcpy: writes at most `count`
+  StrLCat,    ///< strlcat: appends within `count` in all
+  Format,     ///< sprintf: `src` is the format
+  FormatN,    ///< snprintf: writes at most `count`
+  Gets,       ///< no bound at all
+  Line,       ///< fgets: writes at most `count`
+  Read,       ///< read, recv: writes at most `count`
+  Write,      ///< write, send: reads `count`
+  ReadItems,  ///< fread: writes at most `count` * `times`
+  WriteItems, ///< fwrite: reads `count` * `times`
+  Scan,       ///< scanf: `src` is the format
+  Length,     ///< strlen: reads the string `src`
+  Strings,    ///< reads the strings `src` and `dst`
+  Print,      ///< printf: `src` is the format
+  Duplicate,  ///< strdup: copies the string `src`
+};
+
+struct TransferModel {
+  Transfer op = Transfer::Copy;
+  int dst = -1, src = -1, count = -1, times = -1; ///< argument indices
+  bool wide = false; ///< characters are wchar_t: `count` counts them
+};
+
+/// nullptr for a function that transfers nothing known.
+const TransferModel* findTransfer(const std::string& name);
 
 } // namespace kagami::engine

@@ -50,6 +50,8 @@ add_library(kagami_core STATIC
   kagami/checkers/double_free.cpp
   kagami/checkers/forward_buffer_overflow.cpp
   kagami/checkers/backward_buffer_overflow.cpp
+  kagami/checkers/buffer_access.cpp
+  kagami/checkers/buffer_contract.cpp
   kagami/checkers/compare_before_assign.cpp
   kagami/checkers/dead_code.cpp
   kagami/checkers/dead_error_check.cpp
@@ -72,12 +74,15 @@ add_library(kagami_core STATIC
   kagami/checkers/unused_function.cpp
   kagami/checkers/unused_variable.cpp
   kagami/checkers/use_after_free.cpp
+  kagami/engine/bounds.cpp
+  kagami/engine/buffers.cpp
   kagami/engine/eval.cpp
   kagami/engine/executor.cpp
   kagami/engine/models.cpp
   kagami/engine/path_engine.cpp
   kagami/engine/summary.cpp
   kagami/engine/semantics.cpp
+  kagami/engine/strings.cpp
   kagami/engine/trace.cpp
   kagami/ir/ir.cpp
   kagami/ir/ir_dump.cpp
