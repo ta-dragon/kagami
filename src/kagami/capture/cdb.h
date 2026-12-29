@@ -1,34 +1,38 @@
-// src/kagami/capture/cdb.h — Capture.CDB (T-45).
+// src/kagami/capture/cdb.h — Capture.CDB (T-45, T-82).
 //
-// Spec trace: docs/spec/02-architecture (compile db); docs/impl/0003
-// T-45.
+// Spec trace: docs/spec/04-interfaces.md §1.2.
 //
-// v0 approach: hand-rolled JSON subset parser for
-// compile_commands.json:
-//   - Per-object scan (between '{' and '}'): extract "file",
-//     "command" (string) or "arguments" (array of strings, joined
-//     with spaces). "directory" keys ignored.
-//   - CompileDB.tuToCommand: file path → flags/command string.
-//   - lookupCommand(db, file): exact match; "" when absent.
-//   - Empty entries → load error ("no TU entries").
-//
-// v0 limitations: no escape sequences beyond \" and \\; object
-// order independent (file/command/arguments in any order within
-// the same {} block). Determinism pinned in tests.
+// compile_commands.json is read with the JSON reader. Each entry keeps its
+// arguments as an array: "arguments" as is, else "command" split by
+// quotingFor(). Response files are not expanded here. A file may have several
+// entries (configurations).
 
 #pragma once
 
 #include <map>
 #include <string>
+#include <vector>
+
+#include "capture/command.h"
 
 namespace kagami::capture {
 
+struct CompileEntry {
+  std::string directory;              ///< absolute; "directory", else the database's
+  std::string file;                   ///< as written
+  std::string output;                 ///< "output", may be empty
+  std::vector<std::string> arguments; ///< compiler first
+  Quoting quoting = Quoting::Posix;
+};
+
 struct CompileDB {
-  std::map<std::string, std::string> tuToCommand; ///< file → flags
+  std::vector<CompileEntry> entries; ///< file order
+  /// file → command text ("arguments" joined with spaces); the last entry wins.
+  std::map<std::string, std::string> tuToCommand;
   std::string error;
 };
 
-/// Load a compile_commands.json file (JSON subset).
+/// Load a compile_commands.json file.
 CompileDB loadCompileDB(const std::string& path);
 
 /// Exact file lookup; "" when absent.

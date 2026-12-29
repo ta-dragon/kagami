@@ -2,6 +2,9 @@
 
 #include "capture/build.h"
 
+#include "capture/command.h"
+#include "capture/process.h"
+#include "core/json_reader.h"
 #include "core/path.h"
 
 #include <algorithm>
@@ -9,7 +12,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <memory>
+#include <iostream>
+#include <random>
 #include <sstream>
 #include <tuple>
 #include <utility>
@@ -18,45 +22,67 @@ namespace kagami::capture {
 
 namespace {
 
-std::string getEnv(const char* name) {
-  const char* value = std::getenv(name);
-  return value ? std::string(value) : std::string();
-}
+const char* const kCompilers[] = {"cl", "clang-cl", "clang", "clang++", "gcc", "g++", "cc", "c++"};
 
-void setEnv(const char* name, const std::string& value) {
+/// UTF-8 path with the platform's separators, for PATH.
+std::string nativePath(const std::filesystem::path& path) {
+  std::string out = core::fromFsPath(path);
 #ifdef _WIN32
-  _putenv_s(name, value.c_str());
-#else
-  setenv(name, value.c_str(), 1);
+  std::replace(out.begin(), out.end(), '/', '\\');
 #endif
+  return out;
 }
 
-void unsetEnv(const char* name) {
-#ifdef _WIN32
-  _putenv_s(name, "");
-#else
-  unsetenv(name);
-#endif
-}
-
-/// Restore an environment variable when the guard leaves scope.
-class EnvRestorer {
- public:
-  EnvRestorer(const char* name, const std::string& value) : name_(name) {
-    oldValue_ = getEnv(name);
-    setEnv(name, value);
+/// A directory no other run uses, removed with everything in it.
+struct RunDirectory {
+  std::filesystem::path path;
+  RunDirectory() {
+    std::random_device random;
+    std::error_code ec;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+      auto candidate =
+          std::filesystem::temp_directory_path(ec) /
+          ("kagami-build-" + std::to_string(processId()) + "-" + std::to_string(random()));
+      if (std::filesystem::create_directory(candidate, ec)) {
+        path = candidate;
+        return;
+      }
+    }
   }
-  ~EnvRestorer() {
-    if (oldValue_.empty())
-      unsetEnv(name_.c_str());
-    else
-      setEnv(name_.c_str(), oldValue_);
+  ~RunDirectory() {
+    std::error_code ec;
+    if (!path.empty())
+      std::filesystem::remove_all(path, ec);
   }
-
- private:
-  std::string name_;
-  std::string oldValue_;
 };
+
+std::string programName(const std::string& path) {
+  std::string name = core::fromFsPath(core::toFsPath(path).filename());
+  for (char& c : name)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0)
+    name.resize(name.size() - 4);
+  return name;
+}
+
+/// Link program as each compiler that exists on PATH.
+void makeWrappers(const std::string& program, const std::filesystem::path& directory,
+                  const std::vector<std::string>& path, const std::vector<std::string>& skip) {
+  std::error_code ec;
+  std::filesystem::create_directories(directory, ec);
+  for (const char* name : kCompilers) {
+    if (findProgram(name, path, skip).empty())
+      continue;
+#ifdef _WIN32
+    const std::filesystem::path wrapper = directory / (std::string(name) + ".exe");
+    std::filesystem::create_hard_link(core::toFsPath(program), wrapper, ec);
+    if (ec)
+      std::filesystem::copy_file(core::toFsPath(program), wrapper, ec);
+#else
+    std::filesystem::create_symlink(core::toFsPath(program), directory / name, ec);
+#endif
+  }
+}
 
 std::string trim(const std::string& s) {
   size_t b = s.find_first_not_of(" \t\r\n");
@@ -126,46 +152,6 @@ std::string outputFromTokens(const std::vector<std::string>& tokens) {
   return "";
 }
 
-std::string jsonEscape(const std::string& s) {
-  std::string out;
-  const char* hex = "0123456789abcdef";
-  for (unsigned char c : s) {
-    switch (c) {
-    case '\\':
-      out += "\\\\";
-      break;
-    case '"':
-      out += "\\\"";
-      break;
-    case '\n':
-      out += "\\n";
-      break;
-    case '\r':
-      out += "\\r";
-      break;
-    case '\t':
-      out += "\\t";
-      break;
-    case '\b':
-      out += "\\b";
-      break;
-    case '\f':
-      out += "\\f";
-      break;
-    default:
-      if (c < 0x20) {
-        out += "\\u00";
-        out += hex[(c >> 4) & 0xf];
-        out += hex[c & 0xf];
-      } else {
-        out += static_cast<char>(c);
-      }
-      break;
-    }
-  }
-  return out;
-}
-
 struct JsonEntry {
   const BuildCall* call;
 };
@@ -191,9 +177,16 @@ std::string compileDbJson(const std::vector<BuildCall>& calls) {
   for (size_t i = 0; i < entries.size(); ++i) {
     const BuildCall& call = *entries[i].call;
     json += "  {\n";
-    json += "    \"directory\": \"" + jsonEscape(call.directory) + "\",\n";
-    json += "    \"file\": \"" + jsonEscape(call.file) + "\",\n";
-    json += "    \"command\": \"" + jsonEscape(call.command) + "\"\n";
+    json += "    \"directory\": " + core::jsonQuote(call.directory) + ",\n";
+    json += "    \"file\": " + core::jsonQuote(call.file) + ",\n";
+    if (call.arguments.empty()) {
+      json += "    \"command\": " + core::jsonQuote(call.command) + "\n";
+    } else {
+      json += "    \"arguments\": [";
+      for (size_t a = 0; a < call.arguments.size(); ++a)
+        json += (a ? ", " : "") + core::jsonQuote(call.arguments[a]);
+      json += "]\n";
+    }
     json += "  }";
     json += (i + 1 < entries.size()) ? ",\n" : "\n";
   }
@@ -201,17 +194,114 @@ std::string compileDbJson(const std::vector<BuildCall>& calls) {
   return json;
 }
 
+namespace {
+
+/// One log line: a JSON record of a wrapper, or "<directory>\t<command>".
+bool readCall(const std::string& line, BuildCall& call) {
+  core::Json record;
+  std::string error;
+  if (!line.empty() && line.front() == '{' && core::parseJson(line, record, error)) {
+    const core::Json* directory = record.find("directory");
+    const core::Json* arguments = record.find("arguments");
+    if (!directory || !arguments)
+      return false;
+    call.directory = core::normalizePath(directory->text);
+    for (const core::Json& item : arguments->items)
+      call.arguments.push_back(item.text);
+    if (call.arguments.empty())
+      return false;
+    call.command = joinCommand(call.arguments);
+    const FrontendCommand frontend = toFrontend(call.arguments, call.directory);
+    if (!frontend.sources.empty())
+      call.file = core::normalizePath(frontend.sources.front());
+    call.output = core::normalizePath(frontend.output);
+    return true;
+  }
+  const size_t tab = line.find('\t');
+  if (tab == std::string::npos)
+    return false;
+  call.directory = normalizePath(line.substr(0, tab));
+  call.command = trim(line.substr(tab + 1));
+  if (call.command.empty())
+    return false;
+  const auto tokens = tokenize(call.command);
+  for (const std::string& token : tokens) {
+    if (isTuSourceToken(token)) {
+      call.file = normalizePath(token);
+      break;
+    }
+  }
+  call.output = outputFromTokens(tokens);
+  return true;
+}
+
+} // namespace
+
+std::optional<int> runCompilerWrapper(const std::vector<std::string>& args) {
+  const std::string log = getEnvironment("KAGAMI_BUILD_LOG");
+  const std::vector<std::string> wrappers = splitPathList(getEnvironment("KAGAMI_WRAPPER_DIRS"));
+  if (args.empty() || log.empty() || wrappers.empty())
+    return std::nullopt;
+  const std::string self = executablePath();
+  const std::string directory = core::fromFsPath(core::toFsPath(self).parent_path());
+  const bool wrapped = std::any_of(wrappers.begin(), wrappers.end(), [&](const std::string& w) {
+    return core::pathKey(w) == core::pathKey(directory);
+  });
+  const std::string name = programName(self);
+  if (!wrapped ||
+      std::find(std::begin(kCompilers), std::end(kCompilers), name) == std::end(kCompilers))
+    return std::nullopt;
+
+  std::error_code ec;
+  const std::string cwd = core::fromFsPath(std::filesystem::current_path(ec));
+  const std::string real = findProgram(name, splitPathList(getEnvironment("PATH")), wrappers);
+  if (real.empty()) {
+    std::cerr << "kagami build: compiler not found: " << name << "\n";
+    return 127;
+  }
+
+  std::vector<std::string> recorded = args;
+  recorded[0] = real;
+  std::string error;
+  expandResponseFiles(recorded, cwd, Quoting::Windows, error); // kept as @file on failure
+  if (isClCommand(recorded)) {
+    // cl also takes options and include directories from the environment.
+    const auto before = splitCommand(getEnvironment("CL"), Quoting::Windows, false);
+    recorded.insert(recorded.begin() + 1, before.begin(), before.end());
+    const auto after = splitCommand(getEnvironment("_CL_"), Quoting::Windows, false);
+    recorded.insert(recorded.end(), after.begin(), after.end());
+    for (const std::string& include : splitPathList(getEnvironment("INCLUDE")))
+      recorded.insert(recorded.begin() + 1, "/imsvc" + include);
+  }
+  std::string record = "{\"directory\":" + core::jsonQuote(cwd) + ",\"arguments\":[";
+  for (size_t i = 0; i < recorded.size(); ++i)
+    record += (i ? "," : "") + core::jsonQuote(recorded[i]);
+  if (!appendLine(log, record + "]}")) {
+    std::cerr << "kagami build: cannot write " << log << "\n";
+    return 2;
+  }
+
+  const int code = forwardToProgram(real, args, error);
+  if (!error.empty())
+    std::cerr << "kagami build: " << error << "\n";
+  return code < 0 && !error.empty() ? 127 : code;
+}
+
 BuildResult runBuild(const BuildOptions& opts) {
   BuildResult result;
   result.compileDbJson = "[]\n";
-  if (opts.buildCommand.empty()) {
+  if (opts.buildCommand.empty() && opts.arguments.empty()) {
     result.error = "empty build command";
     return result;
   }
 
-  std::string logPath = opts.logPath;
-  if (logPath.empty())
-    logPath = core::fromFsPath(std::filesystem::temp_directory_path() / "kagami_build_calls.log");
+  const RunDirectory run;
+  if (run.path.empty()) {
+    result.error = "cannot create a temporary directory";
+    return result;
+  }
+  const std::string logPath =
+      opts.logPath.empty() ? core::fromFsPath(run.path / "calls.log") : opts.logPath;
   std::error_code ec;
   const std::filesystem::path log = core::toFsPath(logPath);
   if (!log.parent_path().empty())
@@ -224,27 +314,29 @@ BuildResult runBuild(const BuildOptions& opts) {
     }
   }
 
-  std::string oldPath = getEnv("PATH");
-  std::string path = opts.wrapperDir;
-  if (!oldPath.empty()) {
-#ifdef _WIN32
-    path += ";";
-#else
-    path += ":";
-#endif
-    path += oldPath;
-  }
-  std::unique_ptr<EnvRestorer> pathGuard;
+  std::vector<std::string> path = splitPathList(getEnvironment("PATH"));
+  std::vector<std::string> wrappers = splitPathList(getEnvironment("KAGAMI_WRAPPER_DIRS"));
   if (!opts.wrapperDir.empty())
-    pathGuard = std::make_unique<EnvRestorer>("PATH", path);
-  EnvRestorer logGuard("KAGAMI_BUILD_LOG", logPath);
-  std::string cwd;
-  const std::filesystem::path cwdPath = std::filesystem::current_path(ec);
-  if (!ec)
-    cwd = core::fromFsPath(cwdPath);
-  EnvRestorer dirGuard("KAGAMI_BUILD_DIR", cwd);
+    path.insert(path.begin(), opts.wrapperDir);
+  if (!opts.wrapperProgram.empty()) {
+    const std::filesystem::path bin = run.path / "bin";
+    makeWrappers(opts.wrapperProgram, bin, path, wrappers);
+    wrappers.push_back(core::fromFsPath(bin));
+    path.insert(path.begin(), nativePath(bin));
+    // Last: only so that a wrapper finds the libraries next to the program.
+    path.push_back(nativePath(core::toFsPath(opts.wrapperProgram).parent_path()));
+  }
+  Environment env;
+  env["PATH"] = joinPathList(path);
+  env["KAGAMI_BUILD_LOG"] = logPath;
+  env["KAGAMI_BUILD_DIR"] = core::fromFsPath(std::filesystem::current_path(ec));
+  env["KAGAMI_WRAPPER_DIRS"] = joinPathList(wrappers);
 
-  result.exitCode = std::system(opts.buildCommand.c_str());
+  std::string runError;
+  result.exitCode = opts.arguments.empty() ? runShell(opts.buildCommand, env, runError)
+                                           : runProgram(opts.arguments, env, runError);
+  if (!runError.empty())
+    result.error = runError;
 
   std::ifstream in(log, std::ios::binary);
   if (!in) {
@@ -255,23 +347,9 @@ BuildResult runBuild(const BuildOptions& opts) {
     while (std::getline(in, line)) {
       if (!line.empty() && line.back() == '\r')
         line.pop_back();
-      const size_t tab = line.find('\t');
-      if (tab == std::string::npos)
-        continue;
       BuildCall call;
-      call.directory = normalizePath(line.substr(0, tab));
-      call.command = trim(line.substr(tab + 1));
-      if (call.command.empty())
-        continue;
-      const auto tokens = tokenize(call.command);
-      for (const std::string& token : tokens) {
-        if (isTuSourceToken(token)) {
-          call.file = normalizePath(token);
-          break;
-        }
-      }
-      call.output = outputFromTokens(tokens);
-      result.calls.push_back(std::move(call));
+      if (readCall(line, call))
+        result.calls.push_back(std::move(call));
     }
   }
 

@@ -1648,11 +1648,12 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
 
   std::vector<const char*> args;
   args.reserve(opts.clangArgs.size() + 1);
-  // For MSVC targets before C++20 clang leaves the bodies of uninstantiated
-  // templates unparsed; they would be missing from the analysis.
-  args.push_back("-fno-delayed-template-parsing");
   for (const auto& a : opts.clangArgs)
     args.push_back(a.c_str());
+  // For MSVC targets before C++20 clang leaves the bodies of uninstantiated
+  // templates unparsed; they would be missing from the analysis. Last, so that
+  // a captured build option cannot turn it back on.
+  args.push_back("-fno-delayed-template-parsing");
 
   unsigned flags = CXTranslationUnit_None;
   if (opts.keepGoing)

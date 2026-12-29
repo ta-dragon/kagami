@@ -51,16 +51,6 @@ std::string newSnapshotId() {
   return id;
 }
 
-/// SHA-1 of the file, "" when it cannot be read.
-std::string contentHash(const std::string& path) {
-  std::ifstream in(core::toFsPath(path), std::ios::binary);
-  if (!in)
-    return "";
-  std::ostringstream content;
-  content << in.rdbuf();
-  return backend::sha1Hex(content.str());
-}
-
 std::string toolchain() {
   std::string out = "kagami " KAGAMI_VERSION_STRING;
 #ifdef KAGAMI_HAVE_CLANG
@@ -115,12 +105,11 @@ std::string statsJson(const AnalyzeOptions& options, const analysis::CheckerRegi
 
 std::vector<backend::CompilationUnitRecord>
 unitRecords(const std::string& snapshotId, const std::string& root, const AnalyzeOptions& options,
-            const backend::ParallelResult& analyzed, const report::Report& full) {
-  std::map<std::string, const core::TuRecord*> incomplete;
-  for (const core::TuRecord& tu : full.incompleteTus)
-    incomplete[tu.file] = &tu;
+            const backend::ParallelResult& analyzed, const CapturedSnapshot* captured) {
   std::map<std::string, std::string> cache;
-  const auto relative = [&](const std::string& file) -> const std::string& {
+  const auto relative = [&](const std::string& file) -> std::string {
+    if (file.empty())
+      return file;
     auto [it, inserted] = cache.emplace(file, std::string());
     if (inserted)
       it->second = core::projectRelative(file, root);
@@ -133,22 +122,24 @@ unitRecords(const std::string& snapshotId, const std::string& root, const Analyz
   std::vector<backend::CompilationUnitRecord> units;
   for (size_t i = 0; i < analyzed.tus.size(); ++i) {
     backend::CompilationUnitRecord unit;
-    unit.sourcePath = relative(analyzed.tus[i]);
-    unit.id = "cu-" + backend::sha1Hex(snapshotId + "\n" + unit.sourcePath).substr(0, 16);
-    unit.language = fs::path(core::toFsPath(unit.sourcePath)).extension() == ".c" ? "c" : "c++";
-    unit.command = command;
-    unit.contentHash = contentHash(analyzed.tus[i]);
-    if (i < analyzed.unitFiles.size()) {
-      for (const std::string& file : analyzed.unitFiles[i]) {
-        if (relative(file) != unit.sourcePath)
-          unit.includes.push_back(relative(file));
-      }
+    if (captured) {
+      unit = captured->units[analyzed.unitIds[i]];
+      unit.includes.clear();
+    } else {
+      unit.sourcePath = relative(analyzed.tus[i]);
+      unit.id = "cu-" + backend::sha1Hex(snapshotId + "\n" + unit.sourcePath).substr(0, 16);
+      unit.language = fs::path(core::toFsPath(unit.sourcePath)).extension() == ".c" ? "c" : "c++";
+      unit.command = command;
     }
-    const auto failed = incomplete.find(unit.sourcePath);
-    if (failed != incomplete.end()) {
-      unit.status = failed->second->status;
-      unit.diagnostics = failed->second->diagnostics;
+    unit.contentHash = fileHash(analyzed.tus[i]);
+    for (const std::string& file : analyzed.unitFiles[i]) {
+      if (relative(file) != unit.sourcePath)
+        unit.includes.push_back(relative(file));
     }
+    unit.status = analyzed.units[i].status;
+    unit.diagnostics = analyzed.units[i].diagnostics;
+    for (core::TuDiagnostic& diagnostic : unit.diagnostics)
+      diagnostic.file = relative(diagnostic.file);
     unit.diagJson = diagnosticsJson(unit.diagnostics);
     units.push_back(std::move(unit));
   }
@@ -156,6 +147,83 @@ unitRecords(const std::string& snapshotId, const std::string& root, const Analyz
 }
 
 } // namespace
+
+std::string fileHash(const std::string& path) {
+  std::ifstream in(core::toFsPath(path), std::ios::binary);
+  if (!in)
+    return "";
+  std::ostringstream content;
+  content << in.rdbuf();
+  return backend::sha1Hex(content.str());
+}
+
+namespace {
+
+std::string captureHash(const std::vector<backend::CompilationUnitRecord>& units) {
+  std::string out;
+  for (const backend::CompilationUnitRecord& unit : units)
+    out += unit.sourcePath + "\n" + unit.contentHash + "\n";
+  return backend::sha1Hex(out);
+}
+
+} // namespace
+
+int loadCaptured(const std::string& db, const std::string& id, CapturedSnapshot& out,
+                 std::string& error) {
+  if (!databaseExists(db)) {
+    error = "'" + id + "' is not a directory, and there is no database at " + db;
+    return 3;
+  }
+  backend::Store store;
+  if (openDatabase(store, db, false, error) != 0)
+    return 2;
+  const std::string wanted = id == "latest-captured" ? store.latestCapturedId() : id;
+  bool found = false;
+  for (const backend::SnapshotRecord& row : store.listSnapshots()) {
+    if (row.id == wanted) {
+      out.snapshot = row;
+      found = true;
+    }
+  }
+  if (found) {
+    out.units = store.listUnitDetails(wanted);
+    out.analyzed = !store.isCapturedOnly(wanted);
+  }
+  if (!store.error.empty()) {
+    error = store.error;
+    return 2;
+  }
+  const bool captured = found && !out.units.empty() && !out.units.front().arguments.empty();
+  if (!captured) {
+    error = id == "latest-captured"
+                ? "no captured snapshot that is not analyzed yet; run `kagami capture`"
+                : "'" + id + "' is not a directory or a captured snapshot";
+    return 3;
+  }
+  return 0;
+}
+
+std::string storeCapture(const std::string& db, const std::string& id, const std::string& root,
+                         std::vector<backend::CompilationUnitRecord> units, std::string& error) {
+  backend::SnapshotRecord snapshot;
+  snapshot.id = id.empty() ? newSnapshotId() : id;
+  snapshot.project = root;
+  snapshot.createdAt = formatUtc("%Y-%m-%dT%H:%M:%SZ");
+  snapshot.toolchain = toolchain();
+  snapshot.captureHash = captureHash(units);
+  for (backend::CompilationUnitRecord& unit : units) {
+    unit.snapshotId = snapshot.id;
+    unit.diagJson = "[]";
+  }
+  backend::Store store;
+  if (openDatabase(store, db, true, error) != 0)
+    return "";
+  if (!backend::saveSnapshot(store, snapshot, {}, units)) {
+    error = store.error;
+    return "";
+  }
+  return snapshot.id;
+}
 
 std::string defaultDbPath(const std::string& db, const std::string& project,
                           const std::string& scanDir) {
@@ -219,8 +287,8 @@ bool applyRuleSettings(const std::string& db, analysis::CheckerRegistry& registr
 }
 
 int checkNewSnapshotId(const std::string& db, const std::string& id, std::string& error) {
-  if (id == "latest") {
-    error = "'latest' is reserved and cannot be a snapshot id";
+  if (id == "latest" || id == "latest-captured") {
+    error = "'" + id + "' is reserved and cannot be a snapshot id";
     return 3;
   }
   if (!databaseExists(db))
@@ -242,23 +310,25 @@ int checkNewSnapshotId(const std::string& db, const std::string& id, std::string
 std::string storeAnalysis(const AnalyzeOptions& options, const std::string& root,
                           const analysis::CheckerRegistry& registry,
                           const backend::ParallelResult& analyzed, const report::Report& full,
-                          report::Report& report, std::string& error) {
+                          const CapturedSnapshot* captured, report::Report& report,
+                          std::string& error) {
   backend::SnapshotRecord snapshot;
-  snapshot.id = options.snapshotId.empty() ? newSnapshotId() : options.snapshotId;
+  const bool inPlace = captured && options.snapshotId.empty();
+  snapshot.id = inPlace                      ? captured->snapshot.id
+                : options.snapshotId.empty() ? newSnapshotId()
+                                             : options.snapshotId;
   snapshot.project = root;
   snapshot.createdAt = formatUtc("%Y-%m-%dT%H:%M:%SZ");
   snapshot.toolchain = toolchain();
   snapshot.statsJson = statsJson(options, registry, analyzed, full);
-  const auto units = unitRecords(snapshot.id, root, options, analyzed, full);
-  std::string capture;
-  for (const backend::CompilationUnitRecord& unit : units)
-    capture += unit.sourcePath + "\n" + unit.contentHash + "\n";
-  snapshot.captureHash = backend::sha1Hex(capture);
+  const auto units = unitRecords(snapshot.id, root, options, analyzed, captured);
+  snapshot.captureHash = captureHash(units);
 
   backend::Store store;
   if (openDatabase(store, options.db, true, error) != 0)
     return "";
-  if (!backend::saveSnapshot(store, snapshot, full.results, units)) {
+  if (!(inPlace ? backend::fillSnapshot(store, snapshot, full.results, units)
+                : backend::saveSnapshot(store, snapshot, full.results, units))) {
     error = store.error;
     return "";
   }

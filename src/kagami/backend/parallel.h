@@ -45,6 +45,14 @@ struct ParallelOptions {
   uint64_t bytesPerWorker = 2ULL * 1024 * 1024 * 1024;     ///< spec default 2 GB/TU
 };
 
+/// T-82: one compilation unit; a file may appear once per configuration.
+struct UnitInput {
+  std::string path;              ///< source file, absolute
+  std::vector<std::string> args; ///< frontend arguments of this unit
+  std::string configuration;     ///< label shown for diagnostics, may be empty
+  size_t id = 0;                 ///< returned in ParallelResult::unitIds
+};
+
 struct ParallelError {
   std::string path;
   std::string message;
@@ -57,6 +65,8 @@ struct ParallelResult {
   std::vector<core::TuRecord> incompleteTus;       ///< partial/failed TUs, path order (T-75)
   std::vector<std::string> files;                  ///< sorted TUs and included files
   std::vector<std::vector<std::string>> unitFiles; ///< files of each entry of tus
+  std::vector<core::TuRecord> units;               ///< status of each entry of tus
+  std::vector<size_t> unitIds;                     ///< UnitInput::id of each entry of tus
   size_t functionsAnalyzed = 0;
   bool budgetExhausted = false; ///< OR of per-TU partial results
   std::string error;            ///< global scan/pool error
@@ -71,6 +81,12 @@ ParallelResult parallelAnalyze(const std::vector<ir::TranslationUnit>& tus,
                                const analysis::CheckerRegistry& registry,
                                const ParallelOptions& options = {},
                                const analysis::DriverOptions& driverOptions = {});
+
+/// T-82: per-unit libclang parse with each unit's own arguments (followed by
+/// options.clangArgs). driverOptions.projectRoot should be set.
+ParallelResult parallelAnalyzeUnits(std::vector<UnitInput> units, const ParallelOptions& options,
+                                    const analysis::CheckerRegistry& registry,
+                                    const analysis::DriverOptions& driverOptions = {});
 
 /// T-43 scan → per-TU libclang parse → analysis → deterministic aggregation.
 ParallelResult parallelAnalyzeDir(const ParallelOptions& options,

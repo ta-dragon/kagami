@@ -233,6 +233,15 @@ TEST(R04, TemplateBodiesAndMembersNextToANestedClass) {
   }
 }
 
+KAGAMI_REVIEW_CASES(
+    R04LocalClass,
+    Case{"called_from_a_local_class_method", "cpp", "UNUSED_FUNCTION", false,
+         "static int helper(int a){ return a+1; }\n"
+         "int main(){ struct L { int run(int a){ return helper(a); } }; L l; return l.run(1); }"},
+    Case{"called_from_nowhere", "cpp", "UNUSED_FUNCTION", true,
+         "static int helper(int a){ return a+1; }\n"
+         "int main(){ struct L { int run(int a){ return a; } }; L l; return l.run(1); }"});
+
 TEST(R04, LocalClassMethodIsReportedOnce) {
   TempDir t;
   t.write("a.cpp", "int outer() {\n"

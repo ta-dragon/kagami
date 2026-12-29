@@ -18,6 +18,8 @@
 //     unit_info / unit_diagnostic (TU status, included files, diagnostics),
 //     defect_unit (TUs that reported a shared header defect) and rule_setting
 //     (`rules set`).
+//   - T-82 side tables unit_capture / unit_arg: how a captured unit was
+//     compiled, arguments as an array.
 //   - Listings are ordered and deterministic. SQLite is the pinned
 //     amalgamation fetched by CMake (cmake/Versions.cmake).
 
@@ -92,6 +94,10 @@ struct CompilationUnitRecord {
   core::TuStatus status = core::TuStatus::Complete;
   std::vector<std::string> includes; ///< files the unit included
   std::vector<core::TuDiagnostic> diagnostics;
+  // T-82: set for captured units only (compiler arguments, compiler first).
+  std::vector<std::string> arguments;
+  std::string directory; ///< compiler working directory
+  std::string output;    ///< object file, names the configuration
 };
 
 struct SuppressionRecord {
@@ -153,6 +159,10 @@ class Store {
   /// The newest analyzed snapshot ("" if none). A snapshot holding only
   /// compilation units (captured, not analyzed) is skipped.
   std::string latestSnapshotId();
+  /// T-82: captured (capture/build) and not analyzed yet.
+  bool isCapturedOnly(const std::string& id);
+  /// The newest such snapshot ("" if none).
+  std::string latestCapturedId();
   /// One row per (id, fingerprint): the occurrence in the newest snapshot.
   std::vector<DefectRecord> latestOccurrences(std::vector<DefectRecord> rows);
 
