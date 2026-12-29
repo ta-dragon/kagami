@@ -12,3 +12,4 @@ trace_*.txt
 asan_*.txt
 out_cpp17*.txt
 .kagami/
+__pycache__/
