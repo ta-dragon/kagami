@@ -2,9 +2,9 @@
 #include "ir/ir.h"
 #include "ir/ir_dump.h"
 
-#include <gtest/gtest.h>
+#include "portable.h"
 
-#include <process.h>
+#include <gtest/gtest.h>
 
 #include <filesystem>
 #include <fstream>
@@ -89,7 +89,8 @@ ir::TranslationUnit parseSource(const std::string& src, const std::string& ext =
   static int counter = 0;
   const std::filesystem::path file =
       std::filesystem::temp_directory_path() /
-      ("kagami_fe_" + std::to_string(_getpid()) + "_" + std::to_string(counter++) + "." + ext);
+      ("kagami_fe_" + std::to_string(kagami::testing_support::processId()) + "_" +
+       std::to_string(counter++) + "." + ext);
   std::ofstream(file, std::ios::binary) << src;
   frontend::ClangFrontend fe;
   frontend::ParseOptions po;
@@ -247,15 +248,21 @@ TEST(FrontendR04, SamplesLowerWithoutDroppedChildren) {
   namespace fs = std::filesystem;
   const fs::path root = KAGAMI_SAMPLES_DIR;
   std::vector<fs::path> files = {root / "cpp17.cpp", root / "c_basic.c"};
+  size_t external = 0; // fetched projects present
   for (const char* dir : {"fuzz", "external/cjson", "external/zlib"}) {
+    // samples/external is fetched separately and absent in a clean clone.
+    if (std::string(dir).rfind("external/", 0) == 0 && !fs::is_directory(root / dir))
+      continue;
     ASSERT_TRUE(fs::is_directory(root / dir)) << dir;
+    external += std::string(dir).rfind("external/", 0) == 0;
     for (const auto& e : fs::directory_iterator(root / dir)) {
       const std::string ext = e.path().extension().string();
       if (ext == ".c" || ext == ".cpp")
         files.push_back(e.path());
     }
   }
-  ASSERT_GT(files.size(), 20u);
+  // In a clean clone only the checked-in sources are there.
+  ASSERT_GT(files.size(), external == 2 ? 20u : 2u);
   for (const fs::path& file : files) {
     frontend::ClangFrontend fe;
     frontend::ParseOptions po;

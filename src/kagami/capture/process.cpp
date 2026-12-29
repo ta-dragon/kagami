@@ -13,6 +13,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/auxv.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -108,11 +109,26 @@ int launch(const std::string& application, const std::vector<std::string>& args,
   for (const std::string& arg : args)
     argv.push_back(const_cast<char*>(arg.c_str()));
   argv.push_back(nullptr);
+  // Built before fork: a child of a multithreaded process must not allocate.
+  std::map<std::string, std::string> vars;
+  for (char** entry = environ; *entry; ++entry) {
+    const std::string text = *entry;
+    const size_t equals = text.find('=');
+    if (equals != std::string::npos)
+      vars[text.substr(0, equals)] = text.substr(equals + 1);
+  }
+  for (const auto& [name, value] : env)
+    vars[name] = value;
+  std::vector<std::string> block;
+  for (const auto& [name, value] : vars)
+    block.push_back(name + "=" + value);
+  std::vector<char*> envp;
+  for (std::string& entry : block)
+    envp.push_back(entry.data());
+  envp.push_back(nullptr);
   const pid_t child = fork();
   if (child == 0) {
-    for (const auto& [name, value] : env)
-      setenv(name.c_str(), value.c_str(), 1);
-    execv(application.c_str(), argv.data());
+    execve(application.c_str(), argv.data(), envp.data());
     _exit(127);
   }
   int status = 0;
@@ -186,8 +202,17 @@ std::string findProgram(const std::string& name, const std::vector<std::string>&
 #endif
       const std::string candidate = (directory.empty() ? name : directory + "/" + name) + extension;
       std::error_code ec;
-      if (std::filesystem::is_regular_file(core::toFsPath(candidate), ec))
-        return core::absolutePath(candidate);
+      if (!std::filesystem::is_regular_file(core::toFsPath(candidate), ec))
+        continue;
+#ifdef _WIN32
+      return core::absolutePath(candidate);
+#else
+      // Links are kept: the name a compiler is started by selects its mode
+      // (clang++ -> clang), and a wrapper is a link to this program.
+      if (access(candidate.c_str(), X_OK) == 0)
+        return core::normalizePath(
+            core::fromFsPath(std::filesystem::absolute(core::toFsPath(candidate), ec)));
+#endif
     }
   }
   return {};
@@ -199,8 +224,14 @@ std::string executablePath() {
   path.resize(GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size())));
   return core::normalizePath(narrow(path));
 #else
+  // The path used to start the program; /proc/self/exe would resolve the link
+  // by which `kagami build` poses as a compiler.
   std::error_code ec;
-  return core::fromFsPath(std::filesystem::read_symlink("/proc/self/exe", ec));
+  const auto* started = reinterpret_cast<const char*>(getauxval(AT_EXECFN));
+  if (!started)
+    return core::fromFsPath(std::filesystem::read_symlink("/proc/self/exe", ec));
+  return core::normalizePath(
+      core::fromFsPath(std::filesystem::absolute(core::toFsPath(started), ec)));
 #endif
 }
 
@@ -272,7 +303,11 @@ int forwardToProgram(const std::string& program, const std::vector<std::string>&
     quoted = line[end] == '"' ? !quoted : quoted;
   return launch(native, "\"" + native + "\"" + line.substr(end), {}, error);
 #else
-  return launch(program, args, {}, error);
+  // argv[0] as a full path: a bare name would lead a driver that looks itself
+  // up on PATH back to the wrapper.
+  std::vector<std::string> all = args;
+  all[0] = program;
+  return launch(program, all, {}, error);
 #endif
 }
 

@@ -1,7 +1,9 @@
 // R24: the symbolic executor crashes and computes wrong values (docs/review/0001).
 #include "review/support.h"
 
+#ifdef _MSC_VER
 #include <__msvc_int128.hpp>
+#endif
 
 #include <climits>
 #include <random>
@@ -138,7 +140,11 @@ TEST(R24, ValuesFollowTheDeclaredType) {
 // ---------------------------------------------------------------------------
 namespace {
 
+#ifdef _MSC_VER
 using Wide = std::_Signed128;
+#else
+using Wide = __int128;
+#endif
 
 struct CType {
   const char* name;

@@ -13,7 +13,10 @@ using namespace kagami::capture;
 namespace {
 
 std::filesystem::path testRoot() {
-  auto p = std::filesystem::temp_directory_path() / "kagami_config_test";
+  // One directory per test: ctest runs them in parallel.
+  auto p = std::filesystem::temp_directory_path() /
+           (std::string("kagami_config_test_") +
+            ::testing::UnitTest::GetInstance()->current_test_info()->name());
   std::filesystem::remove_all(p);
   std::filesystem::create_directories(p);
   return p;

@@ -81,6 +81,11 @@ std::string absolutePath(const std::string& path, const std::string& base) {
   std::string full = normalizePath(path);
   if (!isAbsolutePath(full) && !base.empty())
     full = normalizePath(base + "/" + full);
+#ifndef _WIN32
+  // A drive path (a build recorded on Windows) is not relative to anything here.
+  if (full.size() > 2 && full[1] == ':' && full[2] == '/')
+    return full;
+#endif
   std::error_code ec;
   std::filesystem::path result = std::filesystem::absolute(toFsPath(full), ec);
   if (ec)

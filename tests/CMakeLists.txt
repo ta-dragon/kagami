@@ -89,12 +89,20 @@ gtest_discover_tests(kagami_tests
 
 # T-71 fast acceptance bench script smoke (real OSS measurements are recorded
 # separately by tools/acceptance-bench.ps1 in docs/impl/acceptance-t71.csv).
-add_test(NAME Acceptance.BenchSmoke
-  COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass -File
-          ${CMAKE_SOURCE_DIR}/tools/acceptance-bench.ps1 -Fast
-          -Out ${CMAKE_CURRENT_BINARY_DIR}/acceptance-fast.csv)
-set_tests_properties(Acceptance.BenchSmoke PROPERTIES
-  PASS_REGULAR_EXPRESSION "full_limit_ms=900000")
+# The script runs on Windows PowerShell and on pwsh (any OS); without either the
+# test is not registered.
+find_program(KAGAMI_POWERSHELL NAMES powershell pwsh)
+if(KAGAMI_POWERSHELL)
+  add_test(NAME Acceptance.BenchSmoke
+    COMMAND ${KAGAMI_POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File
+            ${CMAKE_SOURCE_DIR}/tools/acceptance-bench.ps1 -Fast
+            -Kagami $<TARGET_FILE:kagami>
+            -Out ${CMAKE_CURRENT_BINARY_DIR}/acceptance-fast.csv)
+  set_tests_properties(Acceptance.BenchSmoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "full_limit_ms=900000")
+else()
+  message(STATUS "KAGAMI: PowerShell not found, Acceptance.BenchSmoke is not registered")
+endif()
 
 # Fuzz harness smoke: a short seeded run must stay crash-free.
 if(TARGET kagami_fuzz)

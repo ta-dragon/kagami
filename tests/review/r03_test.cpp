@@ -29,7 +29,8 @@ KAGAMI_REVIEW_CASES(
          "void f(void){ die(); x(); }"},
     Case{"noreturn_declspec", "c", "DEAD_CODE", true,
          "#define NR __declspec(noreturn)\nNR void die(void); extern void x(void);\n"
-         "void f(void){ die(); x(); }"},
+         "void f(void){ die(); x(); }",
+         "-fdeclspec"}, // __declspec is off by default outside Windows targets
     Case{"noreturn_later_redeclaration", "c", "DEAD_CODE", true,
          "void die(void); _Noreturn void die(void); extern void x(void);\n"
          "void f(void){ die(); x(); }"},

@@ -19,7 +19,7 @@ $projects = if ($Fast) {
 } else {
   @('samples/external/zlib', 'samples/external/cjson')
 }
-$tempRoot = Join-Path $env:TEMP ('kagami-t71-' + [guid]::NewGuid().ToString('N'))
+$tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('kagami-t71-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
 $outParent = Split-Path $Out -Parent
 if ($outParent) { New-Item -ItemType Directory -Force -Path $outParent | Out-Null }

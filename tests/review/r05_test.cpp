@@ -42,6 +42,8 @@ struct BrokenProject {
 #ifdef _WIN32
     lock = CreateFileW((t.root / "locked.c").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
                        FILE_ATTRIBUTE_NORMAL, nullptr);
+#else
+    fs::permissions(t.root / "locked.c", fs::perms::none);
 #endif
   }
   ~BrokenProject() {

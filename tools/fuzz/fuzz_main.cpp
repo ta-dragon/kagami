@@ -76,6 +76,11 @@ LONG WINAPI fuzzCrashFilter(EXCEPTION_POINTERS* ep) {
   return EXCEPTION_EXECUTE_HANDLER;
 }
 } // namespace
+#else
+#include <csignal>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -118,7 +123,9 @@ std::string selfExe() {
   DWORD n = GetModuleFileNameA(nullptr, buf, static_cast<DWORD>(sizeof(buf)));
   return std::string(buf, n);
 #else
-  return "kagami_fuzz";
+  std::error_code ec;
+  const fs::path self = fs::read_symlink("/proc/self/exe", ec);
+  return ec ? "kagami_fuzz" : self.string();
 #endif
 }
 
@@ -230,11 +237,42 @@ ChildResult runChild(const std::string& exe, const std::string& args, const fs::
 }
 #else
 ChildResult runChild(const std::string& exe, const std::string& args, const fs::path& logFile,
-                     int /*timeoutMs*/) {
+                     int timeoutMs) {
   ChildResult r;
-  std::string cmd = exe + " " + args + " > \"" + logFile.string() + "\" 2>&1";
-  int rc = std::system(cmd.c_str());
-  r.code = rc;
+  // exec: the shell only parses the quoting, so a signal reaches our status.
+  const std::string cmd = "exec \"" + exe + "\" " + args;
+  const std::string log = logFile.string();
+  const pid_t pid = fork();
+  if (pid < 0) {
+    r.spawnFailed = true;
+    return r;
+  }
+  if (pid == 0) {
+    const int fd = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0)
+      _exit(127);
+    execl("/bin/sh", "sh", "-c", cmd.c_str(), static_cast<char*>(nullptr));
+    _exit(127);
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+  int status = 0;
+  for (;;) {
+    const pid_t done = waitpid(pid, &status, WNOHANG);
+    if (done == pid)
+      break;
+    if (done < 0) {
+      r.spawnFailed = true;
+      return r;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      kill(pid, SIGKILL);
+      waitpid(pid, &status, 0);
+      r.timedOut = true;
+      return r;
+    }
+    usleep(10 * 1000);
+  }
+  r.code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
   return r;
 }
 #endif

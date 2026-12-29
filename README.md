@@ -45,6 +45,18 @@ kagami report --format sarif
 kagami serve
 ```
 
+## ビルド(Linux x64)
+
+```bash
+bash tools/fetch-llvm.sh ~/llvm-pinned      # cmake/Versions.cmake の版を取得
+export KAGAMI_LLVM_ROOT=~/llvm-pinned
+cmake --preset linux
+cmake --build --preset linux --parallel
+ctest --preset linux -E sqlite
+```
+
+必要環境: CMake ≥ 3.26、Ninja、GCC または Clang(C++20)。PowerShell(`pwsh`)がない場合、`Acceptance.BenchSmoke` は登録されない。
+
 ## ビルド(Windows)
 
 ```console

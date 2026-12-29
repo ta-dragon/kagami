@@ -1,4 +1,4 @@
-name: Setup pinned LLVM (Windows)
+name: Setup pinned LLVM (Windows, Linux)
 description: >
   Installs the LLVM release pinned in cmake/Versions.cmake and sets
   KAGAMI_LLVM_ROOT. The runner's preinstalled LLVM is not used.
@@ -10,18 +10,19 @@ runs:
       shell: pwsh
       run: |
         $pins = Get-Content -Raw cmake/Versions.cmake
-        foreach ($n in 'KAGAMI_LLVM_VERSION', 'KAGAMI_LLVM_WIN64_SHA256') {
+        foreach ($n in 'KAGAMI_LLVM_VERSION', 'KAGAMI_LLVM_WIN64_SHA256', 'KAGAMI_LLVM_LINUX64_SHA256') {
           if ($pins -notmatch "set\($n `"([^`"]+)`"\)") { throw "$n not found in cmake/Versions.cmake" }
           "$n=$($Matches[1])" >> $env:GITHUB_OUTPUT
         }
 
     - id: cache
+      if: runner.os == 'Windows'
       uses: actions/cache@v4
       with:
         path: C:\llvm-pinned
         key: llvm-win64-${{ steps.pin.outputs.KAGAMI_LLVM_VERSION }}-${{ steps.pin.outputs.KAGAMI_LLVM_WIN64_SHA256 }}
 
-    - if: steps.cache.outputs.cache-hit != 'true'
+    - if: runner.os == 'Windows' && steps.cache.outputs.cache-hit != 'true'
       shell: pwsh
       env:
         VERSION: ${{ steps.pin.outputs.KAGAMI_LLVM_VERSION }}
@@ -39,7 +40,26 @@ runs:
           '*/bin/libclang.dll' '*/bin/clang.exe' '*/bin/clang-format.exe'
         if ($LASTEXITCODE) { throw "extraction failed" }
 
-    - shell: pwsh
+    - if: runner.os == 'Windows'
+      shell: pwsh
       run: |
         'KAGAMI_LLVM_ROOT=C:\llvm-pinned' >> $env:GITHUB_ENV
         & C:\llvm-pinned\bin\clang.exe --version
+
+    # Linux: tools/fetch-llvm.sh checks the hash and unpacks.
+    - id: cache-linux
+      if: runner.os == 'Linux'
+      uses: actions/cache@v4
+      with:
+        path: ~/llvm-pinned
+        key: llvm-linux64-${{ steps.pin.outputs.KAGAMI_LLVM_VERSION }}-${{ steps.pin.outputs.KAGAMI_LLVM_LINUX64_SHA256 }}
+
+    - if: runner.os == 'Linux' && steps.cache-linux.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash tools/fetch-llvm.sh "$HOME/llvm-pinned"
+
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        echo "KAGAMI_LLVM_ROOT=$HOME/llvm-pinned" >> "$GITHUB_ENV"
+        "$HOME/llvm-pinned/bin/clang" --version

@@ -6,7 +6,7 @@ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(Review);
 
 TEST_P(Review, TruthTable) {
   const Case& c = GetParam();
-  const auto defects = analyzeSource(c.src, c.ext);
+  const auto defects = analyzeSource(c.src, c.ext, c.clangArg);
   const std::string want = std::string("|") + c.checkers + "|";
   const bool hit = std::any_of(defects.begin(), defects.end(), [&](const auto& d) {
     if (want == "|*|")

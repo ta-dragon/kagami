@@ -177,7 +177,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | ID | タスク | テスト | 依存 | Status |
 |---|---|---|---|---|
 | T-72 | R29: 新規 clone からのビルド | CI のクリーンビルド | — | [x] |
-| T-72a | R29 の残り: Linux でのビルドと CI ジョブ(`support.h` の `_popen`/`_getpid`、Linux preset、`Acceptance.BenchSmoke`) | CI の Linux ジョブ | T-72 | [ ] |
+| T-72a | R29 の残り: Linux でのビルドと CI ジョブ(`support.h` の `_popen`/`_getpid`、Linux preset、`Acceptance.BenchSmoke`) | CI の Linux ジョブ(実装とローカル Linux での確認は済み。push 後に CI が通ったら完了) | T-72 | [ ] |
 | T-73 | R03: CFG の辺の修正 | `tests/review/r03_test.cpp` | — | [x] |
 | T-73a | R03 の残り: `try`→`catch`・range-for の辺、`[[noreturn]]`/`_Noreturn` の属性判定 | `tests/cfg_test.cpp` | T-73,T-74 | [x] |
 | T-74 | R04: frontend の lowering 欠落の修正 | `tests/review/r04_test.cpp` | — | [x] |

@@ -2,9 +2,9 @@
 #include "ir/ir.h"
 #include "ir/ir_dump.h"
 
-#include <gtest/gtest.h>
+#include "portable.h"
 
-#include <process.h>
+#include <gtest/gtest.h>
 
 #include <filesystem>
 #include <fstream>
@@ -141,7 +141,8 @@ TEST(Ir, BrokenHasDiagnostics) {
 // analysis state.
 TEST(Ir, ShadowedNamesHaveDistinctDeclIds) {
   const std::string file =
-      (std::filesystem::temp_directory_path() / ("kagami_ir_" + std::to_string(_getpid()) + ".c"))
+      (std::filesystem::temp_directory_path() /
+       ("kagami_ir_" + std::to_string(kagami::testing_support::processId()) + ".c"))
           .generic_string();
   std::ofstream(file, std::ios::binary)
       << "int g; void h(int);\n"

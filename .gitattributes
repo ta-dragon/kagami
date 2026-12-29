@@ -10,3 +10,4 @@
 *.in text
 *.json text
 CMakeLists.txt text
+*.sh text eol=lf

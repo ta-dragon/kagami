@@ -103,9 +103,33 @@ if(KAGAMI_HAVE_LIBCLANG)
   target_include_directories(kagami_core PUBLIC ${KAGAMI_CLANG_C_INCLUDE_DIR})
   target_link_libraries(kagami_core PUBLIC ${KAGAMI_LIBCLANG_LIBRARY})
   target_compile_definitions(kagami_core PUBLIC KAGAMI_HAVE_CLANG=1)
+  # Outside Windows libclang resolves its built-in headers (stddef.h, ...)
+  # against the working directory, so the frontend has to name them.
+  if(NOT WIN32)
+    string(REGEX MATCH "^[0-9]+" _kagami_major "${KAGAMI_LLVM_VERSION}")
+    set(_kagami_resource_dir "")
+    foreach(_dir ${KAGAMI_CLANG_C_INCLUDE_DIR}/../lib ${KAGAMI_LIBCLANG_LIBRARY}/..)
+      get_filename_component(_candidate ${_dir}/clang/${_kagami_major} ABSOLUTE)
+      if(NOT _kagami_resource_dir AND EXISTS ${_candidate}/include/stddef.h)
+        set(_kagami_resource_dir ${_candidate})
+      endif()
+    endforeach()
+    if(NOT _kagami_resource_dir)
+      message(FATAL_ERROR "KAGAMI: Clang ${_kagami_major} built-in headers not found "
+                          "next to ${KAGAMI_LIBCLANG_LIBRARY}")
+    endif()
+    set_source_files_properties(kagami/frontend/clang_frontend.cpp PROPERTIES
+      COMPILE_DEFINITIONS "KAGAMI_CLANG_RESOURCE_DIR=\"${_kagami_resource_dir}\"")
+  endif()
 endif()
 
 add_executable(kagami kagami/cli/main.cpp)
+# Without the .exe suffix the program would collide with the directory that holds
+# the generated headers (src/kagami in the build tree).
+if(NOT WIN32)
+  set_target_properties(kagami PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+endif()
 target_link_libraries(kagami PRIVATE kagami_core)
 if(WIN32)
   target_link_libraries(kagami PRIVATE dbghelp)

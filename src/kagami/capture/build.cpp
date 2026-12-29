@@ -263,7 +263,13 @@ std::optional<int> runCompilerWrapper(const std::vector<std::string>& args) {
   std::vector<std::string> recorded = args;
   recorded[0] = real;
   std::string error;
-  expandResponseFiles(recorded, cwd, Quoting::Windows, error); // kept as @file on failure
+  // cl drivers read response files by the Windows rules on every system.
+#ifdef _WIN32
+  const Quoting quoting = Quoting::Windows;
+#else
+  const Quoting quoting = isClCommand(recorded) ? Quoting::Windows : Quoting::Posix;
+#endif
+  expandResponseFiles(recorded, cwd, quoting, error); // kept as @file on failure
   if (isClCommand(recorded)) {
     // cl also takes options and include directories from the environment.
     const auto before = splitCommand(getEnvironment("CL"), Quoting::Windows, false);

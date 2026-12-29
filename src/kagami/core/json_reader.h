@@ -6,7 +6,6 @@
 #pragma once
 
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace kagami::core {
@@ -17,11 +16,18 @@ struct Json {
   bool boolean = false;
   std::string text; ///< string value, or the number as written
   std::vector<Json> items;
-  std::vector<std::pair<std::string, Json>> members;
+  /// Not std::pair: it needs a complete Json, and libstdc++ 13 rejects that.
+  struct Member;
+  std::vector<Member> members;
 
   bool isString() const { return type == Type::String; }
   /// Member of an object; nullptr when absent. The last duplicate wins.
   const Json* find(const std::string& key) const;
+};
+
+struct Json::Member {
+  std::string first;
+  Json second;
 };
 
 /// False with `error` when `text` is not exactly one JSON value.
