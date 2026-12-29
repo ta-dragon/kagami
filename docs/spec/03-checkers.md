@@ -95,11 +95,15 @@ Impact/Integrity は既定値。`Phase` は初提供 Phase。
 | KGM-LOG-004 | TAUTOLOGICAL_EXPR | 常に真/偽の式(相同比較、bool 同値) | 4 | Low | 570 | P2 |
 | KGM-LOG-005 | SELF_ASSIGNMENT | 自己代入 | 4 | Low | 563 | P2 |
 | KGM-LOG-006 | COPY_PASTE | 両分岐が同一(コピーペースト) | 4 | Medium | 482 | P2 |
-| KGM-LOG-007 | MISSING_BREAK | switch の fallthrough 欠落 | 4 | Medium | 484 | P2 |
-| KGM-LOG-008 | MISSING_DEFAULT | switch の default 欠落(enum 全値網羅外) | 3 | Low | 484 | P3 |
+| KGM-LOG-007 | MISSING_BREAK | 意図の記載がない fallthrough(次の case が値を上書き、または switch 内で 1 か所だけ) | 2–3 | Medium | 484 | P2 |
+| KGM-LOG-008 | MISSING_DEFAULT | `x % n` の取り得る値に case がなく default もない(case が設定した変数を後で読む場合) | 2 | Low | 478 | P3 |
 | KGM-LOG-009 | IDENTICAL_BRANCHES | 同一の then/else 本文 | 4 | Medium | 482 | P3 |
-| KGM-LOG-010 | INFINITE_LOOP | 脱出不能なループ | 3 | Medium | 835 | P3 |
+| KGM-LOG-010 | INFINITE_LOOP | 出口がなく、条件が真のままになると示せるループ(`for(;;)`・`while(1)` は対象外) | 3 | Medium | 835 | P3 |
 | KGM-LOG-011 | UNREACHABLE_BRANCH | 条件の矛盾による到達不能分岐 | 4 | Medium | 570 | P3 |
+| KGM-LOG-012 | MISLEADING_BLOCK | 迷い込んだ `;`、波括弧がなく見た目と違う実行範囲 | 3 | Medium | 483 | P2 |
+| KGM-LOG-013 | OPERATOR_MISUSE | 関数アドレスと null の比較、条件内の定数代入、結果を使わない比較 | 3 | Medium | 480/481/482 | P2 |
+| KGM-LOG-014 | UNBOUNDED_RECURSION | 全経路が自分を呼ぶ、または引数を変えずに呼ぶ再帰 | 3 | Medium | 674 | P3 |
+| KGM-LOG-015 | REACHABLE_ASSERT | 代入済みの値で必ず失敗する、または未検査の外部入力で失敗する assert(`assert(0)` は対象外) | 3 | Medium | 617 | P3 |
 
 ### 2.7 API 誤用
 
@@ -121,6 +125,7 @@ Impact/Integrity は既定値。`Phase` は初提供 Phase。
 | KGM-CONC-002 | MISSING_LOCK | 保護対象変数のロック取得欠落 | 3 | High | 662 | P3 |
 | KGM-CONC-003 | LOCK_ORDER_DEADLOCK | 二重ロックの順序矛盾(デッドロック) | 3 | High | 667 | P3 |
 | KGM-CONC-004 | ATOMIC_MISUSE | atomic/ memory_order の誤用 | 2 | Medium | 682 | P3 |
+| KGM-CONC-005 | LOCK_MISUSE | 二重ロック・二重解除・未ロックの解除・早期 return でのロック保持(関数内) | 3 | High | 764/765/832/667 | P3 |
 
 ### 2.9 C++ 語義
 
@@ -207,13 +212,13 @@ P1 でコア約 15、P2 で残を実装(合計 ≥ 20 で FR-STY-001 AC 充足)�
 
 | ID | Name | 説明 | Group | Phase |
 |---|---|---|---|---|
-| KGM-STY-001 | UNUSED_VARIABLE | 未使用ローカル変数 | style | P1 |
+| KGM-STY-001 | UNUSED_VARIABLE | 未使用ローカル変数(CWE-563) | style | P1 |
 | KGM-STY-002 | UNUSED_PARAMETER | 未使用パラメータ | style | P1 |
 | KGM-STY-003 | UNUSED_FUNCTION | 未使用関数(全体到達性: entry/export/vtable 不reach) | unusedFunction | P1 |
 | KGM-STY-004 | UNUSED_STRUCT_MEMBER | 未使用構造体メンバ | style | P1 |
 | KGM-STY-005 | UNUSED_INCLUDE | 未使用インクルード | style | P1 |
 | KGM-STY-006 | UNUSED_TYPEDEF | 未使用 typedef | style | P2 |
-| KGM-STY-007 | REDUNDANT_ASSIGNMENT | 上書きされるまでの代入(冗長) | style | P1 |
+| KGM-STY-007 | REDUNDANT_ASSIGNMENT | 読まれる前に上書きされる代入(CWE-563、整合度 2) | style | P1 |
 | KGM-STY-008 | REDUNDANT_CODE | 到達不能/重複文 | style | P1 |
 | KGM-STY-009 | DUPLICATE_BRANCH | 同一の then/else 分岐(CFG) | style | P1 |
 | KGM-STY-010 | DUPLICATE_EXPRESSION | 重複式(同一演算の繰り返し) | style | P1 |
