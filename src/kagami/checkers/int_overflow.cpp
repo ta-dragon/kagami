@@ -25,6 +25,12 @@ std::optional<midend::IntType> typeOfExpr(const ir::Node* n) {
 std::optional<midend::IntRange> overflow(const std::string& op, const Bounds& a, const Bounds& b,
                                          midend::IntType type) {
   using Side = std::optional<long long>;
+  if (op == "/" || op == "%") { // only the minimum divided by -1
+    const long long min = midend::typeRange(type).lo;
+    if (a.lo != min || !(b.lo == -1 || b.hi == -1))
+      return std::nullopt;
+    return midend::rangeBinaryOp("-", midend::rangeOf(0), midend::rangeOf(min)).range;
+  }
   std::vector<std::pair<Side, Side>> corners;
   if (op == "+")
     corners = {{a.hi, b.hi}, {a.lo, b.lo}};
@@ -52,13 +58,13 @@ void IntOverflowChecker::onOperator(engine::Context& context, const engine::Oper
   Bounds a = boundsOf(context, event.lhs), b;
   std::optional<midend::IntType> type;
   if (n->kind == K::Binary && n->kids.size() == 2) {
-    const bool compound = op == "+=" || op == "-=" || op == "*=";
+    const bool compound = op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=";
     if (compound) {
       op.pop_back();
       const auto ta = typeOfExpr(n->kids[0]), tb = typeOfExpr(n->kids[1]);
       if (ta && tb)
         type = midend::commonType(*ta, *tb);
-    } else if (op == "+" || op == "-" || op == "*") {
+    } else {
       type = typeOfExpr(n);
     }
     b = boundsOf(context, event.rhs);
@@ -76,7 +82,7 @@ void IntOverflowChecker::onOperator(engine::Context& context, const engine::Oper
       return;
     }
   }
-  if (!type || !type->isSigned || (op != "+" && op != "-" && op != "*"))
+  if (!type || !type->isSigned || (op != "+" && op != "-" && op != "*" && op != "/" && op != "%"))
     return;
   const auto result = overflow(op, a, b, *type);
   if (!result)

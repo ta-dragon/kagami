@@ -95,6 +95,27 @@ Bounds bounds(const engine::Context& context, const Value& v, int depth) {
   if (facts && facts->lo == facts->hi)
     return {facts->lo, facts->lo};
 
+  const auto same = [&](const Value& x) { return x.isSym() && x.id == v.id; };
+  // `v < n` also narrows the range of v to the limit of n's type. That is no
+  // evidence: drop a side which a comparison with an unbounded value gave.
+  std::optional<midend::IntRange> proven = facts;
+  bool lowOpen = false, highOpen = false;
+  for (const engine::Relation& r : context.state().relations) {
+    if (!proven || r.op == 0 || same(r.a) == same(r.b))
+      continue;
+    const long long strict = (r.op == 1) == r.truth ? 1 : 0;
+    const Value& other = same(r.a) ? r.b : r.a;
+    const auto range = context.range(other);
+    const bool upper = same(r.a) == r.truth;
+    const Bounds known = bounds(context, other, depth + 2);
+    if (!range || (upper ? known.hi.has_value() : known.lo.has_value()))
+      continue;
+    if (upper && proven->hi == combine("-", range->hi, strict))
+      highOpen = true;
+    if (!upper && proven->lo == combine("+", range->lo, strict))
+      lowOpen = true;
+  }
+
   Bounds out;
   const auto from =
       info.interned ? derived(context, info, depth + 1) : std::optional<Bounds>(std::nullopt);
@@ -106,20 +127,19 @@ Bounds bounds(const engine::Context& context, const Value& v, int depth) {
         out = {};
     }
     // A condition can only tighten what the operands give.
-    if (facts && out.lo)
+    if (facts && out.lo && !lowOpen)
       out.lo = std::max(*out.lo, facts->lo);
-    if (facts && out.hi)
+    if (facts && out.hi && !highOpen)
       out.hi = std::min(*out.hi, facts->hi);
   } else if (facts) {
     const auto type = info.type ? midend::typeRange(*info.type) : midend::IntRange{};
-    if (!info.type || facts->lo != type.lo)
+    if (!lowOpen && (!info.type || facts->lo != type.lo))
       out.lo = facts->lo;
-    if (!info.type || facts->hi != type.hi)
+    if (!highOpen && (!info.type || facts->hi != type.hi))
       out.hi = facts->hi;
   }
 
   // Comparisons between two unknown values.
-  const auto same = [&](const Value& x) { return x.isSym() && x.id == v.id; };
   for (const engine::Relation& r : context.state().relations) {
     if (r.op == 0 || same(r.a) == same(r.b))
       continue;
@@ -223,6 +243,14 @@ Bounds subtract(const Bounds& a, const Bounds& b) {
 }
 
 Bounds multiply(const Bounds& a, const Bounds& b) {
+  // A constant factor scales whichever sides are known.
+  if (a.exact() || b.exact()) {
+    const Bounds& x = a.exact() ? b : a;
+    const auto c = a.exact() ? a.lo : b.lo;
+    if (*c >= 0)
+      return {combine("*", x.lo, c), combine("*", x.hi, c)};
+    return {combine("*", x.hi, c), combine("*", x.lo, c)};
+  }
   if (a.lo && b.lo && *a.lo >= 0 && *b.lo >= 0)
     return {combine("*", a.lo, b.lo), combine("*", a.hi, b.hi)};
   if (!a.lo || !a.hi || !b.lo || !b.hi)

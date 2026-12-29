@@ -366,8 +366,15 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
     return;
   }
 
+  // A range-for over a non-empty array runs its body before it can leave.
+  bool first = false;
+  if (b.branch && b.branch->kind == K::ForRange && !state.loops.find(block) &&
+      b.branch->kids.size() >= 2) {
+    const ir::Type* range = typeOf(b.branch->kids[b.branch->kids.size() - 2]);
+    first = isArrayType(range) && range->arraySize && *range->arraySize > 0;
+  }
   for (const CfgEdge& e : b.succs) {
-    if (e.kind != EdgeKind::Exception)
+    if (e.kind != EdgeKind::Exception && !(first && e.cond == "exit"))
       follow(f, block, e, state);
   }
 }

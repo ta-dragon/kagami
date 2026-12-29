@@ -76,13 +76,13 @@ TEST(ForwardBufferOverflow, BadPairDetects) {
   ASSERT_FALSE(d.notes.empty());
   EXPECT_NE(d.notes[0].find("buf"), std::string::npos);
   EXPECT_NE(d.notes[0].find("8"), std::string::npos);
-  // assign (i = 0) + bound + overflow events; bound BEFORE overflow.
+  // assign (i = 0) + loop condition + overflow events, in that order.
   int assignSeq = -1, boundSeq = -1, overflowSeq = -1;
   for (const DefectEvent& e : d.events) {
     if (e.kind == "assign" && e.symbol == "i")
       assignSeq = e.seq;
-    if (e.kind == "bound" && e.symbol == "i")
-      boundSeq = e.seq;
+    if (e.kind == "branch" && e.symbol == "i")
+      boundSeq = e.seq; // the loop condition the path took
     if (e.kind == "overflow")
       overflowSeq = e.seq;
   }
@@ -124,20 +124,22 @@ TEST(ForwardBufferOverflow, TrackedBoundVarDetects) {
   ASSERT_EQ(defects.size(), 1u);
   EXPECT_EQ(defects[0].function, "fwdBoundVarBad");
   EXPECT_EQ(defects[0].location.line, 40); // buf[i] = i;
-  // bound event carries the resolved constant.
-  bool sawBound8 = false;
+  // The path shows the loop condition with the tracked bound.
+  bool sawBound = false;
   for (const DefectEvent& e : defects[0].events) {
-    if (e.kind == "bound" && e.value == "8")
-      sawBound8 = true;
+    if (e.kind == "branch" && e.condition == "i <= lim")
+      sawBound = true;
   }
-  EXPECT_TRUE(sawBound8);
+  EXPECT_TRUE(sawBound);
 }
 
-TEST(ForwardBufferOverflow, GlobalBaseSilent) {
-  // v0 limitation pinned: a global buffer base is untracked → silent.
+TEST(ForwardBufferOverflow, GlobalBaseDetects) {
+  // int gbuf[4]; gbuf[9]: a global array has its declared size (R14).
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
-  EXPECT_TRUE(runChecker(res.tu, "fwdGlobalBad").empty());
+  auto defects = runChecker(res.tu, "fwdGlobalBad");
+  ASSERT_EQ(defects.size(), 1u);
+  EXPECT_EQ(defects[0].location.line, 49);
 }
 
 TEST(ForwardBufferOverflow, PostLoopExitDetects) {

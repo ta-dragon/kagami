@@ -77,13 +77,13 @@ TEST(BackwardBufferOverflow, BadPairDetects) {
   ASSERT_FALSE(d.notes.empty());
   EXPECT_NE(d.notes[0].find("buf"), std::string::npos);
   EXPECT_NE(d.notes[0].find("-1"), std::string::npos);
-  // assign (i = 0) + bound + overflow events; bound BEFORE overflow.
+  // assign (i = 0) + loop condition + overflow events, in that order.
   int assignSeq = -1, boundSeq = -1, overflowSeq = -1;
   for (const DefectEvent& e : d.events) {
     if (e.kind == "assign" && e.symbol == "i")
       assignSeq = e.seq;
-    if (e.kind == "bound" && e.symbol == "i")
-      boundSeq = e.seq;
+    if (e.kind == "branch" && e.symbol == "i")
+      boundSeq = e.seq; // the loop condition the path took
     if (e.kind == "overflow")
       overflowSeq = e.seq;
   }

@@ -20,14 +20,12 @@ void TruncatedConversionChecker::onOperator(engine::Context& context,
   const Bounds v = boundsOf(context, event.lhs);
   const midend::IntRange range = midend::typeRange(*target);
   const bool explicitCast = n->kind == ir::Node::Kind::Cast;
-  if (explicitCast) {
-    if (!(v.lo && *v.lo > range.hi) && !(v.hi && *v.hi < range.lo))
-      return;
-  } else {
-    const long long bits = 2 * range.hi + 1; // the unsigned maximum
-    if (!(v.hi && *v.hi > bits) && !(v.lo && *v.lo < range.lo))
-      return;
-  }
+  // An implicit conversion may keep every bit: up to the unsigned maximum.
+  const long long top = explicitCast ? range.hi : 2 * range.hi + 1;
+  const bool above = (v.lo && *v.lo > top) || (!explicitCast && v.hi && *v.hi > top);
+  const bool below = (v.hi && *v.hi < range.lo) || (!explicitCast && v.lo && *v.lo < range.lo);
+  if (!above && !below)
+    return;
 
   engine::Context::Report r;
   r.defect = defect(197);
