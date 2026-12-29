@@ -21,6 +21,38 @@ def castle(root, split):
                "lines": {path: t["lines"]}, "split": split(t["name"])}
 
 
+# Headers of a MinGW-w64 installation next to the suite, for the Windows cases.
+MINGW = "../mingw/usr/share/mingw-w64/include"
+MINGW_CXX = "../mingw/usr/lib/gcc/x86_64-w64-mingw32"
+WINDOWS_HEADER = re.compile(r"#\s*include\s*<(windows|winsock2?|process|direct|winldap|wincrypt)\.h>", re.I)
+
+
+def _needs_windows(path):
+    """A Windows header is included although _WIN32 was not asked for."""
+    guards = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            text = line.lstrip()
+            if re.match(r"#\s*if", text):
+                guards.append("_WIN32" in text and "ifndef" not in text)
+            elif re.match(r"#\s*else", text) and guards:
+                guards[-1] = False
+            elif re.match(r"#\s*endif", text) and guards:
+                guards.pop()
+            elif WINDOWS_HEADER.match(text) and not any(guards):
+                return True
+    return False
+
+
+def _windows_args(root, cxx):
+    args = ["--target=x86_64-w64-mingw32", "-isystem", MINGW]
+    versions = os.path.join(root, MINGW_CXX)
+    if cxx and os.path.isdir(versions):
+        std = f"{MINGW_CXX}/{sorted(os.listdir(versions))[-1]}/include/c++"
+        args = [args[0], "-isystem", std, "-isystem", std + "/x86_64-w64-mingw32", *args[1:]]
+    return args
+
+
 JULIET_VARIANT = re.compile(r"_(\d\d)$")
 
 
@@ -42,9 +74,16 @@ def _juliet_case(root, name):
     # CWE401_Memory_Leak__new_char_10a.cpp -> CWE401_Memory_Leak__new_char_10
     stem = re.sub(r"(_\d\d)([a-e]|_bad|_good\w*|_base)?\.\w+$", r"\1", os.path.basename(sources[0]))
     pre = f"x/{name}/"
+    args = ["-I", pre + "src/testcasesupport", "-DINCLUDEMAIN"]
+    # The wide-character cases of these groups pass wide strings to functions
+    # that take them on Windows only (exec, open, LoadLibrary).
+    wide = "wchar_t" in stem and group.split("_")[0] in ("CWE23", "CWE36", "CWE78", "CWE114",
+                                                         "CWE426", "CWE427")
+    if wide or any(_needs_windows(os.path.join(root, pre + s)) for s in sources):
+        args += _windows_args(root, sources[0].endswith(".cpp"))
     return {"id": f"{stem}#{name.split('-')[0]}", "group": group.split("_")[0], "cwes": cwes,
             "bad": True, "files": [pre + s for s in sources], "dirs": [f"x/{name}"],
-            "args": ["-I", pre + "src/testcasesupport", "-DINCLUDEMAIN"], "match": "juliet",
+            "args": args, "match": "juliet",
             "stem": stem}
 
 
@@ -150,3 +189,57 @@ def svcomp(root, split):
 
 
 PREPARE = {"castle": castle, "juliet": juliet, "svcomp": svcomp}
+
+
+def _sate6(root, split, name):
+    """SARD trace locations in the shared buggy and fixed source trees."""
+    truth_dir = os.path.join(os.path.dirname(__file__), "truth")
+    def read(suffix):
+        with open(os.path.join(truth_dir, f"sate6-{name}{suffix}.json"), encoding="utf-8") as f:
+            return json.load(f)
+    records = [(r, True) for r in read("")]
+    if name == "wireshark":
+        records += [(r, False) for r in read("-fixed")]
+    # Join connected cases by their source paths across both trees.
+    parent = list(range(len(records)))
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    owners = {}
+    for i, (r, _) in enumerate(records):
+        for path in r["lines"]:
+            if path in owners:
+                parent[find(i)] = find(owners[path])
+            else:
+                owners[path] = i
+    components = {}
+    for i, (r, _) in enumerate(records):
+        components.setdefault(find(i), set()).update(r["lines"])
+    for i, (r, bad) in enumerate(records):
+        half = split("sate6-" + name + ":" + "|".join(sorted(components[find(i)])))
+        tree = ("x/sqlite-3.21-buggy" if name == "sqlite" else
+                "x/wireshark-1.2-" + ("buggy" if bad else "fixed"))
+        lines = {tree + "/" + p: ns for p, ns in r["lines"].items()}
+        sources = [p for p in lines if p.endswith((".c", ".cpp"))]
+        if name == "sqlite":
+            args = ["-I", tree, "-I", tree + "/src", "-I", tree + "/ext/rtree",
+                    "-I", tree + "/ext/icu", "-DSQLITE_OS_UNIX=1", "-DHAVE_CONFIG_H"]
+        else:
+            args = ["-I", tree, "-I", tree + "/epan", "-DHAVE_CONFIG_H", "-DINET6",
+                    "-D_U_=__attribute__((unused))"]
+        yield {"id": r["id"], "group": "SATE6-" + name, "cwes": r["cwes"],
+               "bad": bad, "files": sources, "args": args, "match": "lines", "lines": lines,
+               "split": half, "shared": True, "clean_lines_only": not bad}
+
+
+def sate6_sqlite(root, split):
+    return _sate6(root, split, "sqlite")
+
+
+def sate6_wireshark(root, split):
+    return _sate6(root, split, "wireshark")
+
+
+PREPARE.update({"sate6_sqlite": sate6_sqlite, "sate6_wireshark": sate6_wireshark})

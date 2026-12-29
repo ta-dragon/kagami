@@ -8,6 +8,7 @@ jobs:
   # A fresh clone must configure, build and pass the tests on its own.
   clean-build:
     runs-on: windows-2022 # the preset needs the Visual Studio 17 2022 generator
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-llvm
@@ -18,6 +19,7 @@ jobs:
   # The same on Linux x64 with the "linux" presets (GCC, pinned libclang).
   linux-clean-build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-llvm
@@ -29,6 +31,7 @@ jobs:
   windows-msvc:
     needs: clean-build
     runs-on: windows-2022
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-llvm

@@ -205,8 +205,8 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 
 | ID | 内容 | 確認 | 依存 | Status |
 |---|---|---|---|---|
-| T-84 | 評価ハーネス `tools/bench` と CASTLE・Juliet 1.3.1 の読み込み、最初の計測 | `kbench.py score` | T-80b | [ ] |
-| T-85 | SATE6(Wireshark 1.2、SQLite 3.21)の読み込みと最初の計測 | 同上 | T-84 | [ ] |
+| T-84 | 評価ハーネス `tools/bench` と CASTLE・Juliet 1.3.1 の読み込み、最初の計測 | `kbench.py score` | T-80b | [x] |
+| T-85 | SATE6(Wireshark 1.2、SQLite 3.21)の読み込みと最初の計測([結果](bench/sate6.md)。SQLite は埋め込まれた欠陥が合体版ソース向けで、分割ソースでは 24 本中 16 本が不完全 → T-89 の後に測り直す) | 同上 | T-84 | [x] |
 | T-86 | SV-COMP 2026(メモリ安全・オーバーフロー・Juliet 以外)の読み込みと最初の計測 | 同上 | T-84 | [ ] |
 | T-87 | SecVulEval・LLM4Security の読み込みと最初の計測(単体で解析できる範囲を明記) | 同上 | T-84 | [ ] |
 | T-88 | 関数間解析: 呼び出し先を文脈ごとに中へ入って調べ、欠陥も報告する。大域定数・関数ポインタ・回数の決まったループの値も追う | `tests/bench/t88_test.cpp`、Juliet・CASTLE | T-84 | [ ] |
