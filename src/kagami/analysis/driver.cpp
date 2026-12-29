@@ -202,6 +202,63 @@ void finishLocations(const ir::TranslationUnit& tu, const DriverOptions& options
   }
 }
 
+/// The path checkers' reports of a unit. A function is explored on its own and
+/// from every call of it, so one defect can be found several times: it is one
+/// report per sink and cause, the one of the function's own exploration if
+/// there is one.
+class Reports {
+ public:
+  explicit Reports(size_t checkers) : found_(checkers), index_(checkers) {}
+
+  /// Add what exploring `root` found. `conditions` / `sinks`: which to take.
+  void add(const ir::Node* root, engine::RunResult&& run, bool conditions, bool sinks) {
+    for (size_t c = 0; c < run.defects.size() && c < found_.size(); ++c) {
+      for (size_t i = 0; i < run.defects[c].size(); ++i) {
+        const engine::ReportSite& site = run.sites[c][i];
+        if (site.condition ? !conditions : !sinks)
+          continue;
+        Found next{std::move(run.defects[c][i]), site.function, site.function == root};
+        const auto [it, added] =
+            index_[c].emplace(std::make_pair(site.sink, site.cause), found_[c].size());
+        if (added) {
+          found_[c].push_back(std::move(next));
+          continue;
+        }
+        Found& old = found_[c][it->second];
+        if (next.own != old.own ? next.own : next.defect.events.size() < old.defect.events.size())
+          old = std::move(next);
+      }
+    }
+  }
+
+  struct Found {
+    Defect defect;
+    const ir::Node* function; ///< contains the sink
+    bool own;                 ///< found exploring that function itself
+  };
+
+  /// Per checker and function, the function's own findings first.
+  std::map<const ir::Node*, std::vector<std::vector<Defect>>> byFunction() {
+    std::map<const ir::Node*, std::vector<std::vector<Defect>>> out;
+    for (size_t c = 0; c < found_.size(); ++c) {
+      for (const bool own : {true, false}) {
+        for (Found& f : found_[c]) {
+          if (f.own != own)
+            continue;
+          auto& lists = out[f.function];
+          lists.resize(found_.size());
+          lists[c].push_back(std::move(f.defect));
+        }
+      }
+    }
+    return out;
+  }
+
+ private:
+  std::vector<std::vector<Found>> found_;
+  std::vector<std::map<std::pair<int, int>, size_t>> index_;
+};
+
 bool hasBody(const ir::Node& fn) {
   return std::any_of(fn.kids.begin(), fn.kids.end(),
                      [](const ir::Node* k) { return k && k->kind == ir::Node::Kind::Compound; });
@@ -283,45 +340,120 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
   if (options.budget.steps != 0)
     run.budget = &budget; // an explicit budget bounds everything
 
+  // What the calls of the unit can be followed into (T-88).
+  std::unique_ptr<engine::Program> program;
+  if (!hooks.empty())
+    program = std::make_unique<engine::Program>(tu, fns, incomplete);
+
+  struct Row {
+    const ir::Node* fn = nullptr;
+    AnalysisResult result;
+    std::vector<std::vector<Defect>> others; ///< parallel to checkers
+  };
+  std::vector<Row> rows;
+  Reports reports(hooks.size());
   for (ir::Node* fn : fns) {
     if (!fn || (fn->isSystemHeader && !options.systemHeaders))
       continue;
-    AnalysisResult r;
-    r.function = fn->name;
-    r.file = fn->loc.file;
-    engine::RunResult explored;
+    Row row;
+    row.fn = fn;
+    row.result.function = fn->name;
+    row.result.file = fn->loc.file;
     if (!hooks.empty()) {
       if (const auto cfg = midend::buildCfg(fn)) {
         run.incomplete = incomplete.count(fn) != 0;
-        explored = engine::run(*cfg, *fn, hooks, run);
-        r.truncated = explored.truncated;
-        if (explored.truncated)
+        run.program = program.get();
+        engine::RunResult explored = engine::run(*cfg, *fn, hooks, run);
+        bool truncated = explored.truncated;
+        if (!explored.contextual) {
+          reports.add(fn, std::move(explored), true, true);
+        } else {
+          // "On every path" is only said of the function on its own, and what
+          // that finds stands when the run with calls was cut short.
+          run.program = nullptr;
+          engine::RunResult alone = engine::run(*cfg, *fn, hooks, run);
+          const bool partial = explored.truncated;
+          truncated = truncated || alone.truncated;
+          reports.add(fn, std::move(explored), false, true);
+          reports.add(fn, std::move(alone), true, partial);
+        }
+        row.result.truncated = truncated;
+        if (truncated)
           out.truncatedFunctions.push_back(fn->name);
       }
     }
-    size_t path = 0;
-    for (Checker* c : checkers) {
-      if (c->pathHooks()) {
-        if (path < explored.defects.size()) {
-          for (Defect& d : explored.defects[path])
-            r.defects.push_back(std::move(d));
-        }
-        ++path;
-        continue;
-      }
-      for (Defect d : c->analyzeFunction(*fn, budget))
-        r.defects.push_back(std::move(d));
+    row.others.resize(checkers.size());
+    for (size_t c = 0; c < checkers.size(); ++c) {
+      if (!checkers[c]->pathHooks())
+        row.others[c] = checkers[c]->analyzeFunction(*fn, budget);
     }
-    finishLocations(tu, options, r.defects);
-    const bool body = hasBody(*fn);
-    if (body || !r.defects.empty())
-      out.results.push_back(std::move(r));
-    if (body)
-      ++out.functionsAnalyzed;
+    rows.push_back(std::move(row));
     if (budget.exhausted()) {
       out.budgetExhausted = true;
       break; // partial results (spec 02 §7.2)
     }
+  }
+
+  // One row per function, its defects in checker order. A sink can lie in a
+  // function the budget did not reach, or (a lambda) in none of the list.
+  auto found = reports.byFunction();
+  const auto take = [&](Row& row) {
+    const auto it = found.find(row.fn);
+    size_t path = 0;
+    for (size_t c = 0; c < checkers.size(); ++c) {
+      std::vector<Defect>* from = &row.others[c];
+      if (checkers[c]->pathHooks()) {
+        from = it == found.end() ? nullptr : &it->second[path];
+        ++path;
+      }
+      if (from) {
+        for (Defect& d : *from)
+          row.result.defects.push_back(std::move(d));
+      }
+    }
+    if (it != found.end())
+      found.erase(it);
+  };
+  const auto finish = [&](Row& row) {
+    finishLocations(tu, options, row.result.defects);
+    const bool body = hasBody(*row.fn);
+    if (body || !row.result.defects.empty())
+      out.results.push_back(std::move(row.result));
+    if (body)
+      ++out.functionsAnalyzed;
+  };
+  for (Row& row : rows) {
+    take(row);
+    finish(row);
+  }
+  for (const ir::Node* fn : fns) {
+    if (!fn || !found.count(fn))
+      continue;
+    Row row;
+    row.fn = fn;
+    row.result.function = fn->name;
+    row.result.file = fn->loc.file;
+    row.others.resize(checkers.size());
+    take(row);
+    finishLocations(tu, options, row.result.defects);
+    if (!row.result.defects.empty())
+      out.results.push_back(std::move(row.result));
+  }
+  // What is left is in no listed function: by position in the unit.
+  std::vector<std::pair<int, const ir::Node*>> rest;
+  for (const auto& [fn, lists] : found)
+    rest.emplace_back(fn->id, fn);
+  std::sort(rest.begin(), rest.end());
+  for (const auto& [id, fn] : rest) {
+    Row row;
+    row.fn = fn;
+    row.result.function = fn->name;
+    row.result.file = fn->loc.file;
+    row.others.resize(checkers.size());
+    take(row);
+    finishLocations(tu, options, row.result.defects);
+    if (!row.result.defects.empty())
+      out.results.push_back(std::move(row.result));
   }
 
   // Merge whole-TU results into the matching per-function rows. If the budget

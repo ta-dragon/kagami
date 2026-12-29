@@ -72,10 +72,12 @@ add_library(kagami_core STATIC
   kagami/checkers/unused_function.cpp
   kagami/checkers/unused_variable.cpp
   kagami/checkers/use_after_free.cpp
+  kagami/engine/call.cpp
   kagami/engine/eval.cpp
   kagami/engine/executor.cpp
   kagami/engine/models.cpp
   kagami/engine/path_engine.cpp
+  kagami/engine/program.cpp
   kagami/engine/summary.cpp
   kagami/engine/semantics.cpp
   kagami/engine/trace.cpp

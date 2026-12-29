@@ -69,10 +69,16 @@ Limits limitsForLevel(analysis::CheckLevel level) {
     l.statesPerBlock = 8;
     l.steps = 2000;
     l.forks = 16;
+    l.depth = 2;
+    l.calleeSteps = 500;
+    l.inlineSteps = 2000;
   } else if (level == analysis::CheckLevel::Deep) {
     l.statesPerBlock = 192;
     l.steps = 200000;
     l.forks = 256;
+    l.depth = 6;
+    l.calleeSteps = 20000;
+    l.inlineSteps = 200000;
   }
   return l;
 }
@@ -97,18 +103,24 @@ Engine::Engine(const midend::Cfg& cfg, const ir::Node& fn, const std::vector<Hoo
       u_(*universe_) {
   context_.engine_ = this;
   result_.defects.resize(hooks_.size());
+  result_.sites.resize(hooks_.size());
   reported_.resize(hooks_.size());
 }
 
 void Engine::collectDeclarations(const ir::Node& fn) {
-  int heap = 0, resource = 0;
-  std::map<const ir::Node*, bool> allocators;
+  if (own_.count(&fn))
+    return;
+  std::set<int>& own = own_[&fn];
+  explored_.push_back(&fn);
+  // Allocation sites are numbered in the order the functions are explored.
   walkNodes(fn, [&](const ir::Node& n) {
     if (n.declId >= 0 && (n.kind == K::Var || n.kind == K::ParmVar)) {
       names_[n.declId] = n.name;
       decls_[n.declId] = &n;
-      if (!n.hasStaticStorage)
+      if (!n.hasStaticStorage) {
         locals_.insert(n.declId);
+        own.insert(n.declId);
+      }
     } else if (n.declId >= 0 && n.kind == K::DeclRef) {
       names_.emplace(n.declId, n.name);
     } else if (n.declId >= 0 && n.kind == K::MemberRef) {
@@ -129,7 +141,7 @@ void Engine::collectDeclarations(const ir::Node& fn) {
       }
     }
     if (allocates && !sites_.count(&n)) {
-      sites_[&n] = file ? ++resource : ++heap;
+      sites_[&n] = file ? ++resourceSites_ : ++heapSites_;
       for (int instance = 1; instance <= 2; ++instance)
         tokens_[u_.region(RegionKind::Heap, 0, n.id, instance)] =
             (file ? "res" : "heap") + std::to_string(sites_[&n]);
@@ -139,8 +151,8 @@ void Engine::collectDeclarations(const ir::Node& fn) {
 
 /// The natural loop of every back edge. A jump into a loop makes the walk
 /// reach further back, which only forgets more.
-void Engine::findLoops(Frame& f) {
-  const std::vector<CfgBlock>& blocks = f.cfg->blocks;
+void Engine::findLoops(const midend::Cfg& cfg, Shape& f) {
+  const std::vector<CfgBlock>& blocks = cfg.blocks;
   std::vector<std::vector<unsigned>> preds(blocks.size());
   for (const CfgBlock& b : blocks) {
     for (const CfgEdge& e : b.succs)
@@ -171,14 +183,18 @@ void Engine::findLoops(Frame& f) {
   }
 }
 
-void Engine::prepare(Frame& f) {
-  const std::vector<CfgBlock>& blocks = f.cfg->blocks;
+const Shape& Engine::shapeOf(const midend::Cfg& cfg) {
+  std::unique_ptr<Shape>& slot = shapes_[&cfg];
+  if (slot)
+    return *slot;
+  slot = std::make_unique<Shape>();
+  Shape& f = *slot;
+  const std::vector<CfgBlock>& blocks = cfg.blocks;
   const size_t n = blocks.size();
-  f.visited.resize(n);
   f.order.assign(n, 0);
   f.live.assign(n, {});
   if (!n)
-    return;
+    return f;
 
   // Depth-first: back edges and reverse postorder.
   std::vector<int> mark(n, 0); // 1: on the stack, 2: done
@@ -204,7 +220,7 @@ void Engine::prepare(Frame& f) {
   }
   for (size_t i = 0; i < postorder.size(); ++i)
     f.order[postorder[i]] = static_cast<int>(postorder.size() - i);
-  findLoops(f);
+  findLoops(cfg, f);
 
   for (const CfgBlock& b : blocks) {
     const auto use = [&](const ir::Node& node) {
@@ -226,6 +242,7 @@ void Engine::prepare(Frame& f) {
       }
     }
   }
+  return f;
 }
 
 bool Engine::step() {
@@ -238,6 +255,14 @@ bool Engine::step() {
     }
     options_.budget->consume();
   }
+  if (frame_->depth > 0) { // callees have a budget of their own
+    if (inlineSteps_ >= frame_->stepLimit) {
+      truncate();
+      return false;
+    }
+    ++inlineSteps_;
+    return true;
+  }
   if (result_.steps >= options_.limits.steps) {
     truncate();
     stopped_ = true;
@@ -247,22 +272,33 @@ bool Engine::step() {
   return true;
 }
 
-void Engine::explore(Frame& f, State initial) {
+void Engine::explore(Frame& f, std::vector<State> initial) {
   if (f.cfg->blocks.empty())
     return;
-  f.work[{f.order[0], 0}] = {0, std::move(initial)};
-  while (!f.work.empty() && !stopped_) {
+  f.visited.resize(f.cfg->blocks.size());
+  f.plain.assign(f.cfg->blocks.size(), 0);
+  for (State& st : initial)
+    f.work[{f.shape->order[0], f.sequence++}] = {0, std::move(st)};
+  while (!f.work.empty() && !stopped_ && !(f.depth > 0 && f.failed)) {
     auto node = f.work.extract(f.work.begin());
     processBlock(f, node.mapped().first, std::move(node.mapped().second));
   }
 }
 
 void Engine::processBlock(Frame& f, unsigned block, State state) {
-  // An inlined callee must not drop the caller's variables.
-  collect(state, options_.keepExitStates || inlineDepth_ > 0 ? nullptr : &f.live[block]);
+  collect(state, options_.keepExitStates ? nullptr : &f.shape->live[block], f.own);
   if (!f.visited[block].insert(fingerprint(state)).second)
     return; // an equivalent state was explored from here
-  if (f.visited[block].size() > options_.limits.statesPerBlock) {
+  // Iterations run through are bounded by their number, not by this.
+  const size_t allowed =
+      f.depth > 0 ? std::min(options_.limits.statesPerBlock, options_.limits.calleeStates)
+                  : options_.limits.statesPerBlock;
+  const bool through = std::any_of(state.loops.begin(), state.loops.end(), [](const auto& l) {
+    return l.second.count > 2 && !l.second.widened;
+  });
+  if (through
+          ? f.visited[block].size() > allowed + 2 * static_cast<size_t>(options_.limits.iterations)
+          : ++f.plain[block] > allowed) {
     truncate();
     return;
   }
@@ -285,8 +321,11 @@ void Engine::processBlock(Frame& f, unsigned block, State state) {
       truncate();
     }
   }
-  for (State& st : states)
+  for (State& st : states) {
+    if (f.depth > 0 && f.failed)
+      return;
     leaveBlock(f, block, std::move(st));
+  }
 }
 
 void Engine::leaveBlock(Frame& f, unsigned block, State state) {
@@ -305,9 +344,10 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
   if (!normal) {
     const ir::Node* last = b.stmts.empty() ? nullptr : strip(b.stmts.back());
     if (f.cfg->fallthroughExit == block) {
-      exitPath(f, std::move(state), ExitKind::EndOfBody, f.fn);
+      exitPath(std::move(state), ExitKind::EndOfBody, f.fn,
+               f.depth > 0 ? fresh("(result)", nullptr) : Value{});
     } else if (last && last->kind == K::Throw && !exceptions) {
-      exitPath(f, std::move(state), ExitKind::Throw, last);
+      exitPath(std::move(state), ExitKind::Throw, last, Value{});
     }
     return;
   }
@@ -320,6 +360,7 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
     const midend::IntType label_t =
         selector ? midend::promoteType(*selector) : midend::IntType{32, true, false};
     for (Out& o : eval(std::move(state), b.cond)) {
+      std::vector<std::pair<const CfgEdge*, State>> taken;
       for (const CfgEdge& e : b.succs) {
         if (e.kind != EdgeKind::Case && e.kind != EdgeKind::Default)
           continue;
@@ -350,7 +391,11 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
         declRefs(b.cond, ev.sources);
         ev.text = exprText(b.cond) + ": " + (e.cond.empty() ? "default" : e.cond);
         record(st, std::move(ev));
-        follow(f, block, e, std::move(st));
+        taken.emplace_back(&e, std::move(st));
+      }
+      for (auto& [e, st] : taken) {
+        st.splits += taken.size() > 1;
+        follow(f, block, *e, std::move(st));
       }
     }
     return;
@@ -363,10 +408,22 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
     const bool loop = b.branch && (b.branch->kind == K::For || b.branch->kind == K::While);
     loop_ = loop ? b.branch : nullptr;
     Conds outs = condition(std::move(state), b.cond, b.branch);
-    if (b.branch && b.branch->kind == K::If && inlineDepth_ == 0)
+    if (b.branch && b.branch->kind == K::If && f.depth == 0)
       logCondition(before, b.cond, b.branch, outs);
     loop_ = nullptr;
     for (CondOut& c : outs) {
+      // Leaving a loop that was run through: entering it again starts anew.
+      if (!c.truth && options_.program) {
+        const auto done = [&](unsigned head) {
+          if (const Loop* l = c.state.loops.find(head); l && !l->widened)
+            c.state.loops.erase(head);
+        };
+        done(block);
+        for (const CfgEdge& e : b.succs) {
+          if (f.shape->backEdges.count({block, e.target})) // do-while
+            done(e.target);
+        }
+      }
       for (const CfgEdge& e : b.succs) {
         if (e.kind == (c.truth ? EdgeKind::True : EdgeKind::False))
           follow(f, block, e, c.state);
@@ -382,53 +439,116 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
     const ir::Type* range = typeOf(b.branch->kids[b.branch->kids.size() - 2]);
     first = isArrayType(range) && range->arraySize && *range->arraySize > 0;
   }
+  std::vector<const CfgEdge*> next;
   for (const CfgEdge& e : b.succs) {
     if (e.kind != EdgeKind::Exception && !(first && e.cond == "exit"))
-      follow(f, block, e, state);
+      next.push_back(&e);
   }
+  state.splits += next.size() > 1;
+  for (const CfgEdge* e : next)
+    follow(f, block, *e, state);
 }
 
 void Engine::follow(Frame& f, unsigned from, const CfgEdge& e, State state) {
-  if (f.backEdges.count({from, e.target})) {
-    int& count = state.loops[e.target];
-    if (++count >= 2) {
-      // Two iterations were explored as they are; from here on whatever the
-      // loop modifies is unknown, which covers any number of further ones.
-      count = 2;
-      widen(state, f.loopBodies[e.target]);
-      result_.widened = true;
+  if (f.shape->backEdges.count({from, e.target})) {
+    Loop& loop = state.loops[e.target];
+    if (++loop.count >= 2) {
+      // With a bound the path decides, the loop runs as it is: the last
+      // iteration did not fork, and this function has steps to spare.
+      const bool bounded = f.cfg->blocks[from].cond || f.cfg->blocks[e.target].cond;
+      const bool spare = f.depth > 0 ? inlineSteps_ + options_.limits.calleeSteps / 4 < f.stepLimit
+                                     : result_.steps < options_.limits.steps / 4;
+      if (options_.program && !loop.widened && bounded && spare && loop.splits == state.splits &&
+          loop.count <= options_.limits.iterations) {
+        result_.contextual = true;
+      } else {
+        // Two iterations were explored as they are; from here on whatever the
+        // loop modifies is unknown, which covers any number of further ones.
+        loop.count = 2;
+        loop.widened = true;
+        const auto body = f.shape->loopBodies.find(e.target);
+        if (body != f.shape->loopBodies.end())
+          widen(state, body->second);
+        result_.widened = true;
+      }
     }
+    if (Loop* l = state.loops.find(e.target))
+      l->splits = state.splits;
   }
-  f.work.emplace(std::make_pair(f.order[e.target], ++f.sequence),
+  f.work.emplace(std::make_pair(f.shape->order[e.target], ++f.sequence),
                  std::make_pair(e.target, std::move(state)));
 }
 
 void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
   std::set<int> written;
   bool memory = false;
+  std::map<int, int> direction; ///< declId → 1 only grows, -1 only shrinks, 0 either
+  const auto step = [&](int decl, int way) {
+    const auto [it, added] = direction.emplace(decl, way);
+    if (!added && it->second != way)
+      it->second = 0;
+  };
   const auto note = [&](const ir::Node& n) {
     const bool write = (n.kind == K::Binary && isAssignOp(n.opSpelling)) ||
                        (n.kind == K::Unary && (n.opSpelling == "++" || n.opSpelling == "--"));
     if (write && !n.kids.empty()) {
       const ir::Node* target = strip(n.kids.front());
-      if (target && target->kind == K::DeclRef && target->declId >= 0)
+      if (target && target->kind == K::DeclRef && target->declId >= 0) {
         written.insert(target->declId);
-      else
+        int way = n.opSpelling == "++" ? 1 : n.opSpelling == "--" ? -1 : 0;
+        if ((n.opSpelling == "+=" || n.opSpelling == "-=") && n.kids.size() > 1) {
+          const ir::Node* by = strip(n.kids[1]);
+          if (by && by->kind == K::IntegerLiteral && by->intValue && *by->intValue >= 0)
+            way = n.opSpelling == "+=" ? 1 : -1;
+        }
+        step(target->declId, way);
+      } else {
         memory = true;
+      }
     }
     if (n.kind == K::Unary && n.opSpelling == "&" && !n.kids.empty()) {
       const ir::Node* target = strip(n.kids.front());
-      if (target && target->kind == K::DeclRef)
+      if (target && target->kind == K::DeclRef) {
         written.insert(target->declId);
+        step(target->declId, 0);
+      }
     }
-    if (n.kind == K::Var && n.declId >= 0)
+    if (n.kind == K::Var && n.declId >= 0) {
       written.insert(n.declId);
+      step(n.declId, 0);
+    }
     if (n.kind == K::Call || n.kind == K::New || n.kind == K::Delete || n.kind == K::Construct ||
         n.kind == K::Lambda)
       memory = true;
   };
   for (const ir::Node* n : code)
     walkNodes(*n, note);
+
+  // A counter stays on its side of the value it has now. That prunes paths
+  // (`i < 0` after `i++`) but says nothing about how far it gets.
+  std::vector<std::pair<RegionId, Value>> counters;
+  if (options_.program) {
+    for (const auto& [decl, way] : direction) {
+      if (!way || addressTaken_.count(decl))
+        continue;
+      const RegionId region = u_.region(RegionKind::Local, 0, decl);
+      const Value* v = st.store.find(region);
+      const auto type = v ? intTypeOfValue(*v) : std::nullopt;
+      const auto now = type ? knownRange(st, *v) : std::nullopt;
+      if (!now || !type->isSigned)
+        continue;
+      midend::IntRange range = midend::typeRange(*type);
+      (way > 0 ? range.lo : range.hi) = way > 0 ? now->lo : now->hi;
+      SymInfo info;
+      info.op = "(counter)";
+      info.type = *type;
+      const Value next = Value::sym(u_.newSym(std::move(info)));
+      Facts& f = st.facts[next.id];
+      f.range = range;
+      f.openLow = f.openHigh = true;
+      counters.emplace_back(region, next);
+    }
+  }
 
   std::vector<RegionId> gone;
   for (const auto& [region, value] : st.store) {
@@ -449,6 +569,10 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
       escapeRegion(st, to);
     st.store.erase(region);
   }
+  for (const auto& [region, value] : counters) {
+    st.store[region] = value;
+    result_.contextual = true;
+  }
   std::erase_if(st.uninit, [&](RegionId r) {
     const Region root = u_.get(u_.rootOf(r));
     return memory || (root.kind == RegionKind::Local && written.count(root.key));
@@ -458,7 +582,7 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
 }
 
 /// Forget what no later statement can observe, so that paths can merge.
-void Engine::collect(State& st, const std::set<int>* live) {
+void Engine::collect(State& st, const std::set<int>* live, const std::set<int>* own) {
   std::unordered_set<RegionId> roots;
   std::unordered_set<SymId> syms;
   std::vector<RegionId> todo;
@@ -482,7 +606,8 @@ void Engine::collect(State& st, const std::set<int>* live) {
     const Region& r = u_.get(root);
     if (r.kind == RegionKind::Global || r.kind == RegionKind::This ||
         r.kind == RegionKind::Literal ||
-        (r.kind == RegionKind::Local && (!live || live->count(r.key) || st.escaped(root))))
+        (r.kind == RegionKind::Local &&
+         (!live || !own->count(r.key) || live->count(r.key) || st.escaped(root))))
       markRegion(root);
   }
   for (const auto& [region, object] : st.objects) {
@@ -521,7 +646,7 @@ void Engine::collect(State& st, const std::set<int>* live) {
            (r.b.isSym() && !observable(observable, r.b.id, 0));
   });
   if (live)
-    std::erase_if(st.fresh, [&](int d) { return !live->count(d); });
+    std::erase_if(st.fresh, [&](int d) { return own->count(d) && !live->count(d); });
 }
 
 namespace {
@@ -592,7 +717,12 @@ class Describer {
     }
     key.put(1 + static_cast<std::uint64_t>(f->nullness));
     key.put((f->range ? 1u : 0u) | (f->zeroAdmitted ? 2u : 0u) | (f->fromDeref ? 4u : 0u) |
-            (f->openLow ? 8u : 0u) | (f->openHigh ? 16u : 0u));
+            (f->openLow ? 8u : 0u) | (f->openHigh ? 16u : 0u) | (f->assumed ? 32u : 0u) |
+            (f->seen ? 64u : 0u));
+    if (f->seen) {
+      key.put(static_cast<std::uint64_t>(f->seen->lo));
+      key.put(static_cast<std::uint64_t>(f->seen->hi));
+    }
     if (f->range) {
       key.put(static_cast<std::uint64_t>(f->range->lo));
       key.put(static_cast<std::uint64_t>(f->range->hi));
@@ -691,9 +821,9 @@ std::string Engine::fingerprint(const State& st) const {
   for (int decl : st.fresh)
     d.key.put(static_cast<std::uint64_t>(decl));
   d.key.bytes += '|';
-  for (const auto& [block, count] : st.loops) {
+  for (const auto& [block, loop] : st.loops) {
     d.key.put(block);
-    d.key.put(static_cast<std::uint64_t>(count));
+    d.key.put(static_cast<std::uint64_t>(loop.count) * 2 + loop.widened);
   }
   for (const auto& [site, count] : st.allocations) {
     d.key.put(static_cast<std::uint64_t>(site->id));
@@ -706,9 +836,10 @@ std::string Engine::fingerprint(const State& st) const {
   return std::move(d.key.bytes);
 }
 
-void Engine::exitPath(const Frame& f, State st, ExitKind kind, const ir::Node* node) {
-  if (inlineDepth_ > 0) {
-    const_cast<Frame&>(f).returns.push_back({std::move(st), fresh("(result)", nullptr)});
+void Engine::exitPath(State st, ExitKind kind, const ir::Node* node, const Value& value) {
+  if (frame_->depth > 0) {
+    if (kind != ExitKind::Throw) // a handler sees the state before the call
+      leaveCallee(std::move(st), value, node);
     return;
   }
   for (const auto& [region, object] : st.objects) {
@@ -814,7 +945,7 @@ void Engine::logCondition(const State& before, const ir::Node* cond, const ir::N
     return;
   // What was known about the subject before the condition ran.
   RegionId where = 0;
-  const auto variable = [&](int decl) {
+  const auto variable = [&](int decl) { // conditions of the root function only
     return u_.region(locals_.count(decl) ? RegionKind::Local : RegionKind::Global, 0, decl);
   };
   if (subject->kind != K::MemberRef) {
@@ -884,9 +1015,15 @@ RunResult Engine::run() {
   Frame f;
   f.cfg = &cfg_;
   f.fn = &fn_;
-  prepare(f);
-  explore(f, State{});
+  f.shape = &shapeOf(cfg_);
+  f.self = u_.region(RegionKind::This, 0, 0);
+  f.own = &own_[&fn_];
+  f.stepLimit = options_.limits.inlineSteps;
+  frame_ = &f;
+  explore(f, {State{}});
+  inCondition_ = true;
   finishConditions();
+  inCondition_ = false;
   result_.truncated = truncated_;
   result_.universe = universe_;
   for (const auto& [decl, node] : decls_)

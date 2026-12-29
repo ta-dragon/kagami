@@ -452,18 +452,33 @@ bool Engine::setNonNull(State& st, const Value& v) {
 bool Engine::isOpen(const State& st, const Value& v, bool high) const {
   if (!v.isSym())
     return v.kind != Value::Kind::Int;
-  const Facts* f = st.facts.find(v.id);
-  if (!f || !f->range || (high ? f->openHigh : f->openLow))
-    return true;
-  const SymInfo& info = u_.sym(v.id);
-  if (info.type) {
-    const IntRange type = midend::typeRange(*info.type);
-    if (high ? f->range->hi == type.hi : f->range->lo == type.lo)
+  const auto open = [&](SymId s, bool upper) {
+    const Facts* f = st.facts.find(s);
+    if (!f || !f->range || (upper ? f->openHigh : f->openLow))
       return true;
+    const SymInfo& info = u_.sym(s);
+    if (!info.type)
+      return false;
+    const IntRange type = midend::typeRange(*info.type);
+    return upper ? f->range->hi == type.hi : f->range->lo == type.lo;
+  };
+  if (open(v.id, high))
+    return true;
+  // Its parts must be limited on both sides. They are shared: visit each once.
+  std::vector<SymId> todo{v.id};
+  std::unordered_set<SymId> seen{v.id};
+  while (!todo.empty()) {
+    const SymId s = todo.back();
+    todo.pop_back();
+    for (const Value& a : u_.sym(s).args) {
+      if (!a.isSym() || !seen.insert(a.id).second)
+        continue;
+      if (open(a.id, false) || open(a.id, true))
+        return true;
+      todo.push_back(a.id);
+    }
   }
-  return std::any_of(info.args.begin(), info.args.end(), [&](const Value& a) {
-    return a.isSym() && (isOpen(st, a, false) || isOpen(st, a, true));
-  });
+  return false;
 }
 
 /// Narrow a symbol to [lo, hi]; false when nothing remains.
@@ -671,6 +686,12 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   }
   if (!p.region)
     return fresh(p.name, p.type);
+  if (options_.program && p.decl >= 0 && !locals_.count(p.decl) && !st.store.find(p.region)) {
+    if (const ir::Node* var = options_.program->constantGlobal(p.decl)) {
+      result_.contextual = true;
+      return constantValue(st, *var);
+    }
+  }
   if (isRecordType(p.type)) {
     Value v;
     v.kind = Value::Kind::Aggregate;
@@ -686,11 +707,21 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   } else if (!unwritten(st, p.region)) {
     const Value v = fresh(p.name, p.type);
     st.store[p.region] = v;
+    // In a callee: what the memory held before the call, unless it is its own.
+    const Region root = u_.get(u_.rootOf(p.region));
+    if (frame_->depth > 0 && !(root.kind == RegionKind::Local && frame_->own->count(root.key)))
+      inputs_[v.id] = frame_->depth;
     return v;
   }
   // Reading a freed block is USE_AFTER_FREE, whatever it held.
   const Object* object = st.objects.find(u_.rootOf(p.region));
-  if (!object || object->status != Object::Status::Freed)
+  // Past the end of the array it is an overflow, not an uninitialized read.
+  const Region accessed = u_.get(p.region);
+  const Extent* bounds =
+      accessed.kind == RegionKind::Element ? u_.extent(accessed.parent) : nullptr;
+  const bool outside =
+      bounds && bounds->element > 0 && accessed.index >= bounds->bytes / bounds->element;
+  if (!outside && (!object || object->status != Object::Status::Freed))
     emit(st, &Hooks::onUninitRead, UninitEvent{at, p.name, p.refs, p.type, p.region});
   std::string name = p.name;
   const Region r = u_.get(p.region);
@@ -748,10 +779,20 @@ void Engine::escape(State& st, const Value& v) {
     escapeContents(st, v.id);
     break;
   case Value::Kind::Sym: {
-    const SymInfo info = u_.sym(v.id);
-    escapeRegion(st, info.region);
-    for (const Value& a : info.args)
-      escape(st, a);
+    // The parts of an expression are shared: visit each symbol once.
+    std::vector<Value> todo{v};
+    std::unordered_set<SymId> seen;
+    while (!todo.empty()) {
+      const Value next = todo.back();
+      todo.pop_back();
+      if (!next.isSym()) {
+        escape(st, next);
+      } else if (seen.insert(next.id).second) {
+        const SymInfo info = u_.sym(next.id);
+        escapeRegion(st, info.region);
+        todo.insert(todo.end(), info.args.rbegin(), info.args.rend());
+      }
+    }
     break;
   }
   default:
@@ -759,9 +800,24 @@ void Engine::escape(State& st, const Value& v) {
   }
 }
 
+/// A static of this unit that code from outside has no way to write.
+bool Engine::keptByOthers(RegionId region) const {
+  const Region& root = u_.get(u_.rootOf(region));
+  return options_.program && root.kind == RegionKind::Global &&
+         options_.program->privateGlobal(root.key);
+}
+
 /// Unknown code ran or an unknown address was written.
-void Engine::clobber(State& st) {
-  st.store.eraseIf([&](const auto& item) { return !isPrivate(st, item.first); });
+void Engine::clobber(State& st, bool hidden) {
+  st.store.eraseIf([&](const auto& item) {
+    if (isPrivate(st, item.first))
+      return false;
+    if (!hidden && keptByOthers(item.first)) {
+      result_.contextual = true;
+      return false;
+    }
+    return true;
+  });
 }
 
 void Engine::havoc(State& st, RegionId region) {
@@ -793,7 +849,8 @@ void Engine::store(State& st, const Place& p, Value v) {
     if (target.kind != RegionKind::Local && u_.rootKind(p.region) != RegionKind::This) {
       st.store.eraseIf([&](const auto& item) {
         const Region& r = u_.get(item.first);
-        if (item.first == p.region || r.root == target.root || isPrivate(st, item.first))
+        if (item.first == p.region || r.root == target.root || isPrivate(st, item.first) ||
+            keptByOthers(item.first))
           return false;
         if (target.kind == RegionKind::Field)
           return r.kind == RegionKind::Field && r.key == target.key;
@@ -870,7 +927,10 @@ bool Engine::deref(State& st, const Value& pointer, const ir::Node* node, const 
   if (byCall && !(unchecked && n == Nullness::Unknown))
     return true; // the callee may cope with it (memcpy of 0 bytes)
   if (n == Nullness::Null) {
-    lostObjects(st, node);
+    // Only a callee's test says so: the path ends, and nothing follows from it.
+    const Facts* f = pointer.isSym() ? st.facts.find(pointer.id) : nullptr;
+    if (!f || !f->assumed)
+      lostObjects(st, node);
     return false;
   }
   if (pointer.isSym() && n == Nullness::Unknown) {
@@ -918,13 +978,22 @@ void Engine::release(State& st, const Value& pointer, Family family, const ir::N
   record(st, std::move(ev));
 }
 
-/// Values pointing at a recycled allocation instance become unknown.
+/// Values pointing at a recycled allocation instance become unknown; where
+/// they are stored stays written.
 void Engine::forgetRegionReferences(State& st, RegionId region) {
-  st.store.eraseIf([&](const auto& item) {
-    const Value& v = item.second;
+  st.store.eraseIf([&](const auto& item) { return u_.rootOf(item.first) == region; });
+  std::vector<std::pair<RegionId, bool>> stale;
+  for (const auto& [at, v] : st.store) {
     const RegionId to = v.kind == Value::Kind::Addr ? v.id : v.isSym() ? u_.sym(v.id).region : 0;
-    return (to && u_.rootOf(to) == region) || u_.rootOf(item.first) == region;
-  });
+    if (to && u_.rootOf(to) == region)
+      stale.emplace_back(at, isPointerValue(v));
+  }
+  for (const auto& [at, pointer] : stale) {
+    SymInfo info;
+    info.op = "(recycled)";
+    info.pointer = pointer;
+    st.store[at] = Value::sym(u_.newSym(std::move(info)));
+  }
 }
 
 Value Engine::allocate(State& st, const ir::Node* site, Family family, bool nonNull) {
