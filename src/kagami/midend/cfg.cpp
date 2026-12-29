@@ -4,7 +4,6 @@
 #include "midend/reach.h"
 
 #include <algorithm>
-#include <cctype>
 #include <iterator>
 #include <optional>
 #include <sstream>
@@ -87,12 +86,9 @@ std::optional<bool> literalCondition(const ir::Node* n) {
     n = n->kids.front();
   if (!n)
     return std::nullopt;
-  if (n->kind == K::BoolLiteral && (n->stringValue == "true" || n->stringValue == "false"))
-    return n->stringValue == "true";
-  // A literal produced by a macro may come without usable token text; its
-  // value is then meaningless.
-  if (n->kind == K::IntegerLiteral && n->intValue && !n->stringValue.empty() &&
-      std::isdigit(static_cast<unsigned char>(n->stringValue.front())))
+  if ((n->kind == K::IntegerLiteral || n->kind == K::BoolLiteral ||
+       n->kind == K::CharacterLiteral) &&
+      n->intValue)
     return *n->intValue != 0;
   return std::nullopt;
 }

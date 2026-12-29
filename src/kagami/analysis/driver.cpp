@@ -82,11 +82,12 @@ void renderExpr(const ir::Node& n, std::string& out) {
     out += " " + withoutPositions(n.name);
   if (!n.opSpelling.empty())
     out += " " + n.opSpelling;
-  if (n.intValue)
+  // A literal is identified by its value, so `10` and a macro for it agree.
+  if (n.intValue && !n.isLineNumber)
     out += " " + std::to_string(*n.intValue);
   if (n.floatValue)
     out += " " + std::to_string(*n.floatValue);
-  if (!n.stringValue.empty())
+  if (!n.stringValue.empty() && !n.intValue && !n.floatValue)
     out += " " + std::to_string(n.stringValue.size()) + ":" + n.stringValue;
   if (n.kind == ir::Node::Kind::Cast && n.type)
     out += " " + withoutPositions(ir::typeToString(n.type));

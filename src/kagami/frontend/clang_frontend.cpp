@@ -403,27 +403,6 @@ std::string stripTagPrefix(const std::string& spelling) {
   return s;
 }
 
-long long parseIntegerLiteral(const std::string& text) {
-  std::string s = text;
-  while (!s.empty()) {
-    char c = s.back();
-    if (c == 'u' || c == 'U' || c == 'l' || c == 'L')
-      s.pop_back();
-    else
-      break;
-  }
-  const char* p = s.c_str();
-  unsigned long long v = std::strtoull(p, nullptr, 0);
-  return static_cast<long long>(v);
-}
-
-double parseDoubleLiteral(const std::string& text) {
-  std::string s = text;
-  if (!s.empty() && (s.back() == 'f' || s.back() == 'F'))
-    s.pop_back();
-  return std::strtod(s.c_str(), nullptr);
-}
-
 std::string firstWord(const std::string& s) {
   size_t i = 0;
   while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i])))
@@ -646,6 +625,79 @@ class Lowering {
     for (const std::string& t : tokensOf(c))
       out += t;
     return out;
+  }
+
+  // --- literals ------------------------------------------------------------
+
+  /// Value of a literal (or constant expression) as clang evaluates it. The
+  /// tokens of the extent are no use for literals that come from macros.
+  static void evaluate(CXCursor c, ir::Node* n) {
+    CXEvalResult result = clang_Cursor_Evaluate(c);
+    if (!result)
+      return;
+    const CXEvalResultKind kind = clang_EvalResult_getKind(result);
+    if (kind == CXEval_Int && (!n->type || n->type->bitWidth <= 64)) {
+      n->intValue = clang_EvalResult_isUnsignedInt(result)
+                        ? static_cast<long long>(clang_EvalResult_getAsUnsigned(result))
+                        : clang_EvalResult_getAsLongLong(result);
+    } else if (kind == CXEval_Float) {
+      n->floatValue = clang_EvalResult_getAsDouble(result);
+    }
+    clang_EvalResult_dispose(result);
+  }
+
+  /// The single token spelling a literal, read where it is written (the macro
+  /// definition for a macro body). Empty for scratch and built-in buffers.
+  std::string spelledToken(CXCursor c) {
+    CXFile file = nullptr;
+    unsigned offset = 0;
+    clang_getSpellingLocation(clang_getCursorLocation(c), &file, nullptr, nullptr, &offset);
+    if (!file)
+      return "";
+    // The one-character range at the spelling yields the token starting there.
+    // (clang_getToken returns nothing for some macro arguments.)
+    CXToken* tokens = nullptr;
+    unsigned count = 0;
+    clang_tokenize(tu_,
+                   clang_getRange(clang_getLocationForOffset(tu_, file, offset),
+                                  clang_getLocationForOffset(tu_, file, offset + 1)),
+                   &tokens, &count);
+    std::string out;
+    if (count > 0) {
+      const CXTokenKind kind = clang_getTokenKind(tokens[0]);
+      if (kind == CXToken_Literal || kind == CXToken_Keyword) // keyword: true/false
+        out = cxstr(clang_getTokenSpelling(tu_, tokens[0]));
+    }
+    if (tokens)
+      clang_disposeTokens(tu_, tokens, count);
+    return out;
+  }
+
+  /// A string literal may be several tokens ("a" "b").
+  std::string stringText(CXCursor c) {
+    CXFile spelled = nullptr, used = nullptr;
+    unsigned spelledAt = 0, usedAt = 0;
+    const CXSourceLocation loc = clang_getCursorLocation(c);
+    clang_getSpellingLocation(loc, &spelled, nullptr, nullptr, &spelledAt);
+    clang_getFileLocation(loc, &used, nullptr, nullptr, &usedAt);
+    if (!spelled) // __FILE__, __DATE__, #x
+      return "";
+    if (used && clang_File_isEqual(spelled, used) && spelledAt == usedAt)
+      return tokenText(c);
+    return cxstr(clang_getCursorSpelling(c)); // macro body: clang prints it
+  }
+
+  ir::Node* lowerLiteral(ir::Node::Kind k, CXCursor c) {
+    auto* n = mk(k, c);
+    n->type = lowerType(clang_getCursorType(c));
+    n->stringValue = spelledToken(c);
+    evaluate(c, n);
+    // Only __LINE__ (or a paste that happens to match) has no token and a
+    // value at or just after the line it is used on.
+    n->isLineNumber = k == ir::Node::Kind::IntegerLiteral && n->stringValue.empty() &&
+                      n->intValue && *n->intValue >= n->loc.line &&
+                      *n->intValue <= n->loc.line + 16LL;
+    return n;
   }
 
   static unsigned startOffset(CXSourceLocation loc) {
@@ -1244,9 +1296,9 @@ class Lowering {
       auto* n = mk(K::Case, c);
       for (CXCursor child : childrenOf(c)) {
         if (auto* kid = lowerCursor(child)) {
+          if (n->kids.empty() && clang_isExpression(clang_getCursorKind(child)))
+            evaluate(child, n); // `case -1:`, `case 'a':`, `case RED:`
           n->kids.push_back(kid);
-          if (kid->kind == K::IntegerLiteral && !n->intValue)
-            n->intValue = kid->intValue;
         }
       }
       return n;
@@ -1407,40 +1459,18 @@ class Lowering {
         lowerUnevaluated(n, child); // explicit template arguments
       return n;
     }
-    case CXCursor_IntegerLiteral: {
-      auto* n = mk(K::IntegerLiteral, c);
-      n->type = lowerType(clang_getCursorType(c));
-      std::string text = tokenText(c);
-      n->stringValue = text;
-      n->intValue = parseIntegerLiteral(text);
-      return n;
-    }
-    case CXCursor_FloatingLiteral: {
-      auto* n = mk(K::FloatingLiteral, c);
-      n->type = lowerType(clang_getCursorType(c));
-      std::string text = tokenText(c);
-      n->stringValue = text;
-      n->floatValue = parseDoubleLiteral(text);
-      return n;
-    }
-    case CXCursor_CharacterLiteral: {
-      auto* n = mk(K::CharacterLiteral, c);
-      n->type = lowerType(clang_getCursorType(c));
-      n->stringValue = tokenText(c);
-      return n;
-    }
+    case CXCursor_IntegerLiteral:
+      return lowerLiteral(K::IntegerLiteral, c);
+    case CXCursor_FloatingLiteral:
+      return lowerLiteral(K::FloatingLiteral, c);
+    case CXCursor_CharacterLiteral:
+      return lowerLiteral(K::CharacterLiteral, c);
+    case CXCursor_CXXBoolLiteralExpr:
+      return lowerLiteral(K::BoolLiteral, c);
     case CXCursor_StringLiteral: {
       auto* n = mk(K::StringLiteral, c);
       n->type = lowerType(clang_getCursorType(c));
-      n->stringValue = tokenText(c); // includes quotes in v0
-      return n;
-    }
-    case CXCursor_CXXBoolLiteralExpr: {
-      auto* n = mk(K::BoolLiteral, c);
-      std::string text = tokenText(c);
-      n->stringValue = text;
-      n->intValue = (text == "true") ? 1 : 0;
-      n->type = lowerType(clang_getCursorType(c));
+      n->stringValue = stringText(c); // includes quotes
       return n;
     }
     case CXCursor_CStyleCastExpr:
