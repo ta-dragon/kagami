@@ -192,6 +192,10 @@ KAGAMI_REVIEW_CASES(
     Case{"measured_length_is_no_dead_check", "c", ANY, false,
          LIBC "void f(void){ char d[100]=\"\"; size_t n=strlen(d); if(100-n>1) use(d); "
               "if(strlen(d)==0) use(d); }"},
+    Case{"builtin_alloca", "c", FWD, true,
+         LIBC "void f(void){ char*d=__builtin_alloca(8); strcpy(d,\"0123456789\"); use(d); }"},
+    Case{"builtin_memcpy", "c", FWD, true,
+         LIBC "void f(void){ char d[8]; __builtin_memcpy(d,\"0123456789\",11); use(d); }"},
     Case{"strcat_appends", "c", FWD, true,
          LIBC "void f(void){ char d[8]=\"abcd\"; strcat(d,\"efgh\"); use(d); }"},
     Case{"strcat_fits", "c", ANY, false,

@@ -80,6 +80,16 @@ Value asPointer(Value v, const ir::Node* expr) {
   return expr && ir::isNullConstant(expr) ? Value::null() : v;
 }
 
+/// Does `callee` name a function? libclang gives builtins a type of their own;
+/// those with a model (glibc's alloca is one) count too.
+bool isFunctionName(const ir::Node* callee) {
+  if (!callee || callee->kind != K::DeclRef || !callee->type)
+    return false;
+  return callee->type->canonicalKind == ir::Type::Kind::Function ||
+         (callee->name.starts_with("__builtin_") &&
+          (findModel(callee->name) || findTransfer(callee->name)));
+}
+
 std::string valueText(const Value& v) {
   if (v.kind == Value::Kind::Null)
     return "null";
@@ -973,8 +983,7 @@ Outs Engine::evalCall(State st, const ir::Node* n) {
   const ir::Type* type = functionType(callee);
 
   std::vector<Arguments> paths;
-  const bool named = callee && callee->kind == K::DeclRef && callee->type &&
-                     callee->type->canonicalKind == ir::Type::Kind::Function;
+  const bool named = isFunctionName(callee);
   // `T x(a, b)`: a constructor call lists only its arguments.
   const bool construct =
       !named && !type && isRecordType(n->type) && !(callee && callee->kind == K::MemberRef);
@@ -1140,8 +1149,7 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   Outs out;
   const ir::Type* type = functionType(callee);
   const std::string name = callee ? callee->name : std::string();
-  const bool function = callee && callee->kind == K::DeclRef && callee->type &&
-                        callee->type->canonicalKind == ir::Type::Kind::Function;
+  const bool function = isFunctionName(callee);
   const FunctionModel* model = function ? findModel(name) : nullptr;
   const auto done = [&](State&& s, const Value& v) {
     out.push_back({std::move(s), v});
