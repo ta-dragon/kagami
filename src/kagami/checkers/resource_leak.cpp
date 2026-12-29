@@ -11,11 +11,13 @@ ResourceLeakChecker::ResourceLeakChecker()
                   analysis::Impact::Medium) {}
 
 void ResourceLeakChecker::onLeak(engine::Context& context, const engine::LeakEvent& event) {
-  if (event.object.family != engine::Family::File || context.incomplete())
+  if (!engine::isResource(event.object.family) || event.reallocation || context.incomplete())
     return;
   const std::string token = context.token(event.region);
   engine::Context::Report r;
   r.defect = defect(404);
+  if (event.object.family != engine::Family::Mapping)
+    r.defect.taxonomy.cwe.push_back(775);
   r.defect.notes.push_back("resource " + token + " never released");
   r.sink = event.object.allocNode;
   r.eventAt = event.exitNode;

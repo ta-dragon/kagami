@@ -377,7 +377,7 @@ TEST(CliRules, ListShowSetAndErrors) {
 TEST(CliRules, DefaultRegistryAndToggle) {
   CheckerRegistry registry;
   ASSERT_TRUE(registerDefaultCheckers(registry));
-  ASSERT_EQ(registry.size(), 25u);
+  ASSERT_EQ(registry.size(), 28u);
 
   RulesOptions list;
   list.command = "list";
