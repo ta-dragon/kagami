@@ -59,6 +59,12 @@ std::optional<long long> charValue(const std::string& text) {
   return std::nullopt;
 }
 
+/// `v`, computed by `expr`, used as a pointer: a null pointer constant is
+/// null however it was spelled (a macro literal has no literalValue()).
+Value asPointer(Value v, const ir::Node* expr) {
+  return expr && ir::isNullConstant(expr) ? Value::null() : v;
+}
+
 std::string valueText(const Value& v) {
   if (v.kind == Value::Kind::Null)
     return "null";
@@ -148,6 +154,8 @@ std::vector<State> Engine::exec(Frame& f, State st, const ir::Node* s) {
         continue;
       }
       if (expr) {
+        if (isPointerType(type))
+          o.value = asPointer(o.value, expr);
         o.value = convert(o.state, o.value, type);
         escape(o.state, o.value);
       }
@@ -238,6 +246,8 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
 
 void Engine::assign(State& st, const Place& p, Value v, const ir::Node* node, const ir::Node* rhs,
                     bool accumulates) {
+  if (!accumulates && isPointerType(p.type))
+    v = asPointer(v, rhs);
   store(st, p, v);
   if (p.region && !u_.get(p.region).weak) {
     if (const Value* stored = st.store.find(p.region))
@@ -513,7 +523,10 @@ Outs Engine::eval(State st, const ir::Node* n) {
     if (n->kids.size() < 3)
       break;
     for (CondOut& c : condition(std::move(st), n->kids[0], n)) {
-      for (Out& o : eval(std::move(c.state), n->kids[c.truth ? 1 : 2])) {
+      const ir::Node* arm = n->kids[c.truth ? 1 : 2];
+      for (Out& o : eval(std::move(c.state), arm)) {
+        if (isPointerType(n->type))
+          o.value = asPointer(o.value, arm);
         o.value = convert(o.state, o.value, n->type);
         out.push_back(std::move(o));
       }
@@ -690,7 +703,8 @@ Outs Engine::evalBinary(State st, const ir::Node* n) {
       }
       emit(s, &Hooks::onOperator, OperatorEvent{n, a, b});
       if (isComparisonOp(op)) {
-        Value x = a, y = b;
+        Value x = isPointerValue(b) ? asPointer(a, n->kids[0]) : a;
+        Value y = isPointerValue(a) ? asPointer(b, n->kids[1]) : b;
         if (op == ">" || op == ">=")
           std::swap(x, y);
         const CmpOp base = op == "==" || op == "!=" ? CmpOp::Eq
@@ -1131,7 +1145,9 @@ Conds Engine::condition(State st, const ir::Node* n, const ir::Node* stmt) {
         const Value a = l.value;
         for (Out& r : eval(std::move(l.state), s->kids[1])) {
           emit(r.state, &Hooks::onOperator, OperatorEvent{s, a, r.value});
-          append(out, branchCompare(std::move(r.state), op, a, r.value, s, stmt));
+          const Value x = isPointerValue(r.value) ? asPointer(a, s->kids[0]) : a;
+          const Value y = isPointerValue(a) ? asPointer(r.value, s->kids[1]) : r.value;
+          append(out, branchCompare(std::move(r.state), op, x, y, s, stmt));
         }
       }
       cap(out);

@@ -32,8 +32,7 @@ bool isAssignOpSpelling(const std::string& op);
 
 struct IntWalkState {
   IntEnv env;
-  std::set<std::string> guarded; ///< names referenced by an enclosing if
-  std::string target;            ///< assignment target being computed
+  std::string target; ///< assignment target being computed
 };
 
 struct IntWalkHooks {
