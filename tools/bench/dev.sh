@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Build a checkout on Linux, test it and score the benchmarks.
+#   dev.sh <checkout> <name> [build] [test] [bench] [real]   (default: build test bench)
+# The suites live in $KAGAMI_BENCH (default ~/kagami-bench); copies, builds and
+# results go to $KAGAMI_BENCH/dev/<name>. JOBS (default 4) bounds the parallelism.
+set -euo pipefail
+src=$(realpath "$1"); name=$2; shift 2
+steps=("$@"); [ ${#steps[@]} -gt 0 ] || steps=(build test bench)
+bench=${KAGAMI_BENCH:-$HOME/kagami-bench}; jobs=${JOBS:-4}
+dir=$bench/dev/$name; tree=$dir/src; build=$dir/build
+[ -f "$bench/env.sh" ] && . "$bench/env.sh"   # PATH and KAGAMI_LLVM_ROOT
+export PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$tree" "$dir/tmp"
+copy() { # tracked and new files only, unchanged ones keep their time stamp
+  (cd "$src" && git -c safe.directory='*' ls-files -co --exclude-standard -z) |
+    rsync -a --checksum --no-times --from0 --files-from=- --ignore-missing-args "$src/" "$tree/"
+  # files removed from the checkout
+  (cd "$tree" && find src tests tools -type f -print0) | while IFS= read -r -d '' f; do
+    [ -e "$src/$f" ] || rm -f "$tree/$f"; done
+}
+for step in "${steps[@]}"; do
+  case $step in
+    build)
+      copy
+      [ -f "$build/build.ninja" ] || cmake -G Ninja -S "$tree" -B "$build" -DCMAKE_BUILD_TYPE=Release > "$dir/configure.log"
+      cmake --build "$build" -j "$jobs" > "$dir/build.log" || { grep -E 'error|FAILED' "$dir/build.log" | head -40; exit 1; }
+      echo "build ok" ;;
+    test)
+      TMPDIR=$dir/tmp ctest --test-dir "$build" -E sqlite -j "$jobs" --output-on-failure > "$dir/test.log" || true
+      grep -E 'tests passed|\(Failed\)|\(Timeout\)|SEGFAULT' "$dir/test.log" ;;
+    bench)
+      inc=$bench/sysroot/usr/include
+      for suite in castle juliet; do
+        extra=(); [ $suite = castle ] && extra=("--arg=-isystem" "--arg=$inc" "--arg=-isystem" "--arg=$inc/x86_64-linux-gnu")
+        [ $suite = juliet ] && extra=(--sample "${SAMPLE:-12000}")
+        python3 "$tree/tools/bench/kbench.py" run --root "$bench/$suite" --kagami "$build/bin/kagami" \
+          --out "$dir/$suite" --jobs "$jobs" "${extra[@]}"
+        python3 "$tree/tools/bench/kbench.py" score --root "$bench/$suite" --out "$dir/$suite" > "$dir/$suite.txt"
+        grep -E '^\[|^TOTAL' "$dir/$suite.txt"
+      done ;;
+    real) # number of reports per checker on real code
+      for p in cJSON zlib; do
+        [ -d "$bench/real/$p" ] || { echo "no $bench/real/$p"; continue; }
+        "$build/bin/kagami" analyze "$bench/real/$p" --no-store --allow-partial --jobs "$jobs" --out "$dir/$p.json" > /dev/null || true
+        echo "$p: $(grep -c '"fingerprint"' "$dir/$p.json" || true)"
+        grep -oE '"name": "[A-Z_]+"' "$dir/$p.json" | sort | uniq -c | sort -nr
+      done ;;
+    *) echo "unknown step $step" >&2; exit 2 ;;
+  esac
+done

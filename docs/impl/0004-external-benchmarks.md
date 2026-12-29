@@ -38,3 +38,33 @@ python3 tools/bench/kbench.py score --root ~/kagami-bench/castle --out ~/kagami-
    holdout half may be scored, but its cases are neither listed nor read.
 3. No checker may use names or comments of a suite (`bad`, `good`, `CWE...`, `POTENTIAL FLAW`).
 4. A gain that raises wrong reports on the clean programs or on cJSON/zlib is not a gain.
+
+## Working on a detection task
+
+- Loop: score the tune half, group the missed cases by cause, fix the cause that
+  is general and frequent, test, score again. Think "what would a reviewer of real
+  code want reported", not "what does this suite contain".
+- `tools/bench/dev.sh <checkout> <name> [build] [test] [bench] [real]` (Linux)
+  builds a checkout, runs the tests, scores CASTLE and a Juliet sample, and counts
+  the reports on cJSON and zlib. `kbench.py score --list N --filter CWE416` lists
+  missed cases and wrong reports of the tune half; `run --filter CWE416 --split tune`
+  analyses only those.
+- Tests go to `tests/bench/t<task>_test.cpp`, with self-written code: for every new
+  detection one test that it is reported and one that the corrected code is silent.
+- Everything of the acceptance values stays: all existing tests, the seed corpus at
+  100% / 0%, the evaluation corpus not worse.
+- A checker must name what it knows. If the evidence is only "could be", it is not
+  reported at integrity 3 or above.
+- Ids, names and CWEs of checkers come from [03-checkers](../spec/03-checkers.md);
+  a checker missing there is added to that table.
+
+## Baseline (2026-12-30, commit `be74df3`)
+
+| suite | tune recall | tune clean hit | holdout recall | holdout clean hit |
+|---|---|---|---|---|
+| CASTLE C250 | 12.5% (8/64) | 0.0% (0/43) | 12.8% (11/86) | 1.8% (1/57) |
+| Juliet, 12,000 of 64,098 cases | 8.5% (496/5843) | 1.8% (105/5843) | 7.3% (447/6157) | 1.5% (95/6157) |
+
+The denominators hold all CWEs of the suites, also those without a checker.
+cJSON: 4 reports; zlib: 127 (57 UNUSED_FUNCTION, 35 UNUSED_VARIABLE, 28 DEAD_CODE,
+7 NULL_RETURNS).

@@ -254,6 +254,18 @@ TEST(R22, EveryConfigurationOfAFileIsAnalyzed) {
   EXPECT_NE(units[0].arguments, units[1].arguments);
 }
 
+TEST(R22, PreprocessedSourcesAreCompilationUnits) {
+  Project p;
+  // `new` is a name in C only, `class` a keyword in C++ only.
+  p.t.write("a.i", "# 1 \"a.c\"\nint f(void){ int *new=0; return *new; }\n");
+  p.t.write("b.ii", "class C {}; int g(){ int *p=0; return *p; }\n");
+  const auto c = p.capture(p.entry("a.i", "cc -c a.i") + "," + p.entry("b.ii", "c++ -c b.ii"));
+  ASSERT_EQ(c.code, 0) << c.out;
+  EXPECT_TRUE(has(c.out, "captured: 2 units")) << c.out;
+  EXPECT_EQ(p.analyze().code, 0);
+  EXPECT_EQ(count(slurp(p.t.path("r.json")), "\"KGM-NUL-001\""), "2");
+}
+
 TEST(R22, DefectsOfAFailedConfigurationAreUnknownNotFixed) {
   Project p;
   p.t.write("a.c", guarded("DEBUG_BUILD", "f") + "#ifdef BROKEN\n#include \"gone.h\"\n#endif\n");

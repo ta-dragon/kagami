@@ -107,7 +107,8 @@ int storeInvocations(const std::vector<Invocation>& invocations, const CaptureOp
       Unit unit;
       unit.key = std::move(key);
       unit.record.sourcePath = source;
-      const bool cFile = core::toFsPath(source).extension() == ".c";
+      const auto extension = core::toFsPath(source).extension();
+      const bool cFile = extension == ".c" || extension == ".i";
       unit.record.language = frontend.cxx || (!cFile && !frontend.c) ? "c++" : "c";
       unit.record.standard = frontend.standard;
       unit.record.command = capture::joinCommand(call.arguments);

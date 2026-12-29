@@ -51,7 +51,7 @@ struct FrontendCommand {
 /// directory. Unknown options are listed in `ignored`, never passed on.
 FrontendCommand toFrontend(const std::vector<std::string>& args, const std::string& directory);
 
-/// .c .cc .cpp .cxx .c++ (any case).
+/// .c .cc .cpp .cxx .c++, or preprocessed .i .ii (any case).
 bool isSourcePath(const std::string& path);
 
 } // namespace kagami::capture

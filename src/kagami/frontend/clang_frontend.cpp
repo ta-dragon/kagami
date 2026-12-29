@@ -1715,10 +1715,10 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
       std::string ext = path.substr(dot);
       for (auto& ch : ext)
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-      if (ext == ".c" || ext == ".h") {
+      if (ext == ".c" || ext == ".h" || ext == ".i") {
         res.tu.lang = "c";
       } else if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c++" || ext == ".hpp" ||
-                 ext == ".hh" || ext == ".hxx") {
+                 ext == ".hh" || ext == ".hxx" || ext == ".ii") {
         res.tu.lang = "c++";
       }
     }
