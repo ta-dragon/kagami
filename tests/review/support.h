@@ -76,13 +76,16 @@ inline std::string slurp(const std::string& p) {
 
 /// 既定の全 checker で 1 ファイルを解析し、そのファイル内の defect だけ返す。
 inline std::vector<analysis::Defect> analyzeSource(const std::string& src,
-                                                   const std::string& ext = "c") {
+                                                   const std::string& ext = "c",
+                                                   const char* clangArg = nullptr) {
   TempDir tmp;
   const std::string file = tmp.write("t." + ext, src);
   frontend::ClangFrontend fe;
   frontend::ParseOptions po;
   if (ext != "c")
     po.clangArgs = {"-std=c++20"};
+  if (clangArg)
+    po.clangArgs.push_back(clangArg);
   auto parsed = fe.parse(file, po);
   EXPECT_TRUE(parsed.ok) << parsed.error;
   analysis::CheckerRegistry registry;
@@ -120,6 +123,7 @@ struct Case {
   const char* checkers;
   bool expected; ///< true = 検出すること / false = 報告しないこと
   const char* src;
+  const char* clangArg = nullptr; ///< for sources that depend on a target option
 };
 inline void PrintTo(const Case& c, std::ostream* os) { *os << c.name; }
 

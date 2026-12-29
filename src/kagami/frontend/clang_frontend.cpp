@@ -1509,7 +1509,11 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
   CXIndex index = clang_createIndex(0, 0);
 
   std::vector<const char*> args;
-  args.reserve(opts.clangArgs.size());
+  args.reserve(opts.clangArgs.size() + 1);
+#ifdef KAGAMI_CLANG_RESOURCE_DIR
+  // First, so that a -resource-dir of the caller still wins.
+  args.push_back("-resource-dir=" KAGAMI_CLANG_RESOURCE_DIR);
+#endif
   for (const auto& a : opts.clangArgs)
     args.push_back(a.c_str());
 
