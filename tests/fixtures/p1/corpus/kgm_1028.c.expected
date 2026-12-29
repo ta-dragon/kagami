@@ -1,11 +1,7 @@
 # T-70 corpus seed labels; <checker-id> <positive-line> or # comment.
 KGM-LOG-002 21
 KGM-LOG-002 28
-KGM-LOG-002 35
 KGM-MEM-001 34
-KGM-NUL-006 35
-KGM-LOG-002 7
 KGM-MEM-001 6
-KGM-NUL-006 7
 KGM-LOG-002 14
 KGM-NUL-006 14

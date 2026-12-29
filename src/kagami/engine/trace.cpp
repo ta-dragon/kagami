@@ -150,6 +150,7 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
     }
   };
   mark(r.sink);
+  mark(r.eventAt);
   for (size_t i = 0; i < path.size(); ++i) {
     if (keep[i])
       mark(path[i]->node);
@@ -228,7 +229,7 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
   sink.kind = r.eventKind;
   sink.symbol = r.symbol;
   sink.value = r.value;
-  sink.loc = location(r.sink);
+  sink.loc = location(r.eventAt ? r.eventAt : r.sink);
   out.push_back(std::move(sink));
   for (size_t i = 0; i < out.size(); ++i)
     out[i].seq = static_cast<int>(i);

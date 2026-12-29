@@ -57,9 +57,10 @@ struct ParallelResult {
   std::vector<core::TuRecord> incompleteTus;     ///< partial/failed TUs, path order (T-75)
   std::vector<std::string> files;                ///< sorted TUs and included files
   size_t functionsAnalyzed = 0;
-  bool budgetExhausted = false; ///< OR of per-TU partial results
-  std::string error;            ///< global scan/pool error
-  unsigned workers = 0;         ///< effective worker count (0 for no work)
+  bool budgetExhausted = false;                ///< OR of per-TU partial results
+  std::vector<std::string> truncatedFunctions; ///< in TU order
+  std::string error;                           ///< global scan/pool error
+  unsigned workers = 0;                        ///< effective worker count (0 for no work)
 };
 
 /// Effective worker count after jobs/memory/TU-count caps (0 tasks → 0).

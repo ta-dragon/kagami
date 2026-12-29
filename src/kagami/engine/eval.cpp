@@ -524,6 +524,8 @@ Outs Engine::eval(State st, const ir::Node* n) {
   case K::Cast: {
     if (n->kids.empty())
       break;
+    if (isPointerType(n->type) && ir::isNullConstant(n))
+      return one(std::move(st), Value::null());
     for (Out& o : eval(std::move(st), n->kids.back())) {
       o.value = convert(o.state, o.value, n->type);
       out.push_back(std::move(o));
@@ -705,8 +707,8 @@ Outs Engine::evalBinary(State st, const ir::Node* n) {
         out.push_back({std::move(s), v});
         continue;
       }
-      if ((op == "/" || op == "%") && !divide(s, n, n->kids[1], b))
-        continue;
+      if (op == "/" || op == "%")
+        divide(s, n, n->kids[1], b);
       const Value v = arithmetic(s, op, a, b, n->type);
       out.push_back({std::move(s), v});
     }
@@ -715,22 +717,19 @@ Outs Engine::evalBinary(State st, const ir::Node* n) {
   return out;
 }
 
-/// Returns false when the division certainly traps and the path ends.
-bool Engine::divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d) {
+/// Reports through the hook. A certain trap does not end the path, so that
+/// every such division is reported; afterwards an unknown divisor is nonzero.
+void Engine::divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d) {
   if (!midend::intTypeOf(n->type))
-    return true;
+    return;
   DivideEvent e;
   e.node = n;
   e.divisor = d;
   e.name = exprText(divisorExpr);
   declRefs(divisorExpr, e.decls);
   emit(st, &Hooks::onDivide, e);
-  const auto r = range(st, d);
-  if (r && r->lo == 0 && r->hi == 0)
-    return false;
   if (d.isSym())
     exclude(st, d, 0); // the program survived it
-  return true;
 }
 
 Outs Engine::evalAssign(State st, const ir::Node* n) {
@@ -746,8 +745,8 @@ Outs Engine::evalAssign(State st, const ir::Node* n) {
         const Value old = load(p.state, p.place, n);
         emit(p.state, &Hooks::onOperator, OperatorEvent{n, old, v});
         const ir::Type* computed = n->type;
-        if ((op == "/" || op == "%") && !divide(p.state, n, rhs, v))
-          continue;
+        if (op == "/" || op == "%")
+          divide(p.state, n, rhs, v);
         // Computed in the common type, then converted back by the store.
         if (!isPointerType(p.place.type)) {
           const auto ta = intTypeOfValue(old), tb = intTypeOfValue(v);

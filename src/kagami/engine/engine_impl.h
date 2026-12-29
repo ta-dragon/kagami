@@ -116,6 +116,8 @@ class Engine {
   std::string fingerprint(const State& st) const;
   void exitPath(const Frame& f, State st, ExitKind kind, const ir::Node* node);
   void finishConditions();
+  /// Leaks of objects nothing refers to any more, on a path that traps.
+  void lostObjects(const State& st, const ir::Node* at);
   bool step();
   void truncate() { truncated_ = true; }
 
@@ -128,7 +130,7 @@ class Engine {
   /// Store and record the write; `rhs` is the expression the value came from.
   void assign(State& st, const Place& p, Value v, const ir::Node* node, const ir::Node* rhs,
               bool accumulates);
-  bool divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d);
+  void divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d);
   Conds condition(State st, const ir::Node* n, const ir::Node* stmt);
   Conds branchValue(State st, const Value& v, const ir::Node* n, const ir::Node* stmt);
   Conds branchCompare(State st, const std::string& op, const Value& a, const Value& b,

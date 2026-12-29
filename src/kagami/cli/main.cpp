@@ -516,6 +516,13 @@ int cmdAnalyze(int argc, char** argv) {
     std::cout << "analyze: " << result.functionsAnalyzed << " functions, " << result.defectsReported
               << " defects reported, " << result.defectsFiltered << " filtered\n"
               << "report: " << result.reportPath << "\n";
+    if (!result.truncatedFunctions.empty()) {
+      std::cout << "analysis truncated (limits) in " << result.truncatedFunctions.size()
+                << " functions:";
+      for (const std::string& name : result.truncatedFunctions)
+        std::cout << " " << name;
+      std::cout << "\n";
+    }
     if (!result.diffOutput.empty())
       std::cout << result.diffOutput;
     if (!result.gateOutput.empty())

@@ -34,7 +34,8 @@ struct Limits {
 
 Limits limitsForLevel(analysis::CheckLevel level);
 
-enum class ExitKind { Return, EndOfBody, Throw };
+/// Crash: a certain null dereference; only objects already lost count.
+enum class ExitKind { Return, EndOfBody, Throw, Crash };
 
 /// A dereference (`*p`, `p->m`, `p[i]`), or a library call reading `p`.
 struct DerefEvent {
@@ -125,13 +126,14 @@ class Context {
   std::string token(RegionId region) const;
 
   struct Report {
-    analysis::Defect defect;         ///< checker, taxonomy, integrity, notes
-    const ir::Node* sink = nullptr;  ///< gives location and sinkAnchor
-    const ir::Node* cause = nullptr; ///< distinguishes reports at one sink
-    std::string eventKind;           ///< kind of the last event
-    std::string symbol, value;       ///< of the last event
-    RegionId region = 0;             ///< object the trace is about
-    std::vector<int> decls;          ///< variables the trace is about
+    analysis::Defect defect;           ///< checker, taxonomy, integrity, notes
+    const ir::Node* sink = nullptr;    ///< gives location and sinkAnchor
+    const ir::Node* cause = nullptr;   ///< distinguishes reports at one sink
+    const ir::Node* eventAt = nullptr; ///< place of the last event, if not sink
+    std::string eventKind;             ///< kind of the last event
+    std::string symbol, value;         ///< of the last event
+    RegionId region = 0;               ///< object the trace is about
+    std::vector<int> decls;            ///< variables the trace is about
   };
   void report(Report r);
 

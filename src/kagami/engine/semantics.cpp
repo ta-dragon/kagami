@@ -777,8 +777,10 @@ bool Engine::deref(State& st, const Value& pointer, const ir::Node* node, const 
   emit(st, &Hooks::onDeref, e);
   if (byCall)
     return true; // the callee may cope with it (memcpy of 0 bytes)
-  if (n == Nullness::Null)
+  if (n == Nullness::Null) {
+    lostObjects(st, node);
     return false;
+  }
   if (pointer.isSym() && n == Nullness::Unknown) {
     setNonNull(st, pointer);
     st.facts[pointer.id].fromDeref = true;

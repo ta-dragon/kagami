@@ -461,6 +461,7 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   auto analyzed = backend::parallelAnalyzeDir(parallel, registry, driver);
   out.functionsAnalyzed = analyzed.functionsAnalyzed;
   out.budgetExhausted = analyzed.budgetExhausted;
+  out.truncatedFunctions = analyzed.truncatedFunctions;
   if (!analyzed.error.empty()) {
     out.exitCode = 2;
     out.error = analyzed.error;

@@ -610,6 +610,38 @@ void Engine::exitPath(const Frame& f, State st, ExitKind kind, const ir::Node* n
     result_.exits.push_back(std::move(st));
 }
 
+void Engine::lostObjects(const State& st, const ir::Node* at) {
+  std::unordered_map<RegionId, std::vector<RegionId>> refers;
+  std::vector<RegionId> todo;
+  std::unordered_set<RegionId> reached;
+  for (const auto& [region, value] : st.store) {
+    const RegionId from = u_.rootOf(region);
+    const RegionId to = value.kind == Value::Kind::Addr ? value.id
+                        : value.isSym()                 ? u_.sym(value.id).region
+                                                        : 0;
+    if (!to)
+      continue;
+    const RegionKind kind = u_.rootKind(from);
+    if (kind == RegionKind::Heap || kind == RegionKind::Pointee)
+      refers[from].push_back(u_.rootOf(to));
+    else if (reached.insert(u_.rootOf(to)).second)
+      todo.push_back(u_.rootOf(to));
+  }
+  while (!todo.empty()) {
+    const RegionId r = todo.back();
+    todo.pop_back();
+    for (RegionId next : refers[r]) {
+      if (reached.insert(next).second)
+        todo.push_back(next);
+    }
+  }
+  for (const auto& [region, object] : st.objects) {
+    if (u_.get(region).kind == RegionKind::Heap && object.status == Object::Status::Allocated &&
+        !object.escaped && !reached.count(region))
+      emit(st, &Hooks::onLeak, LeakEvent{region, object, ExitKind::Crash, at});
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Conditions that went one way only
 // ---------------------------------------------------------------------------
@@ -712,7 +744,7 @@ void Engine::logCondition(const State& before, const ir::Node* cond, const ir::N
     } else if (const auto t = midend::intTypeOf(typeOf(subject))) {
       s.rangeText = midend::typeRange(*t).toString();
     }
-    log.event = outs.front().state.lastEvent;
+    log.event = before.lastEvent;
   }
   log.fresh = log.fresh && fresh;
   log.summary.fromDeref = log.summary.fromDeref || fromDeref;

@@ -241,20 +241,9 @@ TEST(Corpus, Seed) {
   ASSERT_TRUE(run.error.empty()) << run.error;
   EXPECT_GE(run.labels.size(), 400u) << "runner labels=" << run.labels.size();
   EXPECT_EQ(run.rate.expected, totalExpected);
-  // Exactly one known miss per copy of the kgm_1020 template: leakBranchGood
-  // (line 25) leaks when n <= 0. The label is correct and the engine cannot
-  // detect a path-dependent leak yet; T-79 is expected to remove this allowance.
-  constexpr size_t kKnownMisses = 11;
-  ASSERT_EQ(run.rate.missedKeys.size(), kKnownMisses);
-  const std::string suffix = ":KGM-MEM-001:25";
-  for (const std::string& key : run.rate.missedKeys) {
-    ASSERT_GT(key.size(), suffix.size()) << key;
-    EXPECT_EQ(key.substr(key.size() - suffix.size()), suffix) << key;
-    std::ifstream in(key.substr(0, key.size() - suffix.size()));
-    const std::string text{std::istreambuf_iterator<char>(in), {}};
-    EXPECT_NE(text.find("leakBranchGood"), std::string::npos) << key;
-  }
-  EXPECT_EQ(run.rate.detected, run.rate.expected - kKnownMisses);
+  EXPECT_TRUE(run.rate.missedKeys.empty())
+      << (run.rate.missedKeys.empty() ? "" : run.rate.missedKeys.front());
+  EXPECT_EQ(run.rate.detected, run.rate.expected);
   EXPECT_EQ(run.rate.falsePositives, 0u);
   EXPECT_EQ(run.rate.reported, run.rate.detected);
 }

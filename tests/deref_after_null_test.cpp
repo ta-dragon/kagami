@@ -100,11 +100,12 @@ TEST(DerefAfterNull, GoodPairReassignedClean) {
   EXPECT_TRUE(runChecker(res.tu, "afterNullGood").empty());
 }
 
-TEST(DerefAfterNull, CheckedMergeClean) {
-  // if (p != 0) p = malloc → merge Unknown → clean.
+TEST(DerefAfterNull, CheckThatCannotPassDetects) {
+  // `p = 0; if (p != 0) p = malloc(4);` never takes the branch, so the deref
+  // is of the assigned null on every path (T-79).
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
-  EXPECT_TRUE(runChecker(res.tu, "afterNullChecked").empty());
+  EXPECT_EQ(runChecker(res.tu, "afterNullChecked").size(), 1u);
 }
 
 TEST(DerefAfterNull, MemberDerefDetects) {

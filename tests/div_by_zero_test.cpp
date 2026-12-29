@@ -78,16 +78,12 @@ TEST(DivByZero, GoodConstClean) {
   EXPECT_TRUE(runChecker(res.tu, "divGoodConst").empty());
 }
 
-TEST(DivByZero, UnguardedParamDetected) {
+TEST(DivByZero, UnconstrainedParamIsNotEvidence) {
+  // Nothing on any path says that n can be zero (T-79).
   frontend::ClangFrontend fe;
   auto res = fe.parse(std::string(KAGAMI_P1_FIXTURES_DIR) + "/kgm_015.c");
   ASSERT_TRUE(res.ok) << res.error;
-
-  auto defects = runChecker(res.tu, "divBadVar");
-  ASSERT_EQ(defects.size(), 1u);
-  EXPECT_EQ(defects[0].function, "divBadVar");
-  EXPECT_EQ(defects[0].location.line, 19);
-  EXPECT_EQ(defects[0].integrity, 2); // possible, no guard
+  EXPECT_TRUE(runChecker(res.tu, "divBadVar").empty());
 }
 
 TEST(DivByZero, GuardedParamClean) {
@@ -114,8 +110,8 @@ TEST(DivByZero, Determinism) {
   frontend::ClangFrontend fe;
   auto res = fe.parse(std::string(KAGAMI_P1_FIXTURES_DIR) + "/kgm_015.c");
   ASSERT_TRUE(res.ok) << res.error;
-  auto r1 = runChecker(res.tu, "divBadVar");
-  auto r2 = runChecker(res.tu, "divBadVar");
+  auto r1 = runChecker(res.tu, "divBadConst");
+  auto r2 = runChecker(res.tu, "divBadConst");
   ASSERT_EQ(r1.size(), r2.size());
   ASSERT_EQ(r1.size(), 1u);
   EXPECT_EQ(r1[0].location.line, r2[0].location.line);

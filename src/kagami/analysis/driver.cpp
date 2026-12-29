@@ -9,7 +9,9 @@
 #include "analysis/anchor.h"
 
 #include "core/path.h"
+#include "engine/path_engine.h"
 #include "ir/ir_dump.h" // collectFunctions
+#include "midend/cfg.h"
 
 #include <algorithm>
 #include <cctype>
@@ -243,13 +245,44 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
     }
   }
 
+  // Path checkers share one exploration per function. Its limits are per
+  // function; the shared budget above is for the other passes.
+  std::vector<engine::Hooks*> hooks;
+  for (Checker* c : checkers) {
+    if (engine::Hooks* h = c->pathHooks())
+      hooks.push_back(h);
+  }
+  engine::RunOptions run;
+  run.limits = engine::limitsForLevel(options.level);
+  run.tu = &tu;
+  if (options.budget.steps != 0)
+    run.budget = &budget; // an explicit budget bounds everything
+
   for (ir::Node* fn : fns) {
     if (!fn)
       continue;
     AnalysisResult r;
     r.function = fn->name;
     r.file = fn->loc.file;
+    engine::RunResult explored;
+    if (!hooks.empty()) {
+      if (const auto cfg = midend::buildCfg(fn)) {
+        explored = engine::run(*cfg, *fn, hooks, run);
+        r.truncated = explored.truncated;
+        if (explored.truncated)
+          out.truncatedFunctions.push_back(fn->name);
+      }
+    }
+    size_t path = 0;
     for (Checker* c : checkers) {
+      if (c->pathHooks()) {
+        if (path < explored.defects.size()) {
+          for (Defect& d : explored.defects[path])
+            r.defects.push_back(std::move(d));
+        }
+        ++path;
+        continue;
+      }
       for (Defect d : c->analyzeFunction(*fn, budget))
         r.defects.push_back(std::move(d));
     }

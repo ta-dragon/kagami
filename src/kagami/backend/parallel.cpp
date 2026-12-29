@@ -174,6 +174,8 @@ ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& o
       out.files.push_back(std::move(file));
     out.functionsAnalyzed += worker.driver.functionsAnalyzed;
     out.budgetExhausted = out.budgetExhausted || worker.driver.budgetExhausted;
+    for (std::string& name : worker.driver.truncatedFunctions)
+      out.truncatedFunctions.push_back(std::move(name));
     for (analysis::AnalysisResult& result : worker.driver.results)
       out.results.push_back(std::move(result));
   }
