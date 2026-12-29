@@ -272,5 +272,11 @@ KAGAMI_REVIEW_CASES(
     Case{"const_operand_is_kept", "cpp", "DIV_BY_ZERO", true,
          "struct I{}; I& operator<<(I&, const int&);\n"
          "int f(I& out, int n){ int x=0; out<<x; return n/x; }"},
+    Case{"constructor_writes_reference", "cpp", "DIV_BY_ZERO", false,
+         "struct G{ G(int&); };\nint f(int n){ int x=0; G g(x); return n/x; }"},
+    Case{"constructor_takes_value", "cpp", "DIV_BY_ZERO", true,
+         "struct G{ G(int); };\nint f(int n){ int x=0; G g(x); return n/x; }"},
+    Case{"copy_keeps_the_source", "cpp", "DIV_BY_ZERO", true,
+         "struct S{ int v; ~S(); };\nint f(int n){ S s; s.v=0; S t=s; return n/s.v; }"},
     Case{"no_call_keeps_zero", "cpp", "DIV_BY_ZERO", true,
          "struct S{ int v; void set(int); };\nint f(int n){ S s; s.v=0; return n/s.v; }"});

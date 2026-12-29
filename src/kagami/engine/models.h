@@ -18,6 +18,9 @@ struct FunctionModel {
   bool pure = false;           ///< writes no memory
   bool returnsFirst = false;   ///< result aliases the first argument
   bool readsArguments = false; ///< dereferences its pointer arguments
+  bool mayReturnNull = false;  ///< the result may be null (allocations: always)
+  bool handle = false;         ///< works on an integer descriptor (open, close)
+  int stream = -1;             ///< argument that must be a valid stream
 };
 
 /// nullptr for a function the engine knows nothing about.

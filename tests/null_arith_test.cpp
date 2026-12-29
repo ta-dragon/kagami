@@ -117,8 +117,8 @@ TEST(NullArith, SubOnNullDetects) {
 }
 
 TEST(NullArith, CrossCheckerPartition) {
-  // bothBad: deref (line 34) → KGM-NUL-001, arithmetic (line 35) →
-  // KGM-NUL-004. One defect per checker at different locations.
+  // bothBad: the certain dereference of null at line 34 (KGM-NUL-001) traps,
+  // so the arithmetic after it never runs and KGM-NUL-004 is silent.
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
   ir::Node* fn = findFn(res.tu, "bothBad");
@@ -134,11 +134,7 @@ TEST(NullArith, CrossCheckerPartition) {
   EXPECT_EQ(nfDefects[0].checker.id, "KGM-NUL-001");
   EXPECT_EQ(nfDefects[0].location.line, 34); // int q = *p;
 
-  ASSERT_EQ(naDefects.size(), 1u);
-  EXPECT_EQ(naDefects[0].checker.id, "KGM-NUL-004");
-  EXPECT_EQ(naDefects[0].location.line, 35); // int *r = p + n;
-
-  EXPECT_NE(nfDefects[0].location.line, naDefects[0].location.line);
+  EXPECT_TRUE(naDefects.empty()); // line 35 is unreachable
 }
 
 TEST(NullArith, Determinism) {

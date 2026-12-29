@@ -75,6 +75,7 @@ add_library(kagami_core STATIC
   kagami/engine/executor.cpp
   kagami/engine/models.cpp
   kagami/engine/path_engine.cpp
+  kagami/engine/summary.cpp
   kagami/engine/semantics.cpp
   kagami/engine/trace.cpp
   kagami/ir/ir.cpp

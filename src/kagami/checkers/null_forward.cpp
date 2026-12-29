@@ -11,7 +11,7 @@ NullForwardChecker::NullForwardChecker()
                   analysis::Impact::High) {}
 
 void NullForwardChecker::onDeref(engine::Context& context, const engine::DerefEvent& event) {
-  if (context.nullness(event.pointer) != engine::Nullness::Null)
+  if (context.incomplete() || context.nullness(event.pointer) != engine::Nullness::Null)
     return;
   engine::Context::Report r;
   r.defect = defect(476, "MEM03-C");

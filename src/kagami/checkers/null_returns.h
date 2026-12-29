@@ -1,43 +1,31 @@
 // src/kagami/checkers/null_returns.h — KGM-NUL-002 NULL_RETURNS.
 //
-// Spec trace: docs/spec/03-checkers.md (null category); docs/impl/0003
-// T-23.
+// Spec trace: docs/spec/03-checkers.md (null category); docs/review/0001 R09.
 //
-// v0 approach: taint walk over the caller. Functions registered via
-// addNullReturnFunction() (the driver/test collects them from the TU:
-// any function with a literal-0 return) taint pointers they are
-// assigned to; a deref of a tainted pointer without an intervening
-// NULL check (branch fact `if (p)` / `p != 0` clearing the then
-// subtree; merge = union of branch taints) is a defect.
-//
-// Integrity 2 (the callee *may* return null — not proven). Events:
-// statement-order walk trace with a "deref" event (T-20/21/22 scheme).
+// A dereference of a value that a call returned and may be null (a library
+// function model, or a function of this TU whose own returns may be null), on
+// a path that has not checked it. Paths that found it null are FORWARD_NULL's.
+// Unknown functions are not evidence. Integrity 2: the callee *may* return null.
 
 #pragma once
 
-#include "analysis/checker.h"
+#include "checkers/path_checker.h"
 
 #include <set>
 #include <string>
 
 namespace kagami::checkers {
 
-class NullReturnsChecker final : public analysis::Checker {
+class NullReturnsChecker final : public PathChecker {
  public:
   NullReturnsChecker();
+  void onDeref(engine::Context& context, const engine::DerefEvent& event) override;
 
-  const analysis::CheckerMeta& meta() const override { return meta_; }
-
-  std::vector<analysis::Defect> analyzeFunction(const ir::Node& fn,
-                                                analysis::AnalysisBudget& budget) override;
-
-  /// Register a function whose return may be null (name-keyed).
-  void addNullReturnFunction(std::string name);
-
-  const std::set<std::string>& nullReturnFunctions() const { return nullFns_; }
+  /// Treat calls of `name` as possibly returning null (single-function runs,
+  /// which have no summary of the TU).
+  void addNullReturnFunction(std::string name) { nullFns_.insert(std::move(name)); }
 
  private:
-  analysis::CheckerMeta meta_;
   std::set<std::string> nullFns_;
 };
 
