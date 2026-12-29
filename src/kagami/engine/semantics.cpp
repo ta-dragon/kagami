@@ -244,6 +244,13 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
     if (f.value)
       return Value::integer(*f.value, f.type);
   }
+  // x * 0 and x & 0 are 0 whatever x is, also when the path knows x is 0.
+  const auto isZero = [&](const Value& v) {
+    const auto r = knownRange(st, v);
+    return r && r->lo == 0 && r->hi == 0;
+  };
+  if (t && (op == "*" || op == "&") && (isZero(a) || isZero(b)))
+    return Value::integer(0, *t);
   const Value out = Value::sym(u_.intern(op, {a, b}, t));
   if (ta && tb) {
     std::optional<TypedRange> ra, rb;

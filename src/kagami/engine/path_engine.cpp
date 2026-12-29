@@ -464,136 +464,179 @@ void Engine::collect(State& st, const std::set<int>* live) {
     std::erase_if(st.fresh, [&](int d) { return !live->count(d); });
 }
 
-/// A description of the state that does not depend on symbol numbering.
-std::string Engine::fingerprint(const State& st) const {
-  std::map<SymId, int> number;
+namespace {
+
+/// Append-only binary key: fingerprints are built for every block visit.
+class Key {
+ public:
+  Key() { bytes.reserve(512); }
+  void put(std::uint64_t v) {
+    char buffer[10];
+    int n = 0;
+    do {
+      buffer[n++] = static_cast<char>((v & 0x7f) | (v > 0x7f ? 0x80 : 0));
+      v >>= 7;
+    } while (v);
+    bytes.append(buffer, n);
+  }
+  std::string bytes;
+};
+
+/// Symbols numbered in the order they are first mentioned.
+struct Numbering {
   std::vector<SymId> order;
-  std::string out;
-  std::function<std::string(const Value&)> value;
-  const auto symbol = [&](SymId s) {
-    const auto [it, added] = number.emplace(s, static_cast<int>(number.size()));
+  std::unordered_map<SymId, size_t> index;
+  size_t of(SymId s) {
+    const auto [it, added] = index.emplace(s, order.size());
     if (added)
       order.push_back(s);
-    return "s" + std::to_string(it->second);
-  };
-  std::function<std::string(RegionId)> region = [&](RegionId r) -> std::string {
-    if (!r)
-      return "?";
-    const Region& g = u_.get(r);
-    const std::string parent = g.parent ? region(g.parent) + "/" : std::string();
-    const std::string key =
-        g.kind == RegionKind::Pointee ? symbol(static_cast<SymId>(g.key)) : std::to_string(g.key);
-    return parent + std::to_string(static_cast<int>(g.kind)) + "." + key + "." +
-           std::to_string(g.index);
-  };
-  value = [&](const Value& v) -> std::string {
-    std::string s = std::to_string(static_cast<int>(v.kind)) + ":" + std::to_string(v.flags) + ":";
-    if (v.isSym())
-      return s + symbol(v.id);
-    if (v.kind == Value::Kind::Addr || v.kind == Value::Kind::Aggregate)
-      return s + region(v.id);
-    return s + std::to_string(v.bits);
-  };
-  const auto facts = [&](SymId s) {
-    std::string out;
-    if (const Facts* f = st.facts.find(s)) {
-      out += "n" + std::to_string(static_cast<int>(f->nullness));
-      if (f->range)
-        out += "r" + std::to_string(f->range->lo) + "," + std::to_string(f->range->hi);
-      for (long long x : f->excluded)
-        out += "x" + std::to_string(x);
-      if (f->zeroAdmitted)
-        out += "z";
-      if (f->fromDeref)
-        out += "d";
+    return it->second;
+  }
+};
+
+class Describer {
+ public:
+  Describer(const Universe& u, const State& st) : u_(u), st_(st) {}
+
+  void region(RegionId r) {
+    if (!r || u_.get(u_.rootOf(r)).kind != RegionKind::Pointee) {
+      key.put(r); // the same region has the same id on every path
+      return;
     }
-    return out;
-  };
+    for (; r; r = u_.get(r).parent) {
+      const Region& g = u_.get(r);
+      key.put(static_cast<std::uint64_t>(g.kind) + 1);
+      key.put(g.kind == RegionKind::Pointee ? numbers.of(static_cast<SymId>(g.key))
+                                            : static_cast<std::uint64_t>(g.key));
+      key.put(static_cast<std::uint64_t>(g.index));
+    }
+    key.put(0);
+  }
+
+  void value(const Value& v) {
+    key.put(static_cast<std::uint64_t>(v.kind));
+    key.put(static_cast<std::uint64_t>(v.flags));
+    if (v.isSym())
+      key.put(numbers.of(v.id));
+    else if (v.kind == Value::Kind::Addr || v.kind == Value::Kind::Aggregate)
+      region(v.id);
+    else
+      key.put(static_cast<std::uint64_t>(v.bits));
+  }
+
+  void facts(SymId s) {
+    const Facts* f = st_.facts.find(s);
+    if (!f) {
+      key.put(0);
+      return;
+    }
+    key.put(1 + static_cast<std::uint64_t>(f->nullness));
+    key.put((f->range ? 1u : 0u) | (f->zeroAdmitted ? 2u : 0u) | (f->fromDeref ? 4u : 0u));
+    if (f->range) {
+      key.put(static_cast<std::uint64_t>(f->range->lo));
+      key.put(static_cast<std::uint64_t>(f->range->hi));
+    }
+    key.put(f->excluded.size());
+    for (long long x : f->excluded)
+      key.put(static_cast<std::uint64_t>(x));
+  }
+
+  void object(const Object& o) {
+    key.put(static_cast<std::uint64_t>(o.status) * 2 + (o.escaped ? 1 : 0));
+  }
+
+  Key key;
+  Numbering numbers;
+
+ private:
+  const Universe& u_;
+  const State& st_;
+};
+
+} // namespace
+
+/// A description of the state that does not depend on symbol numbering.
+std::string Engine::fingerprint(const State& st) const {
+  Describer d(u_, st);
 
   // Memory with a stable name first; pointees follow the symbols naming them.
-  std::vector<std::pair<std::string, Value>> stable;
-  std::map<SymId, std::vector<std::pair<RegionId, Value>>> pointees;
+  std::unordered_map<SymId, std::vector<std::pair<RegionId, Value>>> pointees;
   for (const auto& [r, v] : st.store) {
     const Region& root = u_.get(u_.rootOf(r));
     if (root.kind == RegionKind::Pointee) {
       pointees[static_cast<SymId>(root.key)].emplace_back(r, v);
     } else {
-      std::string name;
-      for (RegionId x = r; x; x = u_.get(x).parent) {
-        const Region& g = u_.get(x);
-        name += std::to_string(static_cast<int>(g.kind)) + "." + std::to_string(g.key) + "." +
-                std::to_string(g.index) + "/";
-      }
-      stable.emplace_back(std::move(name), v);
+      d.key.put(r);
+      d.value(v);
     }
   }
-  std::sort(stable.begin(), stable.end(),
-            [](const auto& a, const auto& b) { return a.first < b.first; });
-  for (const auto& [name, v] : stable)
-    out += name + "=" + value(v) + ";";
-  for (size_t i = 0; i < order.size(); ++i) {
-    const SymId s = order[i];
+  for (size_t i = 0; i < d.numbers.order.size(); ++i) {
+    const SymId s = d.numbers.order[i];
     const SymInfo& info = u_.sym(s);
-    out += "|s" + std::to_string(i) + facts(s);
+    d.facts(s);
+    d.key.put(info.args.size());
     if (!info.args.empty()) {
-      out += "(" + info.op;
+      d.key.bytes += info.op;
       for (const Value& a : info.args)
-        out += " " + value(a);
-      out += ")";
+        d.value(a);
     }
     if (info.region) {
       if (u_.rootKind(info.region) == RegionKind::Heap)
-        out += "@" + region(info.region);
-      const RegionId root = u_.rootOf(info.region);
-      if (const Object* o = st.objects.find(root))
-        out += "o" + std::to_string(static_cast<int>(o->status)) + (o->escaped ? "e" : "");
+        d.region(info.region);
+      if (const Object* o = st.objects.find(u_.rootOf(info.region)))
+        d.object(*o);
     }
     const auto it = pointees.find(s);
     if (it == pointees.end())
       continue;
-    std::vector<std::pair<std::string, Value>> entries;
-    for (const auto& [r, v] : it->second)
-      entries.emplace_back(region(r), v);
-    std::sort(entries.begin(), entries.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const auto& [name, v] : entries)
-      out += name + "=" + value(v) + ";";
+    for (const auto& [r, v] : it->second) {
+      d.region(r);
+      d.value(v);
+    }
   }
 
-  std::vector<std::string> rest;
+  d.key.bytes += '|';
   for (const auto& [r, o] : st.objects) {
-    if (u_.get(r).kind != RegionKind::Pointee)
-      rest.push_back("O" + region(r) + ":" + std::to_string(static_cast<int>(o.status)) +
-                     (o.escaped ? "e" : ""));
+    if (u_.get(r).kind != RegionKind::Pointee) {
+      d.key.put(r);
+      d.object(o);
+    }
   }
-  const size_t numbered = order.size();
   for (const auto& [s, f] : st.facts) {
-    if (number.count(s))
+    if (d.numbers.index.count(s))
       continue;
     const SymInfo& info = u_.sym(s);
-    std::string d = "F" + info.op;
+    d.key.bytes += info.op;
     for (const Value& a : info.args)
-      d += " " + value(a);
-    rest.push_back(d + facts(s));
+      d.value(a);
+    d.facts(s);
   }
-  (void)numbered;
-  for (const Relation& r : st.relations)
-    rest.push_back("R" + std::to_string(r.op) + value(r.a) + "," + value(r.b) +
-                   (r.truth ? "t" : "f"));
+  d.key.bytes += '|';
+  for (const Relation& r : st.relations) {
+    d.key.put(static_cast<std::uint64_t>(r.op) * 2 + (r.truth ? 1 : 0));
+    d.value(r.a);
+    d.value(r.b);
+  }
+  d.key.bytes += '|';
   for (RegionId r : st.uninit)
-    rest.push_back("U" + region(r));
-  for (int d : st.fresh)
-    rest.push_back("N" + std::to_string(d));
-  for (const auto& [block, count] : st.loops)
-    rest.push_back("L" + std::to_string(block) + ":" + std::to_string(count));
-  for (const auto& [site, count] : st.allocations)
-    rest.push_back("A" + std::to_string(site->id) + ":" + std::to_string(count));
-  for (const auto& [s, p] : st.reallocs)
-    rest.push_back("P" + symbol(s) + region(p.old));
-  std::sort(rest.begin(), rest.end());
-  for (const std::string& r : rest)
-    out += r + ";";
-  return out;
+    d.region(r);
+  d.key.bytes += '|';
+  for (int decl : st.fresh)
+    d.key.put(static_cast<std::uint64_t>(decl));
+  d.key.bytes += '|';
+  for (const auto& [block, count] : st.loops) {
+    d.key.put(block);
+    d.key.put(static_cast<std::uint64_t>(count));
+  }
+  for (const auto& [site, count] : st.allocations) {
+    d.key.put(static_cast<std::uint64_t>(site->id));
+    d.key.put(static_cast<std::uint64_t>(count));
+  }
+  for (const auto& [s, p] : st.reallocs) {
+    d.key.put(d.numbers.of(s));
+    d.region(p.old);
+  }
+  return std::move(d.key.bytes);
 }
 
 void Engine::exitPath(const Frame& f, State st, ExitKind kind, const ir::Node* node) {
