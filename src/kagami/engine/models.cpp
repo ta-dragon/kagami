@@ -94,6 +94,16 @@ std::map<std::string, FunctionModel> buildModels() {
   for (const char* n : {"read", "write", "send", "recv", "accept", "accept4", "dup"})
     m[n].usesHandle = true;
 
+  // The wide string functions behave like the narrow ones.
+  for (const char* n : {"wcslen", "wcscmp", "wcsncmp", "wmemcmp"})
+    m[n] = m["strcmp"];
+  for (const char* n : {"wmemset", "wmemcpy", "wmemmove", "wcscpy", "wcsncpy", "wcscat", "wcsncat"})
+    m[n] = m["strcpy"];
+  m["wcsdup"] = m["_wcsdup"] = m["strdup"];
+  for (const char* n : {"wprintf", "fwprintf"})
+    m[n] = m["printf"];
+  m["swprintf"] = m["snprintf"];
+
   // Streams are used, not kept.
   for (const auto& [n, argument] : {std::pair<const char*, int>{"fgetc", 0},
                                     {"getc", 0},

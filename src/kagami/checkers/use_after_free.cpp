@@ -37,25 +37,4 @@ void UseAfterFreeChecker::onHandleUse(engine::Context& context, const engine::De
   onDeref(context, event);
 }
 
-void UseAfterFreeChecker::onReturn(engine::Context& context, const engine::ReturnEvent& event) {
-  if (!event.value.isSym())
-    return;
-  const engine::SymInfo& info = context.universe().sym(event.value.id);
-  if (!info.pointer || !info.region)
-    return;
-  const engine::Object* object = context.objectAt(info.region);
-  if (!object || object->status != engine::Object::Status::Freed)
-    return;
-  engine::Context::Report r;
-  r.defect = defect(416);
-  const std::string token = context.token(info.region);
-  r.defect.notes.push_back("freed object" + (token.empty() ? "" : " " + token) + " returned");
-  r.sink = event.node;
-  r.cause = object->freeNode;
-  r.eventKind = "uaf";
-  r.value = token;
-  r.region = info.region;
-  context.report(std::move(r));
-}
-
 } // namespace kagami::checkers

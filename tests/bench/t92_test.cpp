@@ -87,8 +87,20 @@ KAGAMI_REVIEW_CASES(
     Case{"PrintFreed", "c", "USE_AFTER_FREE", true,
          INC "void f(void){ char* p = malloc(4); if (!p) return; p[0] = 0; free(p); printf(\"%s\", "
              "p); }\n"},
-    Case{"ReturnFreed", "c", "USE_AFTER_FREE", true,
-         INC "char* f(void){ char* p = malloc(4); if (!p) return 0; free(p); return p; }\n"},
+    Case{"FreedToConstParameter", "c", "USE_AFTER_FREE", true,
+         INC
+         "void show(const char*); void f(void){ char* p = malloc(4); if (!p) return; p[0] = 0;\n"
+         "  free(p); show(p); }\n"},
+    Case{"FreedAddressOnly", "c", NOALL, false,
+         INC "void forget(const void*); void f(void){ char* p = malloc(4); if (!p) return;\n"
+             "  free(p); forget(p); }\n"},
+    Case{"WideLeak", "c", "LEAK", true,
+         "#include <stdlib.h>\n#include <wchar.h>\nvoid f(void){ wchar_t* p = malloc(40); if (!p) "
+         "return;\n"
+         "  wcscpy(p, L\"a\"); }\n"},
+    Case{"WrongCloseOfStream", "c", "DELETE_MISMATCH", true,
+         INC "int close(int); void f(void){ FILE* p = fopen(\"a\", \"r\"); if (p) "
+             "close((int)(long)p); }\n"},
     Case{"ReopenedDescriptor", "c", NOALL, false,
          POSIX
          "void f(void){ char b[4]; int d = open(\"a\", 0); if (d < 0) return; read(d, b, 4);\n"

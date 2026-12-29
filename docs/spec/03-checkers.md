@@ -45,11 +45,11 @@ Impact/Integrity は既定値。`Phase` は初提供 Phase。
 | ID | Name | 説明 | Integrity | Impact | CWE | Phase |
 |---|---|---|---|---|---|---|
 | KGM-MEM-001 | LEAK | malloc/new 系で取得後、全経路で解放されない | 3–4 | High/Medium | 401 | P1 |
-| KGM-MEM-002 | RESOURCE_LEAK | fd / FILE* / lock 等のリソース解放漏れ | 3 | Medium | 404 | P2 |
-| KGM-MEM-003 | USE_AFTER_FREE | free/delete 後の参照 | 4 | High | 416 | P1 |
-| KGM-MEM-004 | DOUBLE_FREE | 同一ポインタの二度目解放 | 4 | High | 415 | P1 |
-| KGM-MEM-005 | INVALID_FREE | malloc 外(スタック/中間ポインタ)の解放 | 4 | High | 468 | P2 |
-| KGM-MEM-006 | DELETE_MISMATCH | `new`↔`delete`、`new[]`↔`delete[]` の不一致 | 4 | High | 468 | P2 |
+| KGM-MEM-002 | RESOURCE_LEAK | fd / socket / FILE* / popen / DIR* / mmap の解放漏れ(lock は未対応) | 3 | Medium | 404, 775 | P2 |
+| KGM-MEM-003 | USE_AFTER_FREE | free/delete 後の参照、close 後の stream / descriptor の使用 | 4 | High | 416, 672, 910 | P1 |
+| KGM-MEM-004 | DOUBLE_FREE | 同一ポインタの二度目解放、stream / descriptor の二重 close | 4 | High | 415, 675, 1341 | P1 |
+| KGM-MEM-005 | INVALID_FREE | heap 外(変数/配列/文字列/alloca)や block の途中の解放 | 4 | High | 590, 761 | P2 |
+| KGM-MEM-006 | DELETE_MISMATCH | 確保と解放の系統の不一致(malloc↔delete、new↔delete[]、popen↔fclose など) | 4 | High | 762 | P2 |
 | KGM-MEM-007 | ALLOC_SIZE_MISMATCH | realloc/calloc/memcpy 系のサイズ不一致 | 3 | High | 131 | P2 |
 | KGM-MEM-008 | SMART_PTR_MISUSE | unique_ptr の二重所有/shared_ptr サイクル/weak_ptr ロールバック漏れ | 3 | Medium | 672 | P2 |
 
@@ -108,7 +108,7 @@ Impact/Integrity は既定値。`Phase` は初提供 Phase。
 | KGM-API-001 | ERRNO_NOT_RESET | errno 使用前リセット欠落(検査誤認) | 3 | Medium | 131 | P2 |
 | KGM-API-002 | STRCMP_RETURN_VALUE | strcmp/strncmp 戻り値の誤った使い方 | 4 | Medium | 253 | P2 |
 | KGM-API-003 | SCANF_RETURN_UNCHECKED | scanf 系戻り値未検査 | 3 | Medium | 252 | P2 |
-| KGM-API-004 | REALLOC_MISUSE | realloc 失敗時のポインタ消失 | 3 | High | 665 | P2 |
+| KGM-API-004 | REALLOC_MISUSE | realloc 失敗時のポインタ消失(`p = realloc(p, n)`) | 3 | High | 401 | P2 |
 | KGM-API-005 | MEMCPY_OVERLAP | memcpy の領域重複 | 3 | High | 129 | P2 |
 | KGM-API-006 | STAT_UNCHECKED | stat/open 等の失敗未検査 | 3 | Medium | 252 | P3 |
 | KGM-API-007 | VA_LIST_MISUSE | va_list 初期化/コピー誤り | 3 | High | 628 | P3 |

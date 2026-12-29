@@ -17,11 +17,13 @@ void DeleteMismatchChecker::onRelease(engine::Context& context, const engine::Re
     return;
   static constexpr const char* kMade[] = {"",      "malloc", "new",     "new[]", "fopen",
                                           "popen", "open",   "opendir", "mmap",  "alloca"};
-  static constexpr const char* kReleased[] = {
-      "", "free", "delete", "delete[]", "fclose", "pclose", "close", "closedir", "munmap", ""};
+  static constexpr const char* kReleased[] = {"",       "free",  "delete",   "delete[]", "fclose",
+                                              "pclose", "close", "closedir", "munmap",   ""};
   const std::string token = context.token(event.target);
   engine::Context::Report r;
   r.defect = defect(762, "MEM51-CPP");
+  if (engine::isResource(made) || engine::isResource(event.family))
+    r.defect.taxonomy.cwe.push_back(404); // an improper shutdown as well
   r.defect.notes.push_back("'" + event.name + "' from " + kMade[static_cast<int>(made)] +
                            " released with " + kReleased[static_cast<int>(event.family)]);
   r.sink = event.node;

@@ -1267,6 +1267,17 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
     }
   }
 
+  // A `const T*` parameter is there to be read.
+  for (size_t i = 0; i < args.size() && i + 1 < call->kids.size(); ++i) {
+    const ir::Type* t = param(i);
+    if (!args[i].isSym() || !isConstTarget(t) || !t->pointee ||
+        t->pointee->canonicalKind == ir::Type::Kind::Void)
+      continue;
+    const Object* o = st.objects.find(targetOf(args[i]));
+    if (o && o->status == Object::Status::Freed)
+      deref(st, args[i], call, argExpr(i), true);
+  }
+
   // Unknown code: whatever it can reach may change or be kept.
   for (size_t i = 0; i < args.size(); ++i) {
     if (i < refs.size() && refs[i].region) {

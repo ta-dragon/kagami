@@ -11,6 +11,8 @@ InvalidFreeChecker::InvalidFreeChecker()
                   analysis::Impact::High) {}
 
 void InvalidFreeChecker::onInvalidRelease(engine::Context& context, const engine::InvalidReleaseEvent& event) {
+  if (context.incomplete())
+    return; // an unparsed type leaves the value unknown
   const bool inside = event.cwe == 761;
   engine::Context::Report r;
   r.defect = defect(event.cwe, "MEM34-C");
