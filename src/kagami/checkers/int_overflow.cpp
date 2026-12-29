@@ -3,6 +3,7 @@
 #include "checkers/int_overflow.h"
 
 #include "checkers/path_values.h"
+#include "checkers/taint_values.h"
 #include "midend/int_type.h"
 
 namespace kagami::checkers {
@@ -52,13 +53,68 @@ std::optional<midend::IntRange> overflow(const std::string& op, const Bounds& a,
   return std::nullopt;
 }
 
+/// The input a number was computed from, when it can carry it past a limit:
+/// characters are too small for that in an int.
+std::optional<engine::Taint> input(const engine::Context& context, const engine::Value& v) {
+  return context.taintOf(v);
+}
+
+/// Report that input, or rand(), may leave `type`.
+void tainted(engine::Context& context, analysis::Defect defect, const ir::Node* n,
+             const engine::Taint& taint, const Reach& r, midend::IntType type,
+             const std::string& symbol) {
+  const midend::IntRange limits = midend::typeRange(type);
+  const bool above = r.above || (r.hi && *r.hi > limits.hi);
+  const bool below = r.below || (r.lo && *r.lo < limits.lo);
+  if (!above && !below)
+    return;
+  engine::Context::Report report;
+  report.defect = std::move(defect);
+  report.defect.taxonomy.cwe = {above ? 190 : 191};
+  report.sink = n;
+  report.eventKind = above ? "overflow" : "underflow";
+  report.symbol = symbol.empty() ? "?" : symbol;
+  report.value = r.str();
+  report.decls = declsOf(*n);
+  describeSource(report, taint,
+                 std::string("is computed with, and no check keeps the result ") +
+                     (above ? "below the maximum" : "above the minimum") + " of its type");
+  context.report(std::move(report));
+}
+
+/// `char r = data + 1;`: computed wider, stored past the limits.
+void taintedStore(engine::Context& context, analysis::Defect defect,
+                  const engine::OperatorEvent& event) {
+  const auto target = midend::intTypeOf(event.convertTo);
+  const engine::Value& v = event.lhs;
+  if (!target || target->isBool || !v.isSym())
+    return;
+  const engine::SymInfo& info = context.universe().sym(v.id);
+  if (!info.interned || info.args.size() != 2 || !info.type ||
+      (info.op != "+" && info.op != "-" && info.op != "*") || info.type->width <= target->width)
+    return;
+  const auto taint = input(context, v);
+  if (!taint || taint->has(engine::Taint::kCharacter))
+    return;
+  Reach r = reachOf(context, v);
+  // An implicit conversion may keep every bit: up to the unsigned maximum.
+  midend::IntType fits = *target;
+  if (event.node->kind != K::Cast && r.lo && *r.lo >= 0)
+    fits.isSigned = false;
+  tainted(context, std::move(defect), event.node, *taint, r, fits, context.targetName(*event.node));
+}
+
 } // namespace
 
 void IntOverflowChecker::onOperator(engine::Context& context, const engine::OperatorEvent& event) {
   const ir::Node* n = event.node;
-  if (event.convertTo || !n || n->kids.empty())
+  if (!n || !settled(context, *event.node))
     return;
-  if (!settled(context, *event.node))
+  if (event.convertTo) {
+    taintedStore(context, defect(190, "INT32-C"), event);
+    return;
+  }
+  if (n->kids.empty())
     return;
   std::string op = n->opSpelling;
   if (isComparison(op))
@@ -90,11 +146,39 @@ void IntOverflowChecker::onOperator(engine::Context& context, const engine::Oper
       return;
     }
   }
-  if (!type || !type->isSigned || (op != "+" && op != "-" && op != "*" && op != "/" && op != "%"))
+  if (!type || (op != "+" && op != "-" && op != "*" && op != "/" && op != "%"))
     return;
-  const auto result = overflow(op, a, b, *type);
-  if (!result)
+  // Unsigned arithmetic wraps by definition: only input makes that a defect.
+  const auto result = type->isSigned ? overflow(op, a, b, *type) : std::nullopt;
+  if (!result) {
+    // Nothing shows an overflow; for a number from outside nothing must.
+    if (op != "+" && op != "-" && op != "*")
+      return;
+    const bool negate = n->kind == K::Unary && op == "-" && n->opSpelling == "-";
+    const bool step = n->kind == K::Unary && !negate;
+    auto taint = input(context, event.lhs);
+    const auto second = step || n->kind == K::Unary ? std::nullopt : input(context, event.rhs);
+    if (second)
+      taint = taint ? engine::mergeTaint(*taint, *second) : *second;
+    if (!taint || taint->has(engine::Taint::kCharacter | engine::Taint::kByte))
+      return;
+    midend::IntType in = *type;
+    if (step) { // `c++` stores into the operand
+      if (const auto operand = typeOfExpr(n->kids.front()))
+        in = *operand;
+    }
+    Reach x = reachOf(context, event.lhs), y;
+    if (negate) {
+      y = x;
+      x = {0, 0};
+    } else {
+      y = step ? Reach{1, 1} : reachOf(context, event.rhs);
+    }
+    tainted(context, defect(190, "INT32-C"), n, *taint,
+            reachBinary(op, reachConverted(x, *type), reachConverted(y, *type)), in,
+            context.targetName(*n));
     return;
+  }
 
   engine::Context::Report r;
   r.defect = defect(190, "INT33-C");

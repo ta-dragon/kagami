@@ -65,6 +65,8 @@ add_library(kagami_core STATIC
   kagami/checkers/resource_leak.cpp
   kagami/checkers/self_assignment.cpp
   kagami/checkers/shift_problem.cpp
+  kagami/checkers/taint_checkers.cpp
+  kagami/checkers/taint_values.cpp
   kagami/checkers/truncated_conversion.cpp
   kagami/checkers/uninit_member.cpp
   kagami/checkers/uninit_ptr.cpp

@@ -1,0 +1,424 @@
+// T-91 — taint tracking: where data enters, where it must not arrive, and what
+// a path must have checked in between. Every detection has its corrected form.
+#include "review/support.h"
+
+namespace {
+
+// Declarations instead of system headers: the same text on every host.
+const char* const kPrelude = R"(
+typedef __SIZE_TYPE__ size_t;
+typedef __WCHAR_TYPE__ wchar_t;
+typedef struct FILE FILE;
+typedef struct sqlite3 sqlite3;
+typedef struct LDAP LDAP;
+extern FILE *stdin;
+int printf(const char *, ...);
+int fprintf(FILE *, const char *, ...);
+int sprintf(char *, const char *, ...);
+int snprintf(char *, size_t, const char *, ...);
+int scanf(const char *, ...);
+int fscanf(FILE *, const char *, ...);
+int sscanf(const char *, const char *, ...);
+char *fgets(char *, int, FILE *);
+int getchar(void);
+size_t fread(void *, size_t, size_t, FILE *);
+long read(int, void *, size_t);
+long getline(char **, size_t *, FILE *);
+long recv(int, void *, size_t, int);
+char *getenv(const char *);
+int rand(void);
+int atoi(const char *);
+double atof(const char *);
+double fabs(double);
+int abs(int);
+size_t strlen(const char *);
+int strcmp(const char *, const char *);
+int strncmp(const char *, const char *, size_t);
+char *strchr(const char *, int);
+char *strstr(const char *, const char *);
+char *strcpy(char *, const char *);
+char *strncpy(char *, const char *, size_t);
+char *strcat(char *, const char *);
+char *strdup(const char *);
+char *strtok(char *, const char *);
+void *memcpy(void *, const void *, size_t);
+void *memset(void *, int, size_t);
+void *malloc(size_t);
+void free(void *);
+int isalnum(int);
+int toupper(int);
+int system(const char *);
+FILE *popen(const char *, const char *);
+int execl(const char *, const char *, ...);
+FILE *fopen(const char *, const char *);
+int fclose(FILE *);
+int unlink(const char *);
+char *realpath(const char *, char *);
+void *dlopen(const char *, int);
+int putenv(char *);
+int sethostname(const char *, size_t);
+unsigned sleep(unsigned);
+int sqlite3_exec(sqlite3 *, const char *, void *, void *, char **);
+int ldap_search_s(LDAP *, const char *, int, const char *, char **, int, void **);
+void log_line(const char *);
+void change(char *);
+)";
+
+std::vector<analysis::Defect> analyzeC(const std::string& body) {
+  return analyzeSource(kPrelude + body);
+}
+
+int count(const std::vector<analysis::Defect>& ds, const std::string& checker,
+          const std::string& function = "") {
+  int n = 0;
+  for (const auto& d : ds)
+    n += d.checker.name == checker && (function.empty() || d.function == function);
+  return n;
+}
+
+/// `bad` must be reported by `checker`, `good` must not.
+void both(const std::string& checker, const std::string& code) {
+  const auto ds = analyzeC(code);
+  EXPECT_GE(count(ds, checker, "bad"), 1) << checker << "\n" << code << describe(ds);
+  EXPECT_EQ(count(ds, checker, "good"), 0) << checker << "\n" << code << describe(ds);
+}
+
+} // namespace
+
+// --- Sources -----------------------------------------------------------------
+
+TEST(T91Source, Environment) {
+  both("COMMAND_INJECTION", "void bad(void) { char *c = getenv(\"CMD\"); if (c) system(c); }\n"
+                            "void good(void) { char *c = getenv(\"HOME\"); if (c) system(c); }\n");
+}
+
+TEST(T91Source, Stdin) {
+  both("COMMAND_INJECTION",
+       "void bad(void) { char b[64]; if (fgets(b, sizeof b, stdin)) system(b); }\n"
+       "void good(void) { char b[64] = \"ls\"; system(b); }\n");
+}
+
+TEST(T91Source, Getline) {
+  both("COMMAND_INJECTION",
+       "void bad(void) { char *line = 0; size_t n = 0; if (getline(&line, &n, stdin) > 0) "
+       "system(line); free(line); }\n"
+       "void good(void) { char *line = strdup(\"ls\"); if (line) system(line); free(line); }\n");
+}
+
+TEST(T91Source, Socket) {
+  both("COMMAND_INJECTION",
+       "void bad(int s) { char b[64]; long n = recv(s, b, 63, 0); if (n > 0) { b[n] = 0; "
+       "system(b); } }\n"
+       "void good(int s) { char b[64] = \"ls\"; recv(s, b + 32, 0, 0); memset(b, 0, sizeof b); "
+       "system(b); }\n");
+}
+
+TEST(T91Source, ScanAndSscanf) {
+  both("COMMAND_INJECTION",
+       "void bad(void) { char b[64]; char w[64]; if (fgets(b, 64, stdin)) "
+       "{ sscanf(b, \"%63s\", w); system(w); } }\n"
+       "void good(void) { char w[64]; sscanf(\"ls -l\", \"%63s\", w); system(w); }\n");
+}
+
+TEST(T91Source, CommandLine) {
+  const auto ds = analyzeC("int main(int argc, char **argv) { char b[16]; "
+                           "if (argc > 1) strcpy(b, argv[1]); return b[0]; }\n");
+  EXPECT_GE(count(ds, "UNTRUSTED_COPY"), 1) << describe(ds);
+  const auto array = analyzeC("int main(int argc, char *argv[]) { char b[16]; "
+                              "if (argc > 1) strcpy(b, argv[1]); return b[0]; }\n");
+  EXPECT_GE(count(array, "UNTRUSTED_COPY"), 1) << describe(array);
+  // The same parameters in any other function are not input.
+  const auto other =
+      analyzeC("int f(int argc, char **argv) { char b[16]; "
+               "if (argc > 1) strcpy(b, argv[1]); system(argv[1]); return b[0]; }\n");
+  EXPECT_EQ(count(other, "UNTRUSTED_COPY") + count(other, "COMMAND_INJECTION"), 0)
+      << describe(other);
+}
+
+TEST(T91Source, OrdinaryParametersAreNotTainted) {
+  const auto ds =
+      analyzeC("void f(char *c, const char *p, int n, sqlite3 *db) { char b[8]; int a[8];\n"
+               "  system(c); fopen(p, \"r\"); sqlite3_exec(db, c, 0, 0, 0); strcpy(b, p);\n"
+               "  a[n & 7] = 0; free(malloc(n)); for (int i = 0; i < n; i++) b[0] = a[0] + n; }\n");
+  for (const auto& d : ds)
+    EXPECT_NE(d.checker.id.substr(0, 7), "KGM-TNT") << describe(ds);
+}
+
+// --- Propagation -------------------------------------------------------------
+
+TEST(T91Propagation, ConcatenationAndCopies) {
+  both("COMMAND_INJECTION",
+       "void bad(void) { char cmd[128] = \"ls \"; char *d = getenv(\"DIR\"); if (!d) return; "
+       "strcat(cmd, d); system(cmd); }\n"
+       "void good(void) { char cmd[128]; char *d = getenv(\"DIR\"); if (!d) return; "
+       "strcpy(cmd, d); strcpy(cmd, \"ls\"); system(cmd); }\n");
+  both("COMMAND_INJECTION",
+       "void bad(void) { char cmd[128]; char *d = getenv(\"DIR\"); if (!d) return; "
+       "snprintf(cmd, sizeof cmd, \"ls %s\", d); system(cmd); }\n"
+       "void good(void) { char cmd[128]; char *d = getenv(\"DIR\"); if (!d) return; "
+       "snprintf(cmd, sizeof cmd, \"ls %zu\", strlen(d)); system(cmd); }\n");
+}
+
+TEST(T91Propagation, DuplicatesTokensAndFields) {
+  both("COMMAND_INJECTION",
+       "void bad(void) { char *e = getenv(\"X\"); if (!e) return; char *d = strdup(e); if (!d) "
+       "return; char *t = strtok(d, \",\"); if (t) system(t); free(d); }\n"
+       "void good(void) { char *d = strdup(\"a,b\"); if (!d) return; char *t = strtok(d, \",\"); "
+       "if (t) system(t); free(d); }\n");
+  both("COMMAND_INJECTION",
+       "struct job { char *command; int id; };\n"
+       "void bad(void) { struct job j; j.command = getenv(\"X\"); j.id = 1; system(j.command); }\n"
+       "void good(void) { struct job j; j.command = \"ls\"; j.id = atoi(getenv(\"X\")); "
+       "system(j.command); }\n");
+}
+
+TEST(T91Propagation, ByHandAndThroughElements) {
+  both("COMMAND_INJECTION",
+       "void bad(void) { char in[32]; char cmd[32]; if (!fgets(in, 32, stdin)) return; int i = 0; "
+       "for (; in[i] && i < 31; i++) cmd[i] = in[i]; cmd[i] = 0; system(cmd); }\n"
+       "void good(void) { char cmd[32]; int i = 0; for (; \"ls\"[i]; i++) cmd[i] = \"ls\"[i]; "
+       "cmd[i] = 0; system(cmd); }\n");
+}
+
+TEST(T91Propagation, UnknownCodeMayReplaceABuffer) {
+  both("COMMAND_INJECTION",
+       "void bad(void) { char b[64]; if (!fgets(b, 64, stdin)) return; log_line(b); system(b); }\n"
+       "void good(void) { char b[64]; if (!fgets(b, 64, stdin)) return; change(b); system(b); }\n");
+}
+
+TEST(T91Propagation, CppStrings) {
+  const char* const code = R"(
+namespace std {
+struct string {
+  string(); string(const char *); string(const string &);
+  string &operator=(const char *); string &operator+=(const char *);
+  string &append(const char *); const char *c_str() const;
+};
+string operator+(const string &, const char *);
+struct istream { istream &operator>>(string &); };
+extern istream cin;
+istream &getline(istream &, string &);
+struct ifstream { ifstream(); ifstream(const char *); void open(const char *); };
+}
+extern "C" { char *getenv(const char *); int system(const char *); }
+void bad() { std::string s; std::cin >> s; std::string c = std::string("ls ") + s.c_str();
+  system(c.c_str()); }
+void badAppend() { std::string c("ls "); c += getenv("X"); system(c.c_str()); }
+void badLine() { std::string s; std::getline(std::cin, s); system(s.c_str()); }
+void badStream() { const char *p = getenv("X"); std::ifstream f; f.open(p); }
+void badCtor() { std::ifstream f(getenv("X")); }
+void good() { std::string c("ls "); c += "-l"; system(c.c_str()); std::ifstream f("a.txt"); }
+)";
+  const auto ds = analyzeSource(code, "cpp");
+  EXPECT_GE(count(ds, "COMMAND_INJECTION", "bad"), 1) << describe(ds);
+  EXPECT_GE(count(ds, "COMMAND_INJECTION", "badAppend"), 1) << describe(ds);
+  EXPECT_GE(count(ds, "COMMAND_INJECTION", "badLine"), 1) << describe(ds);
+  EXPECT_GE(count(ds, "PATH_TRAVERSAL", "badStream"), 1) << describe(ds);
+  EXPECT_GE(count(ds, "PATH_TRAVERSAL", "badCtor"), 1) << describe(ds);
+  EXPECT_EQ(count(ds, "COMMAND_INJECTION", "good") + count(ds, "PATH_TRAVERSAL", "good"), 0)
+      << describe(ds);
+}
+
+// --- Sinks and what removes the claim ----------------------------------------
+
+TEST(T91Sink, FormatString) {
+  both("FORMAT_STRING", "void bad(void) { char b[64]; if (fgets(b, 64, stdin)) printf(b); }\n"
+                        "void good(void) { char b[64]; if (fgets(b, 64, stdin)) "
+                        "printf(\"%s\", b); }\n");
+  both("FORMAT_STRING", "void bad(const char *msg) { printf(msg); }\n"
+                        "void good(int n) { const char *msg = n ? \"a\\n\" : \"b\\n\"; "
+                        "printf(msg); }\n");
+  const auto ds = analyzeC("void f(const char *msg) { printf(msg); }\n");
+  ASSERT_EQ(count(ds, "FORMAT_STRING"), 1) << describe(ds);
+  for (const auto& d : ds) {
+    if (d.checker.name == "FORMAT_STRING")
+      EXPECT_LE(d.integrity, 2);
+  }
+}
+
+TEST(T91Sink, CommandsAndAllowList) {
+  both("COMMAND_INJECTION",
+       "void bad(void) { char *c = getenv(\"X\"); if (c) popen(c, \"r\"); }\n"
+       "void good(void) { char *c = getenv(\"X\"); if (c && strcmp(c, \"status\") == 0) "
+       "popen(c, \"r\"); }\n");
+  both("COMMAND_INJECTION",
+       "void bad(void) { char *c = getenv(\"X\"); if (c && strcmp(c, \"-h\") != 0) "
+       "execl(\"/bin/sh\", \"sh\", \"-c\", c, (char *)0); }\n"
+       "void good(void) { char *c = getenv(\"X\"); if (!c || strcmp(c, \"ls\") != 0) return; "
+       "execl(\"/bin/sh\", \"sh\", \"-c\", c, (char *)0); }\n");
+}
+
+TEST(T91Sink, CharacterFilterAndTrimming) {
+  both("COMMAND_INJECTION",
+       // Cutting the newline off is no check.
+       "void bad(void) { char b[64]; if (!fgets(b, 64, stdin)) return; char *nl = strchr(b, "
+       "'\\n'); if (nl) *nl = 0; system(b); }\n"
+       "void good(void) { char b[64]; if (!fgets(b, 64, stdin)) return; for (int i = 0; b[i]; "
+       "i++) if (!isalnum((unsigned char)b[i])) return; system(b); }\n");
+}
+
+TEST(T91Sink, CharacterClassMacro) {
+  // How glibc spells isalnum(c) for C.
+  both("COMMAND_INJECTION",
+       "const unsigned short **__ctype_b_loc(void);\n"
+       "#define IS_ALNUM(c) ((*__ctype_b_loc())[(int)(c)] & (unsigned short)8)\n"
+       "void bad(void) { char b[64]; if (!fgets(b, 64, stdin)) return; "
+       "for (int i = 0; b[i]; i++) if (b[i] == '\\n') b[i] = 0; system(b); }\n"
+       "void good(void) { char b[64]; if (!fgets(b, 64, stdin)) return; "
+       "for (int i = 0; b[i]; i++) if (!IS_ALNUM(b[i])) return; system(b); }\n");
+}
+
+TEST(T91Sink, PathTraversal) {
+  both("PATH_TRAVERSAL",
+       "void bad(void) { char n[64]; char p[128]; if (!fgets(n, 64, stdin)) return; "
+       "strcpy(p, \"/srv/\"); strcat(p, n); FILE *f = fopen(p, \"r\"); if (f) fclose(f); }\n"
+       "void good(void) { char n[64]; char p[128]; if (!fgets(n, 64, stdin)) return; "
+       "if (strchr(n, '/')) return; strcpy(p, \"/srv/\"); strcat(p, n); FILE *f = fopen(p, "
+       "\"r\"); if (f) fclose(f); }\n");
+  both("PATH_TRAVERSAL",
+       "void bad(void) { char *n = getenv(\"NAME\"); if (n) unlink(n); }\n"
+       "void good(void) { char *n = getenv(\"NAME\"); if (!n || strstr(n, \"..\")) return; "
+       "unlink(n); }\n");
+  both("PATH_TRAVERSAL",
+       "void bad(void) { char *n = getenv(\"NAME\"); char full[4096]; if (n && realpath(n, full)) "
+       "unlink(full); }\n"
+       "void good(void) { char *n = getenv(\"NAME\"); char full[4096]; if (n && realpath(n, full) "
+       "&& strncmp(full, \"/srv/\", 5) == 0) unlink(full); }\n");
+}
+
+TEST(T91Sink, ProgramArgumentsNameFiles) {
+  const auto ds = analyzeC("int main(int argc, char **argv) { if (argc > 1) { FILE *f = "
+                           "fopen(argv[1], \"r\"); if (f) fclose(f); } return 0; }\n");
+  EXPECT_EQ(count(ds, "PATH_TRAVERSAL"), 0) << describe(ds);
+}
+
+TEST(T91Sink, SqlAndLdap) {
+  both("SQL_INJECTION",
+       "void bad(sqlite3 *db) { char q[128]; char *n = getenv(\"N\"); if (!n) return; "
+       "sprintf(q, \"select * from t where n='%.20s'\", n); sqlite3_exec(db, q, 0, 0, 0); }\n"
+       "void good(sqlite3 *db) { char q[128]; char *n = getenv(\"N\"); if (!n) return; "
+       "sprintf(q, \"select * from t where id=%d\", atoi(n)); sqlite3_exec(db, q, 0, 0, 0); }\n");
+  both("LDAP_INJECTION",
+       "void bad(LDAP *l) { char q[128]; char *n = getenv(\"N\"); void *r; if (!n) return; "
+       "snprintf(q, 128, \"(cn=%s)\", n); ldap_search_s(l, \"dc=x\", 2, q, 0, 0, &r); }\n"
+       "void good(LDAP *l) { void *r; ldap_search_s(l, \"dc=x\", 2, \"(cn=a)\", 0, 0, &r); }\n");
+}
+
+TEST(T91Sink, LibraryPathAndSettings) {
+  both("UNTRUSTED_LIBRARY_PATH",
+       "void bad(void) { char *p = getenv(\"PLUGIN\"); if (p) dlopen(p, 2); }\n"
+       "void good(void) { dlopen(\"/usr/lib/plugin.so\", 2); }\n");
+  both("UNTRUSTED_LIBRARY_PATH",
+       "void bad(void) { char b[128] = \"PATH=\"; if (fgets(b + 5, 100, stdin)) putenv(b); }\n"
+       "void good(void) { static char b[128] = \"PATH=/bin\"; putenv(b); }\n");
+  both("EXTERNAL_CONFIG_CONTROL",
+       "void bad(int s) { char h[64]; long n = read(s, h, 63); if (n > 0) { h[n] = 0; "
+       "sethostname(h, strlen(h)); } }\n"
+       "void good(void) { sethostname(\"host\", 4); }\n");
+}
+
+TEST(T91Sink, LengthsAndIndexes) {
+  both("UNTRUSTED_COPY",
+       "void bad(void) { char d[16], s[16] = {0}; int n = atoi(getenv(\"N\")); memcpy(d, s, n); }\n"
+       "void good(void) { char d[16], s[16] = {0}; int n = atoi(getenv(\"N\")); "
+       "if (n < 0 || n > 16) return; memcpy(d, s, n); }\n");
+  both("UNTRUSTED_COPY",
+       "int bad(void) { int t[8] = {0}; int i; if (scanf(\"%d\", &i) != 1) return 0; "
+       "if (i < 0) return 0; return t[i]; }\n"
+       "int good(void) { int t[8] = {0}; int i; if (scanf(\"%d\", &i) != 1) return 0; "
+       "if (i < 0 || i >= 8) return 0; return t[i]; }\n");
+  both("UNTRUSTED_COPY", "int bad(void) { int t[8] = {0}; int i = atoi(getenv(\"I\")); "
+                         "if (i >= 8) return 0; return t[i]; }\n"
+                         "int good(void) { int t[8] = {0}; unsigned i = atoi(getenv(\"I\")); "
+                         "return t[i % 8]; }\n");
+}
+
+TEST(T91Sink, UnboundedCopies) {
+  both("UNTRUSTED_COPY",
+       "void bad(void) { char d[8]; char *s = getenv(\"S\"); if (s) strcpy(d, s); }\n"
+       "void good(void) { char d[8]; char *s = getenv(\"S\"); if (s && strlen(s) < sizeof d) "
+       "strcpy(d, s); }\n");
+  both("UNTRUSTED_COPY", "void bad(void) { char d[8]; scanf(\"%s\", d); }\n"
+                         "void good(void) { char d[8]; scanf(\"%7s\", d); }\n");
+  both("UNTRUSTED_COPY",
+       "void bad(void) { char in[64], d[8]; if (fgets(in, 64, stdin)) strcpy(d, in); }\n"
+       "void good(void) { char in[8], d[64]; if (fgets(in, 8, stdin)) strcpy(d, in); }\n");
+}
+
+TEST(T91Sink, AllocationsLoopsAndWaits) {
+  both("DYNAMIC_ALLOCATION_UNBOUNDED",
+       "void bad(void) { int n = atoi(getenv(\"N\")); free(malloc(n)); }\n"
+       "void good(void) { int n = atoi(getenv(\"N\")); if (n <= 0 || n > 4096) return; "
+       "free(malloc(n)); }\n");
+  both("DYNAMIC_ALLOCATION_UNBOUNDED",
+       "void bad(void) { size_t n; if (scanf(\"%zu\", &n) != 1) return; char v[n]; v[0] = 0; }\n"
+       "void good(void) { unsigned char n = getchar(); char v[n + 1]; v[0] = 0; }\n");
+  both("UNTRUSTED_LOOP_BOUND",
+       "void bad(void) { int n = atoi(getenv(\"N\")); for (int i = 0; i < n; i++) log_line(\"x\"); "
+       "}\n"
+       "void good(void) { int n = atoi(getenv(\"N\")); if (n > 100) return; "
+       "for (int i = 0; i < n; i++) log_line(\"x\"); }\n");
+  both("UNTRUSTED_LOOP_BOUND",
+       "void bad(void) { unsigned s = atoi(getenv(\"N\")); sleep(s); }\n"
+       "void good(void) { unsigned s = atoi(getenv(\"N\")); if (s < 10) sleep(s); }\n");
+}
+
+// --- Integers ----------------------------------------------------------------
+
+TEST(T91Integer, Overflow) {
+  both("INTEGER_OVERFLOW",
+       "int bad(void) { int n; if (scanf(\"%d\", &n) != 1) return 0; return n + 1; }\n"
+       "int good(void) { int n; if (scanf(\"%d\", &n) != 1) return 0; "
+       "if (n < 1000 && n > -1000) return n + 1; return 0; }\n");
+  both("INTEGER_OVERFLOW", "int bad(void) { int n = rand(); return n * 2; }\n"
+                           "int good(void) { int n = rand() % 100; return n * 2; }\n");
+  both("INTEGER_OVERFLOW",
+       "int bad(void) { int n = atoi(getenv(\"N\")); return n * n; }\n"
+       "int good(void) { int n = atoi(getenv(\"N\")); if (abs(n) < 100) return n * n; "
+       "return 0; }\n");
+  both("INTEGER_OVERFLOW",
+       "void bad(void) { char c; if (scanf(\"%c\", &c) != 1) return; char r = c + 1; "
+       "printf(\"%c\", r); }\n"
+       "void good(void) { char c; if (scanf(\"%c\", &c) != 1) return; if (c < 100) { char r = "
+       "c + 1; printf(\"%c\", r); } }\n");
+  both("INTEGER_OVERFLOW",
+       "unsigned bad(void) { unsigned n; if (scanf(\"%u\", &n) != 1) return 0; return n - 1; }\n"
+       "unsigned good(void) { unsigned n; if (scanf(\"%u\", &n) != 1) return 0; "
+       "return n > 0 ? n - 1 : 0; }\n");
+}
+
+TEST(T91Integer, ConversionsAndDivision) {
+  both("TRUNCATED_CONVERSION",
+       "char bad(void) { int n = atoi(getenv(\"N\")); return (char)n; }\n"
+       "char good(void) { int n = atoi(getenv(\"N\")); if (n < 0 || n > 100) return 0; "
+       "return (char)n; }\n");
+  both("SIGN_EXTENSION",
+       "void bad(char *d, const char *s) { short n = atoi(getenv(\"N\")); if (n < 100) "
+       "memcpy(d, s, n); }\n"
+       "void good(char *d, const char *s) { short n = atoi(getenv(\"N\")); if (n > 0 && n < 100) "
+       "memcpy(d, s, n); }\n");
+  both("DIV_BY_ZERO",
+       "int bad(void) { int n = atoi(getenv(\"N\")); return 100 / n; }\n"
+       "int good(void) { int n = atoi(getenv(\"N\")); if (n == 0) return 0; return 100 / n; }\n");
+  both("DIV_BY_ZERO",
+       "int bad(void) { float f = (float)atof(getenv(\"F\")); return (int)(100.0 / f); }\n"
+       "int good(void) { float f = (float)atof(getenv(\"F\")); if (fabs(f) > 0.000001) "
+       "return (int)(100.0 / f); return 0; }\n");
+}
+
+TEST(T91, TraceShowsSourceAndSink) {
+  const auto ds = analyzeC("void f(void) {\n  char in[64];\n  char cmd[96] = \"ls \";\n"
+                           "  if (!fgets(in, 64, stdin))\n    return;\n  strcat(cmd, in);\n"
+                           "  system(cmd);\n}\n");
+  ASSERT_EQ(count(ds, "COMMAND_INJECTION"), 1) << describe(ds);
+  for (const auto& d : ds) {
+    if (d.checker.name != "COMMAND_INJECTION")
+      continue;
+    std::string kinds;
+    for (const auto& e : d.events)
+      kinds += e.kind + " ";
+    EXPECT_NE(kinds.find("source"), std::string::npos) << kinds;
+    EXPECT_NE(kinds.find("flow"), std::string::npos) << kinds;
+    EXPECT_EQ(d.events.back().kind, "sink") << kinds;
+  }
+}

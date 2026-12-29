@@ -1,0 +1,721 @@
+// src/kagami/checkers/taint_checkers.cpp — KGM-TNT-001..010 and KGM-INT-004.
+//
+// The engine says which memory and which numbers hold data from outside
+// (engine/taint.h); what conditions of the path showed about them removes the
+// claim.
+
+#include "checkers/taint_checkers.h"
+
+#include "checkers/path_values.h"
+#include "checkers/taint_values.h"
+#include "midend/int_type.h"
+
+#include <initializer_list>
+#include <map>
+#include <string_view>
+
+namespace kagami::checkers {
+
+using engine::Taint;
+using engine::Value;
+using K = ir::Node::Kind;
+
+namespace {
+
+/// Sizes and counts above this are no longer small by their type alone.
+constexpr long long kSmall = 0xFFFF;
+
+/// Arguments of one function that are sinks; `rest`: every one from `first`.
+struct Sink {
+  std::string_view name;
+  int first, second = -1;
+  bool rest = false;
+};
+
+bool isPointerArg(const engine::CallEvent& event, size_t i) {
+  return i < event.args.size() &&
+         (event.args[i].kind == Value::Kind::Addr || event.args[i].kind == Value::Kind::Aggregate ||
+          event.args[i].kind == Value::Kind::Sym);
+}
+
+struct Finding {
+  int cwe;
+  std::string what; ///< "reaches the command line of system()"
+  int integrity = 3;
+};
+
+void reportAt(engine::Context& context, analysis::Defect defect, const Taint& taint,
+              const engine::CallEvent& event, size_t i, const Finding& finding,
+              std::vector<int> more = {}) {
+  if (context.incomplete())
+    return; // the check may be among the statements that are missing
+  const ir::Node* arg = argumentOf(event, i);
+  engine::Context::Report r;
+  r.defect = std::move(defect);
+  r.defect.integrity = finding.integrity;
+  r.sink = event.node;
+  r.cause = arg;
+  r.eventKind = "sink";
+  r.symbol = textOf(arg);
+  if (arg)
+    r.decls = declsOf(*arg);
+  r.decls.insert(r.decls.end(), more.begin(), more.end());
+  describeSource(r, taint, finding.what);
+  context.report(std::move(r));
+}
+
+/// Text from outside, unexamined by this path, in a sink argument. Returns the
+/// argument (-1: none).
+int taintedArgument(engine::Context& context, const engine::CallEvent& event,
+                    std::initializer_list<Sink> sinks, Taint& out) {
+  for (const Sink& sink : sinks) {
+    if (sink.name != event.name)
+      continue;
+    for (size_t i = 0; i < event.args.size(); ++i) {
+      const bool wanted =
+          sink.rest ? i >= static_cast<size_t>(sink.first)
+                    : i == static_cast<size_t>(sink.first) || i == static_cast<size_t>(sink.second);
+      if (!wanted || !isPointerArg(event, i))
+        continue;
+      const auto taint = externalText(context, event.args[i]);
+      if (!taint || taint->has(Taint::kText))
+        continue;
+      out = *taint;
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+bool fromCommandLine(const Taint& t) { return t.source && t.source->kind == K::ParmVar; }
+
+const ir::Type* typeThrough(const ir::Node* n) {
+  while (n && !n->type && n->kids.size() == 1)
+    n = n->kids.front();
+  return n ? n->type : nullptr;
+}
+
+/// The class of the object a member function is called on.
+std::string receiverClass(const engine::CallEvent& event) {
+  const ir::Node* callee = event.node->kids.empty() ? nullptr : event.node->kids.front();
+  while (callee && callee->kind != K::MemberRef && callee->kids.size() == 1)
+    callee = callee->kids.front();
+  const ir::Type* t = callee && !callee->kids.empty() ? typeThrough(callee->kids.front()) : nullptr;
+  return t ? t->spelling : std::string();
+}
+
+/// The elements from `pointer` to the end of its object.
+std::optional<long long> room(const engine::Context& context, const Value& pointer,
+                              long long element) {
+  if (!element)
+    return std::nullopt;
+  const auto target = targetOf(context, pointer, element);
+  if (!target || !target->capacity || !target->offset.exact())
+    return std::nullopt;
+  return (*target->capacity - *target->offset.lo) / element;
+}
+
+long long pointeeSize(const ir::Node* expr) {
+  while (expr && expr->kind == K::Cast && !expr->kids.empty())
+    expr = expr->kids.back();
+  const ir::Type* t = typeThrough(expr);
+  const ir::Type* to = !t ? nullptr : t->pointee ? t->pointee : t->elementType;
+  return to && to->sizeBytes ? to->sizeBytes : 1;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Injection
+// ---------------------------------------------------------------------------
+
+void FormatStringChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  struct Printer {
+    std::string_view name;
+    int format;
+    bool forwards; ///< takes a va_list
+  };
+  static constexpr Printer printers[] = {
+      {"printf", 0, false},     {"wprintf", 0, false},   {"fprintf", 1, false},
+      {"fwprintf", 1, false},   {"dprintf", 1, false},   {"sprintf", 1, false},
+      {"snprintf", 2, false},   {"_snprintf", 2, false}, {"swprintf", 2, false},
+      {"_snwprintf", 2, false}, {"printf_s", 0, false},  {"fprintf_s", 1, false},
+      {"sprintf_s", 2, false},  {"_printf_p", 0, false}, {"asprintf", 1, false},
+      {"syslog", 1, false},     {"vprintf", 0, true},    {"vwprintf", 0, true},
+      {"vfprintf", 1, true},    {"vfwprintf", 1, true},  {"vsprintf", 1, true},
+      {"vsnprintf", 2, true},   {"_vsnprintf", 2, true}, {"vswprintf", 2, true},
+      {"_vsnwprintf", 2, true}, {"vsyslog", 1, true},    {"err", 1, false},
+      {"errx", 1, false},       {"warn", 0, false},      {"warnx", 0, false}};
+  for (const Printer& p : printers) {
+    size_t at = static_cast<size_t>(p.format);
+    if (p.name != event.name || at >= event.args.size())
+      continue;
+    // MSVC's swprintf has no size before the format.
+    if ((event.name == "swprintf" || event.name == "_snwprintf") && at == 2) {
+      const ir::Type* second = typeThrough(argumentOf(event, 1));
+      if (second && second->canonicalKind == ir::Type::Kind::Pointer)
+        at = 1;
+    }
+    const Value format = event.args[at];
+    if (const auto taint = externalText(context, format)) {
+      if (!taint->has(Taint::kText))
+        reportAt(context, defect(134, "FIO30-C"), *taint, event, at,
+                 {134, "is used as the format of " + event.name + "()"});
+      return;
+    }
+    // A format that is all there is to print, from a place nothing is known
+    // about: probably meant as text.
+    static constexpr std::string_view plain[] = {"printf", "wprintf", "fprintf", "fwprintf",
+                                                 "syslog"};
+    if (p.forwards || event.args.size() != at + 1 || !format.isSym() || context.incomplete() ||
+        std::find(std::begin(plain), std::end(plain), event.name) == std::end(plain))
+      return;
+    const ir::Node* expr = argumentOf(event, at);
+    while (expr &&
+           (expr->kind == K::Cast || expr->kind == K::ParenExpr || expr->kind == K::Unexposed) &&
+           !expr->kids.empty())
+      expr = expr->kids.back();
+    if (!expr || expr->kind != K::DeclRef)
+      return;
+    bool parameter = false;
+    for (const ir::Node* k : context.function().kids)
+      parameter = parameter || (k && k->kind == K::ParmVar && k->declId == expr->declId);
+    if (!parameter)
+      return;
+    engine::Context::Report r;
+    r.defect = defect(134, "FIO30-C");
+    r.defect.integrity = 2;
+    r.defect.impact = analysis::Impact::Medium;
+    r.defect.notes.push_back("the format of " + event.name + "() is the parameter '" + expr->name +
+                             "', of unknown origin, and nothing else is printed");
+    r.sink = event.node;
+    r.eventKind = "sink";
+    r.symbol = expr->name;
+    r.decls = {expr->declId};
+    context.report(std::move(r));
+    return;
+  }
+}
+
+void CommandInjectionChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  Taint taint;
+  const int i = taintedArgument(context, event,
+                                {{"system", 0},
+                                 {"_wsystem", 0},
+                                 {"popen", 0},
+                                 {"_popen", 0},
+                                 {"_wpopen", 0},
+                                 {"wpopen", 0},
+                                 {"WinExec", 0},
+                                 {"ShellExecuteA", 2, 3},
+                                 {"ShellExecuteW", 2, 3},
+                                 {"CreateProcessA", 0, 1},
+                                 {"CreateProcessW", 0, 1},
+                                 {"posix_spawn", 1, 4},
+                                 {"posix_spawnp", 1, 4},
+                                 {"execl", 0, -1, true},
+                                 {"execlp", 0, -1, true},
+                                 {"execle", 0, -1, true},
+                                 {"execv", 0, -1, true},
+                                 {"execvp", 0, -1, true},
+                                 {"execve", 0, -1, true},
+                                 {"execvpe", 0, -1, true},
+                                 {"_execl", 0, -1, true},
+                                 {"_execlp", 0, -1, true},
+                                 {"_execle", 0, -1, true},
+                                 {"_execv", 0, -1, true},
+                                 {"_execvp", 0, -1, true},
+                                 {"_execve", 0, -1, true},
+                                 {"_execvpe", 0, -1, true},
+                                 {"_wexecl", 0, -1, true},
+                                 {"_wexeclp", 0, -1, true},
+                                 {"_wexecv", 0, -1, true},
+                                 {"_wexecvp", 0, -1, true},
+                                 {"_spawnl", 1, -1, true},
+                                 {"_spawnlp", 1, -1, true},
+                                 {"_spawnle", 1, -1, true},
+                                 {"_spawnv", 1, -1, true},
+                                 {"_spawnvp", 1, -1, true},
+                                 {"_spawnve", 1, -1, true},
+                                 {"_wspawnl", 1, -1, true},
+                                 {"_wspawnlp", 1, -1, true},
+                                 {"_wspawnv", 1, -1, true},
+                                 {"_wspawnvp", 1, -1, true},
+                                 {"spawnl", 1, -1, true},
+                                 {"spawnlp", 1, -1, true},
+                                 {"spawnv", 1, -1, true},
+                                 {"spawnvp", 1, -1, true}},
+                                taint);
+  if (i >= 0)
+    reportAt(context, defect(78, "ENV33-C"), taint, event, i,
+             {78, "reaches the command run by " + event.name + "()"});
+}
+
+void PathTraversalChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  const bool stream =
+      event.name.rfind("new:", 0) == 0
+          ? event.name.find("fstream") != std::string::npos
+          : event.name == ".open" && receiverClass(event).find("fstream") != std::string::npos;
+  Taint taint;
+  int i = -1;
+  if (stream) {
+    if (!event.args.empty()) {
+      if (const auto t = externalText(context, event.args[0]); t && !t->has(Taint::kText)) {
+        taint = *t;
+        i = 0;
+      }
+    }
+  } else {
+    i = taintedArgument(
+        context, event,
+        {{"fopen", 0},        {"_wfopen", 0},     {"fopen_s", 1},      {"_wfopen_s", 1},
+         {"freopen", 0},      {"open", 0},        {"_open", 0},        {"_wopen", 0},
+         {"creat", 0},        {"openat", 1},      {"opendir", 0},      {"unlink", 0},
+         {"_unlink", 0},      {"_wunlink", 0},    {"remove", 0},       {"_wremove", 0},
+         {"rename", 0, 1},    {"_wrename", 0, 1}, {"rmdir", 0},        {"mkdir", 0},
+         {"chdir", 0},        {"chmod", 0},       {"CreateFileA", 0},  {"CreateFileW", 0},
+         {"DeleteFileA", 0},  {"DeleteFileW", 0}, {"MoveFileA", 0, 1}, {"MoveFileW", 0, 1},
+         {"CopyFileA", 0, 1}, {"CopyFileW", 0, 1}},
+        taint);
+  }
+  // Whoever starts a program names its files.
+  if (i >= 0 && !fromCommandLine(taint))
+    reportAt(context, defect(22, "FIO02-C"), taint, event, i,
+             {22, "names the file given to " +
+                      (stream ? std::string("a file stream") : event.name + "()")});
+}
+
+void SqlInjectionChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  Taint taint;
+  const int i = taintedArgument(context, event,
+                                {{"sqlite3_exec", 1},
+                                 {"sqlite3_prepare", 1},
+                                 {"sqlite3_prepare_v2", 1},
+                                 {"sqlite3_prepare_v3", 1},
+                                 {"mysql_query", 1},
+                                 {"mysql_real_query", 1},
+                                 {"PQexec", 1},
+                                 {"PQexecParams", 1},
+                                 {"SQLExecDirect", 1},
+                                 {"SQLExecDirectA", 1},
+                                 {"SQLExecDirectW", 1},
+                                 {"SQLPrepare", 1},
+                                 {"SQLPrepareA", 1},
+                                 {"SQLPrepareW", 1}},
+                                taint);
+  if (i >= 0)
+    reportAt(context, defect(89, "IDS00-J"), taint, event, i,
+             {89, "is part of the statement given to " + event.name + "()"});
+}
+
+void LdapInjectionChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  Taint taint;
+  const int i = taintedArgument(context, event,
+                                {{"ldap_search", 3},
+                                 {"ldap_search_s", 3},
+                                 {"ldap_search_ext", 3},
+                                 {"ldap_search_ext_s", 3},
+                                 {"ldap_searchA", 3},
+                                 {"ldap_searchW", 3},
+                                 {"ldap_search_sA", 3},
+                                 {"ldap_search_sW", 3},
+                                 {"ldap_search_ext_sA", 3},
+                                 {"ldap_search_ext_sW", 3}},
+                                taint);
+  if (i >= 0)
+    reportAt(context, defect(90), taint, event, i,
+             {90, "is part of the filter given to " + event.name + "()"});
+}
+
+void LibraryPathChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  Taint taint;
+  int i = taintedArgument(context, event,
+                          {{"dlopen", 0},
+                           {"LoadLibraryA", 0},
+                           {"LoadLibraryW", 0},
+                           {"LoadLibraryExA", 0},
+                           {"LoadLibraryExW", 0},
+                           {"SetDllDirectoryA", 0},
+                           {"SetDllDirectoryW", 0}},
+                          taint);
+  if (i >= 0) {
+    analysis::Defect d = defect(114);
+    d.taxonomy.cwe.push_back(427);
+    reportAt(context, std::move(d), taint, event, i,
+             {114, "names the library loaded by " + event.name + "()"});
+    return;
+  }
+  i = taintedArgument(context, event,
+                      {{"setenv", 0, 1},
+                       {"putenv", 0},
+                       {"_putenv", 0},
+                       {"_wputenv", 0},
+                       {"SetEnvironmentVariableA", 0, 1},
+                       {"SetEnvironmentVariableW", 0, 1}},
+                      taint);
+  if (i >= 0) {
+    analysis::Defect d = defect(427, "ENV03-C");
+    d.taxonomy.cwe.push_back(426);
+    reportAt(context, std::move(d), taint, event, i,
+             {427, "is put into the environment by " + event.name + "()"});
+  }
+}
+
+void ConfigControlChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  Taint taint;
+  int i = taintedArgument(context, event,
+                          {{"sethostname", 0},
+                           {"setdomainname", 0},
+                           {"SetComputerNameA", 0},
+                           {"SetComputerNameW", 0},
+                           {"SetComputerNameExA", 1},
+                           {"SetComputerNameExW", 1}},
+                          taint);
+  if (event.name == "sethostid" && !event.args.empty()) {
+    if (const auto t = externalValue(context, event.args[0]); t && !t->has(Taint::kChecks)) {
+      taint = *t;
+      i = 0;
+    }
+  }
+  if (i >= 0)
+    reportAt(context, defect(15), taint, event, i,
+             {15, "sets a setting of the system through " + event.name + "()"});
+}
+
+// ---------------------------------------------------------------------------
+// Sizes, indices and unbounded copies
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// Functions that move as many elements as an argument says.
+struct Transfer {
+  std::string_view name;
+  int to, from; ///< pointer arguments (-1: none)
+  int size, count;
+};
+constexpr Transfer kTransfers[] = {
+    {"memcpy", 0, 1, 2, -1},   {"memmove", 0, 1, 2, -1},  {"wmemcpy", 0, 1, 2, -1},
+    {"wmemmove", 0, 1, 2, -1}, {"memset", 0, -1, 2, -1},  {"wmemset", 0, -1, 2, -1},
+    {"strncpy", 0, -1, 2, -1}, {"wcsncpy", 0, -1, 2, -1}, {"strncat", 0, -1, 2, -1},
+    {"wcsncat", 0, -1, 2, -1}, {"recv", 1, -1, 2, -1},    {"recvfrom", 1, -1, 2, -1},
+    {"read", 1, -1, 2, -1},    {"fread", 0, -1, 1, 2},    {"fgets", 0, -1, 1, -1},
+    {"fgetws", 0, -1, 1, -1},  {"write", -1, 1, 2, -1},   {"send", -1, 1, 2, -1},
+    {"fwrite", -1, 0, 1, 2},   {"snprintf", 0, -1, 1, -1}};
+
+/// Data whose length nothing limits, or limits to more than `capacity`.
+bool mayNotFit(const Taint& t, long long capacity) {
+  return !t.has(Taint::kLength) && (!t.maxLength || t.maxLength >= capacity);
+}
+
+} // namespace
+
+void UntrustedCopyChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  const std::string& name = event.name;
+  const size_t args = event.args.size();
+  for (const Transfer& t : kTransfers) {
+    if (t.name != name || static_cast<size_t>(t.size) >= args ||
+        (t.count >= 0 && static_cast<size_t>(t.count) >= args))
+      continue;
+    for (const int at : {t.size, t.count}) {
+      if (at < 0)
+        continue;
+      const Value size = event.args[at];
+      const auto taint = externalValue(context, size);
+      if (!taint || taint->has(Taint::kHigh))
+        continue;
+      const Reach r = reachOf(context, size);
+      if (!r.hi)
+        continue;
+      bool over = false;
+      std::optional<long long> smallest;
+      for (const int p : {t.to, t.from}) {
+        if (p < 0 || static_cast<size_t>(p) >= args)
+          continue;
+        const auto n = room(context, event.args[p], pointeeSize(argumentOf(event, p)));
+        if (n && (!smallest || *n < *smallest))
+          smallest = n;
+      }
+      over = smallest ? *r.hi > *smallest : *r.hi > kSmall;
+      if (!over)
+        continue;
+      analysis::Defect d = defect(787);
+      d.taxonomy.cwe = {t.to >= 0 ? 787 : 125, 120};
+      reportAt(context, std::move(d), *taint, event, at,
+               {787, "is the length given to " + name + "() without an upper bound check"});
+      return;
+    }
+    return;
+  }
+
+  // Copies that stop only at the end of the text.
+  static constexpr std::string_view copies[] = {"strcpy",   "stpcpy",   "wcscpy",
+                                                "lstrcpyA", "lstrcpyW", "strcat",
+                                                "wcscat",   "lstrcatA", "lstrcatW"};
+  const bool copy = std::find(std::begin(copies), std::end(copies), name) != std::end(copies);
+  if ((copy || name == "sprintf" || name == "vsprintf") && args >= 2) {
+    const auto capacity = room(context, event.args[0], pointeeSize(argumentOf(event, 0)));
+    if (!capacity)
+      return;
+    // A precision ("%.8s") limits what a conversion writes.
+    if (!copy) {
+      const ir::Node* format = argumentOf(event, 1);
+      while (format && format->kind != K::StringLiteral && !format->kids.empty())
+        format = format->kids.back();
+      if (format && format->stringValue.find("%.") != std::string::npos)
+        return;
+    }
+    for (size_t i = 1; i < args; ++i) {
+      if (!isPointerArg(event, i))
+        continue;
+      const auto taint = externalText(context, event.args[i]);
+      if (!taint || !mayNotFit(*taint, *capacity))
+        continue;
+      analysis::Defect d = defect(120, "STR31-C");
+      d.taxonomy.cwe.push_back(787);
+      reportAt(context, std::move(d), *taint, event, i,
+               {120, "is copied by " + name + "() into a buffer of " + std::to_string(*capacity) +
+                         " without a length check"});
+      return;
+    }
+    return;
+  }
+
+  // "%s" without a width.
+  for (const size_t i : engine::unboundedTextOutputs(event)) {
+    if (i >= args || !room(context, event.args[i], pointeeSize(argumentOf(event, i))))
+      continue;
+    Taint taint;
+    taint.source = event.node;
+    taint.flags = Taint::kExternal;
+    if (name.rfind("sscanf", 0) == 0 || name.rfind("swscanf", 0) == 0) {
+      const auto input = args ? externalText(context, event.args[0]) : std::nullopt;
+      const auto capacity = room(context, event.args[i], pointeeSize(argumentOf(event, i)));
+      if (!input || !mayNotFit(*input, *capacity))
+        continue;
+      taint = *input;
+    }
+    analysis::Defect d = defect(120, "STR31-C");
+    d.taxonomy.cwe.push_back(787);
+    reportAt(context, std::move(d), taint, event, i,
+             {120, "is written by " + name + "() into a fixed buffer without a field width"});
+    return;
+  }
+}
+
+void UntrustedCopyChecker::onIndex(engine::Context& context, const engine::IndexEvent& event) {
+  if (!event.access || context.incomplete())
+    return;
+  const auto taint = externalValue(context, event.index);
+  if (!taint)
+    return;
+  const ir::Node& n = *event.node;
+  if (n.kids.size() < 2 || !n.type || !n.type->sizeBytes)
+    return;
+  const auto capacity = room(context, event.pointer, n.type->sizeBytes);
+  // Character classification tables and the like.
+  if (!capacity && taint->has(Taint::kByte | Taint::kCharacter))
+    return;
+  const Reach r = reachOf(context, event.index);
+  const bool over =
+      !taint->has(Taint::kHigh) && r.hi && (capacity ? *r.hi >= *capacity : *r.hi > kSmall);
+  const bool under =
+      !taint->has(Taint::kLow) && r.lo && *r.lo < 0 && (capacity || taint->has(Taint::kHigh));
+  if (!over && !under)
+    return;
+  const ir::Node* index = n.kids[1];
+  if (const ir::Type* t = typeThrough(index); t && (t->isPointer || t->arraySize))
+    index = n.kids[0]; // i[a]
+  engine::Context::Report report;
+  report.defect = defect(129, "ARR30-C");
+  report.defect.taxonomy.cwe.push_back(over ? 787 : 124);
+  report.sink = event.node;
+  report.cause = index;
+  report.eventKind = "sink";
+  report.symbol = textOf(index);
+  report.value = r.str();
+  report.decls = declsOf(n);
+  describeSource(report, *taint,
+                 "indexes a buffer without " + std::string(over ? "an upper" : "a lower") +
+                     " bound check");
+  context.report(std::move(report));
+}
+
+// ---------------------------------------------------------------------------
+// Allocation and work
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// The number is computed by a multiplication.
+bool multiplied(const engine::Context& context, Value v) {
+  for (int depth = 0; v.isSym() && depth < 4; ++depth) {
+    const engine::SymInfo& info = context.universe().sym(v.id);
+    if (info.op == "*")
+      return true;
+    if (info.op.rfind("cast", 0) != 0 || info.args.size() != 1)
+      break;
+    v = info.args[0];
+  }
+  return false;
+}
+
+std::optional<Taint> unlimited(const engine::Context& context, const Value& v) {
+  const auto taint = externalValue(context, v);
+  if (!taint || taint->has(Taint::kHigh))
+    return std::nullopt;
+  const Reach r = reachOf(context, v);
+  if (!r.above && (!r.hi || *r.hi <= kSmall))
+    return std::nullopt;
+  return taint;
+}
+
+void allocation(engine::Context& context, analysis::Defect d, const ir::Node* node,
+                const ir::Node* expr, const Value& size) {
+  const auto taint = unlimited(context, size);
+  if (!taint || context.incomplete())
+    return;
+  const bool product = multiplied(context, size);
+  d.taxonomy.cwe = {789, product ? 680 : 770};
+  engine::Context::Report r;
+  r.defect = std::move(d);
+  r.sink = node;
+  r.cause = expr;
+  r.eventKind = "sink";
+  r.symbol = textOf(expr);
+  if (expr)
+    r.decls = declsOf(*expr);
+  describeSource(r, *taint,
+                 product ? "is multiplied into an allocation size without an upper bound check"
+                         : "is an allocation size without an upper bound check");
+  context.report(std::move(r));
+}
+
+} // namespace
+
+void AllocationSizeChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  static constexpr Sink sinks[] = {
+      {"malloc", 0},        {"realloc", 1},   {"calloc", 0, 1},        {"alloca", 0},
+      {"_alloca", 0},       {"_malloca", 0},  {"__builtin_alloca", 0}, {"valloc", 0},
+      {"aligned_alloc", 1}, {"HeapAlloc", 2}, {"VirtualAlloc", 1},     {"LocalAlloc", 1},
+      {"GlobalAlloc", 1},   {"kmalloc", 0}};
+  const auto at = [&](int i) {
+    if (i >= 0 && static_cast<size_t>(i) < event.args.size())
+      allocation(context, defect(789), event.node, argumentOf(event, i), event.args[i]);
+  };
+  for (const Sink& sink : sinks) {
+    if (sink.name == event.name) {
+      at(sink.first);
+      at(sink.second);
+      return;
+    }
+  }
+  if ((event.name == ".resize" || event.name == ".reserve") &&
+      receiverClass(event).find("std::") != std::string::npos)
+    at(0);
+}
+
+void AllocationSizeChecker::onSize(engine::Context& context, const engine::SizeEvent& event) {
+  const bool vla = event.node->kind == K::Var;
+  allocation(context, defect(789, vla ? "ARR32-C" : "MEM05-C"), event.node, event.expr, event.size);
+}
+
+void UnboundedWorkChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  static constexpr std::string_view sleeps[] = {"sleep", "usleep", "Sleep", "SleepEx"};
+  if (std::find(std::begin(sleeps), std::end(sleeps), event.name) == std::end(sleeps) ||
+      event.args.empty())
+    return;
+  const auto taint = unlimited(context, event.args[0]);
+  if (!taint)
+    return;
+  analysis::Defect d = defect(400);
+  reportAt(context, std::move(d), *taint, event, 0,
+           {400, "is the time " + event.name + "() waits, without an upper bound check"});
+}
+
+void UnboundedWorkChecker::onOperator(engine::Context& context,
+                                      const engine::OperatorEvent& event) {
+  const ir::Node* n = event.node;
+  if (!event.loop || !n || n->kids.size() != 2 || context.incomplete())
+    return;
+  const bool below = n->opSpelling == "<" || n->opSpelling == "<=";
+  if (!below && n->opSpelling != ">" && n->opSpelling != ">=")
+    return;
+  const auto taint = unlimited(context, below ? event.rhs : event.lhs);
+  if (!taint)
+    return;
+  const ir::Node* bound = n->kids[below ? 1 : 0];
+  engine::Context::Report r;
+  r.defect = defect(606);
+  r.defect.taxonomy.cwe.push_back(400);
+  r.sink = n;
+  r.cause = bound;
+  r.eventKind = "sink";
+  r.symbol = textOf(bound);
+  r.decls = declsOf(*bound);
+  describeSource(r, *taint, "bounds a loop without an upper bound check");
+  context.report(std::move(r));
+}
+
+// ---------------------------------------------------------------------------
+// Negative sizes
+// ---------------------------------------------------------------------------
+
+void SignExtensionChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  static constexpr Sink sinks[] = {{"malloc", 0},        {"realloc", 1},  {"calloc", 0, 1},
+                                   {"alloca", 0},        {"_alloca", 0},  {"__builtin_alloca", 0},
+                                   {"aligned_alloc", 1}, {"memcpy", 2},   {"memmove", 2},
+                                   {"memset", 2},        {"wmemcpy", 2},  {"wmemmove", 2},
+                                   {"wmemset", 2},       {"strncpy", 2},  {"wcsncpy", 2},
+                                   {"strncat", 2},       {"wcsncat", 2},  {"snprintf", 1},
+                                   {"read", 2},          {"recv", 2},     {"write", 2},
+                                   {"send", 2},          {"fread", 1, 2}, {"fwrite", 1, 2},
+                                   {"memcmp", 2},        {"strncmp", 2}};
+  for (const Sink& sink : sinks) {
+    if (sink.name != event.name)
+      continue;
+    for (const int at : {sink.first, sink.second}) {
+      if (at < 0 || static_cast<size_t>(at) >= event.args.size())
+        continue;
+      const ir::Node* expr = argumentOf(event, at);
+      // A constant written in place (`(size_t)-1`) is meant as it is.
+      if (!expr || declsOf(*expr).empty() || !settled(context, *expr))
+        continue;
+      // The number before it became unsigned.
+      Value v = event.args[at];
+      for (int depth = 0; v.isSym() && depth < 4; ++depth) {
+        const engine::SymInfo& info = context.universe().sym(v.id);
+        if (info.op.rfind("cast", 0) != 0 || info.args.size() != 1)
+          break;
+        v = info.args[0];
+      }
+      const auto type = context.intType(v);
+      if (!type || !type->isSigned || type->isBool)
+        continue;
+      const Reach r = reachOf(context, v);
+      const auto taint = externalValue(context, v);
+      const bool certain = r.exact() && *r.lo < 0;
+      if (!certain && !(taint && !taint->has(Taint::kLow) && r.lo && *r.lo < 0))
+        continue;
+      engine::Context::Report report;
+      report.defect = defect(type->width < 32 ? 194 : 195, "INT31-C");
+      report.sink = event.node;
+      report.cause = expr;
+      report.eventKind = "sink";
+      report.symbol = textOf(expr);
+      report.value = r.str();
+      report.decls = declsOf(*expr);
+      const std::string what = "is converted to the unsigned size of " + event.name + "()";
+      if (certain)
+        report.defect.notes.push_back("'" + report.symbol + "' is " + std::to_string(*r.lo) +
+                                      " and " + what);
+      else
+        describeSource(report, *taint, "may be negative and " + what);
+      context.report(std::move(report));
+      return;
+    }
+    return;
+  }
+}
+
+} // namespace kagami::checkers

@@ -29,6 +29,7 @@
 #include "checkers/resource_leak.h"
 #include "checkers/self_assignment.h"
 #include "checkers/shift_problem.h"
+#include "checkers/taint_checkers.h"
 #include "checkers/truncated_conversion.h"
 #include "checkers/uninit_member.h"
 #include "checkers/uninit_ptr.h"
@@ -457,7 +458,12 @@ bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
       kagami::checkers::TruncatedConversionChecker, kagami::checkers::UninitMemberChecker,
       kagami::checkers::UninitPtrChecker, kagami::checkers::UninitScalarChecker,
       kagami::checkers::UseAfterFreeChecker, kagami::checkers::UnusedVariableChecker,
-      kagami::checkers::UnusedFunctionChecker>(registry);
+      kagami::checkers::UnusedFunctionChecker, kagami::checkers::FormatStringChecker,
+      kagami::checkers::CommandInjectionChecker, kagami::checkers::PathTraversalChecker,
+      kagami::checkers::SqlInjectionChecker, kagami::checkers::LdapInjectionChecker,
+      kagami::checkers::LibraryPathChecker, kagami::checkers::ConfigControlChecker,
+      kagami::checkers::UntrustedCopyChecker, kagami::checkers::AllocationSizeChecker,
+      kagami::checkers::UnboundedWorkChecker, kagami::checkers::SignExtensionChecker>(registry);
 }
 
 AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerRegistry& registry) {

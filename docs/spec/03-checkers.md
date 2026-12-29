@@ -145,6 +145,12 @@ Impact/Integrity は既定値。`Phase` は初提供 Phase。
 | KGM-TNT-004 | SQL_INJECTION | 文字列連結 SQL へのテイント | 89 | P3 |
 | KGM-TNT-005 | UNTRUSTED_COPY | バッファ関数へのテイント(長さ検証なし) | 120/788 | P2 |
 | KGM-TNT-006 | DYNAMIC_ALLOCATION_UNBOUNDED | サイズ検証なしの alloc/memcpy | 770 | P3 |
+| KGM-TNT-007 | LDAP_INJECTION | LDAP 検索フィルタへのテイント | 90 | P2 |
+| KGM-TNT-008 | UNTRUSTED_LIBRARY_PATH | `dlopen`/`LoadLibrary`・`PATH` 系 `setenv`/`putenv` へのテイント | 114/426/427 | P2 |
+| KGM-TNT-009 | EXTERNAL_CONFIG_CONTROL | ホスト名などのシステム設定へのテイント | 15 | P2 |
+| KGM-TNT-010 | UNTRUSTED_LOOP_BOUND | 上限なしのテイント値によるループ回数・待ち時間 | 606/400 | P2 |
+
+組み込みの source は、呼び出し側を見られない通常の関数の引数を含まない(T-91)。`main` の `argv` と、入力を読むライブラリ呼び出しだけを source とする。`rand` は攻撃者の入力として扱わず、整数オーバーフローと除算の判定にだけ使う。
 
 ---
 
