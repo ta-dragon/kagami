@@ -105,11 +105,11 @@ TEST(Leak, ReassignLeaksBoth) {
   EXPECT_NE(defects[0].notes[0], defects[1].notes[0]); // different tokens
 }
 
-TEST(Leak, BranchFreePathClean) {
-  // free on some path ↁEv0 statement-order walk clears the token.
+TEST(Leak, BranchThatSkipsFreeLeaks) {
+  // `if (n > 0) free(p);` leaks the block when n <= 0 (T-79).
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
-  EXPECT_TRUE(runChecker(res.tu, "leakBranchGood").empty());
+  EXPECT_EQ(runChecker(res.tu, "leakBranchGood").size(), 1u);
 }
 
 TEST(Leak, AliasFreeClean) {

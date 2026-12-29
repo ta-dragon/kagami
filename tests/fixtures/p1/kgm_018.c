@@ -28,7 +28,7 @@ int afterNullChecked(int n) {
   p = 0;
   if (p != 0)
     p = malloc(4);
-  int y = *p;      /* merge → Unknown → clean */
+  int y = *p;      /* still null: the branch above never runs */
   return x + y;
 }
 

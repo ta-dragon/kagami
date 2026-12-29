@@ -131,7 +131,7 @@ TEST(R24, ValuesFollowTheDeclaredType) {
   EXPECT_EQ(finalValue("int g(int a){ a+=1; return a; }\n"
                        "int f(void){ int r=g(1); return r; }\n",
                        "r"),
-            "(g 1)");
+            "2"); // the executor follows g since T-79
 }
 
 // ---------------------------------------------------------------------------

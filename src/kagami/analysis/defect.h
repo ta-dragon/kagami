@@ -95,6 +95,7 @@ struct AnalysisResult {
   std::string function;
   std::string file;
   std::vector<Defect> defects;
+  bool truncated = false; ///< a path or step limit cut the exploration short
 };
 
 /// Serialize an AnalysisResult (function/file header + defects array).

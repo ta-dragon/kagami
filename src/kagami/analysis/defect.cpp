@@ -249,6 +249,10 @@ std::string resultToJson(const AnalysisResult& r) {
   jsonKey(out, "file");
   jsonEscape(r.file, out);
   out += ",\n";
+  if (r.truncated) { // only then, so that complete reports are unchanged
+    jsonKey(out, "truncated");
+    out += "true,\n";
+  }
   jsonKey(out, "defects");
   if (r.defects.empty()) {
     out += "[]";

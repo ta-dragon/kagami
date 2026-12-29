@@ -22,6 +22,10 @@
 #include <unordered_map>
 #include <vector>
 
+namespace kagami::engine {
+class Hooks;
+}
+
 namespace kagami::analysis {
 
 /// Checker kind (spec 03 §1: defect / rule / metric).
@@ -56,6 +60,10 @@ class Checker {
   /// (T-04). Implementations must not retain the references past the call
   /// (TU lifetime is the caller's).
   virtual std::vector<Defect> analyzeFunction(const ir::Node& fn, AnalysisBudget& budget) = 0;
+
+  /// Hooks into the path engine, or null. The driver explores each function
+  /// once for all of them and does not call their analyzeFunction.
+  virtual kagami::engine::Hooks* pathHooks() { return nullptr; }
 
   /// Whole-TU hook for reachability/lint passes. The default is empty so all
   /// existing per-function checkers retain the T-03 driver behavior. A TU

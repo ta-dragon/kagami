@@ -133,9 +133,10 @@ struct AnalyzeResult {
   size_t defectsReported = 0;
   size_t defectsFiltered = 0;
   bool budgetExhausted = false;
-  std::string reportPath; ///< nonempty only after a successful report save
-  std::string snapshotId; ///< nonempty only after the snapshot was stored
-  bool completed = false; ///< analysis, storing and report all succeeded
+  std::vector<std::string> truncatedFunctions; ///< exploration cut by a limit
+  std::string reportPath;                      ///< nonempty only after a successful report save
+  std::string snapshotId;                      ///< nonempty only after the snapshot was stored
+  bool completed = false;                      ///< analysis, storing and report all succeeded
   std::string error;
   std::string gateOutput; ///< T-62 deterministic gate table; empty when no gate is set
   size_t gateReportedDefects = 0;

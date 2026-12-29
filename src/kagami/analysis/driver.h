@@ -36,6 +36,8 @@ struct DriverResult {
   std::vector<AnalysisResult> results; ///< one per analyzed function
   size_t functionsAnalyzed = 0;        ///< functions with a body (no prototypes)
   bool budgetExhausted = false;        ///< stopped early on budget
+  /// Functions whose exploration was cut by a limit: results may be missing.
+  std::vector<std::string> truncatedFunctions;
 };
 
 /// Driver options (T-04). An empty budget (steps == 0) is derived from the

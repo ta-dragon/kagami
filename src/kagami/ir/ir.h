@@ -209,8 +209,9 @@ struct Node {
   /// Record declared inside a function: its member functions. Like lambda
   /// bodies they do not run where they are written, so they are not in `kids`.
   std::vector<Node*> localMethods;
-  bool isArrayForm = false; ///< New/Delete: new[] / delete[]
-  bool isPlacement = false; ///< New: placement form (no heap allocation)
+  bool isArrayForm = false;      ///< New/Delete: new[] / delete[]
+  bool isPlacement = false;      ///< New: placement form (no heap allocation)
+  bool hasStaticStorage = false; ///< Var: static or extern storage
 
   const char* kindName() const;
   bool isDecl() const;

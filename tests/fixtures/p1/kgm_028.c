@@ -3,7 +3,7 @@ extern void *malloc(unsigned long);
 extern int produce(int n);
 
 int decNullFalse(void) {
-  int *p = malloc(4);
+  int v = 0, *p = &v;
   if (p == 0)          /* line 7: always false (p non-null) */
     return -1;
   return 0;
@@ -31,7 +31,7 @@ int decIntTrue(void) {
 }
 
 int decNonNullVacuous(void) {
-  int *p = malloc(4);
+  int v = 0, *p = &v;
   if (p != 0)         /* line 35: always true (vacuous) */
     return 0;
   return -1;

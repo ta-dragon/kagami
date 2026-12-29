@@ -35,15 +35,6 @@ void collectModified(const ir::Node& n, std::set<std::string>& out) {
   }
 }
 
-void collectDeclRefs(const ir::Node& n, std::set<std::string>& out) {
-  if (n.kind == K::DeclRef && !n.name.empty())
-    out.insert(n.name);
-  for (const ir::Node* k : n.kids) {
-    if (k)
-      collectDeclRefs(*k, out);
-  }
-}
-
 /// Control never falls through the end of this statement.
 bool leaves(const ir::Node& n) {
   if (n.kind == K::Return || n.kind == K::Break || n.kind == K::Continue || n.kind == K::Goto ||
@@ -299,8 +290,6 @@ class Walker {
     if (c && n.kids[0])
       walk(*n.kids[0]);
     walk(*n.kids[c]);
-    const auto savedGuards = state_.guarded;
-    collectDeclRefs(*n.kids[c], state_.guarded);
     const IntEnv before = state_.env;
 
     bool thenLeaves = !refineZero(n.kids[c], true, state_.env);
@@ -318,7 +307,6 @@ class Walker {
       state_.env = afterThen;
     else if (!thenLeaves)
       state_.env = joinEnv(afterThen, state_.env);
-    state_.guarded = savedGuards;
   }
 
   void loop(const ir::Node& n) {

@@ -1,0 +1,248 @@
+// src/kagami/engine/engine_impl.h — internals of the path engine.
+//
+//   path_engine.cpp  exploration: blocks, edges, loops, merging, exits
+//   eval.cpp         expression and condition evaluation
+//   semantics.cpp    values, facts, memory
+//   trace.cpp        reports and event traces
+
+#pragma once
+
+#include "engine/path_engine.h"
+
+#include <functional>
+#include <set>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace kagami::engine {
+
+using NodeSet = std::unordered_set<const ir::Node*>;
+
+/// One step recorded on a path; the chain is a tree in an arena.
+struct PathEvent {
+  enum class Kind { Assign, Alloc, Branch, Free, Escape, Havoc };
+  Kind kind = Kind::Assign;
+  const ir::Node* node = nullptr; ///< where it happened
+  const ir::Node* stmt = nullptr; ///< Branch: the controlling statement
+  int target = -1;                ///< declId written / released
+  RegionId region = 0;            ///< object concerned
+  std::vector<int> sources;       ///< declIds the written value reads
+  std::string text;               ///< assigned value or condition text
+  bool taken = false;             ///< Branch
+  bool accumulates = false;       ///< the old value stays a cause (x += y, x++)
+  std::int32_t prev = -1;
+};
+
+/// An lvalue.
+struct Place {
+  RegionId region = 0; ///< 0: unknown memory
+  const ir::Type* type = nullptr;
+  int decl = -1; ///< set when it is a variable itself
+  std::string name;
+  std::vector<int> refs; ///< variables naming it
+};
+
+struct Out {
+  State state;
+  Value value;
+};
+struct PlaceOut {
+  State state;
+  Place place;
+};
+struct CondOut {
+  State state;
+  bool truth = false;
+};
+using Outs = std::vector<Out>;
+using Places = std::vector<PlaceOut>;
+using Conds = std::vector<CondOut>;
+
+enum class CmpOp { Eq = 0, Lt = 1, Le = 2 };
+
+/// What the whole exploration saw of one `if` condition.
+struct ConditionLog {
+  bool sawTrue = false, sawFalse = false;
+  bool fresh = true;
+  bool seen = false;
+  ConditionSummary summary;
+  std::int32_t event = -1; ///< path of the first observation
+};
+
+/// Per-function exploration data.
+struct Frame {
+  const midend::Cfg* cfg = nullptr;
+  const ir::Node* fn = nullptr;
+  std::vector<int> order; ///< reverse postorder number per block
+  std::set<std::pair<unsigned, unsigned>> backEdges;
+  /// Per loop header: everything that can run between two visits of it.
+  std::map<unsigned, std::vector<const ir::Node*>> loopBodies;
+  std::vector<std::set<int>> live; ///< declIds referenced from each block on
+  std::vector<std::unordered_set<std::string>> visited;
+  std::map<std::pair<int, std::uint64_t>, std::pair<unsigned, State>> work;
+  std::uint64_t sequence = 0;
+  Outs returns; ///< inlined calls: states and return values
+};
+
+/// True for Binary spellings that assign.
+bool isAssignOp(const std::string& op);
+bool isComparisonOp(const std::string& op);
+const ir::Node* strip(const ir::Node* n);
+std::string exprText(const ir::Node* n);
+bool isPointerType(const ir::Type* t);
+bool isArrayType(const ir::Type* t);
+bool isRecordType(const ir::Type* t);
+bool isReferenceType(const ir::Type* t);
+bool isFloatType(const ir::Type* t);
+/// Type of an expression, looking through untyped wrappers.
+const ir::Type* typeOf(const ir::Node* n);
+
+class Engine {
+ public:
+  Engine(const midend::Cfg& cfg, const ir::Node& fn, const std::vector<Hooks*>& hooks,
+         const RunOptions& options);
+  RunResult run();
+
+ private:
+  friend class Context;
+
+  // --- setup (path_engine.cpp) ----------------------------------------------
+  void collectDeclarations(const ir::Node& fn);
+  void prepare(Frame& f);
+  static void findLoops(Frame& f);
+  void explore(Frame& f, State initial);
+  void processBlock(Frame& f, unsigned block, State state);
+  void leaveBlock(Frame& f, unsigned block, State state);
+  void follow(Frame& f, unsigned from, const midend::CfgEdge& e, State state);
+  void widen(State& st, const std::vector<const ir::Node*>& code);
+  void collect(State& st, const std::set<int>* live);
+  std::string fingerprint(const State& st) const;
+  void exitPath(const Frame& f, State st, ExitKind kind, const ir::Node* node);
+  void finishConditions();
+  /// Leaks of objects nothing refers to any more, on a path that traps.
+  void lostObjects(const State& st, const ir::Node* at);
+  bool step();
+  void truncate() { truncated_ = true; }
+
+  // --- statements and expressions (eval.cpp) --------------------------------
+  std::vector<State> exec(Frame& f, State st, const ir::Node* s);
+  void declare(State st, const ir::Node* var, std::vector<State>& out);
+  Outs eval(State st, const ir::Node* n);
+  /// `access`: false when only the address is taken (no dereference).
+  Places place(State st, const ir::Node* n, bool access);
+  /// Store and record the write; `rhs` is the expression the value came from.
+  void assign(State& st, const Place& p, Value v, const ir::Node* node, const ir::Node* rhs,
+              bool accumulates);
+  void divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d);
+  Conds condition(State st, const ir::Node* n, const ir::Node* stmt);
+  Conds branchValue(State st, const Value& v, const ir::Node* n, const ir::Node* stmt);
+  Conds branchCompare(State st, const std::string& op, const Value& a, const Value& b,
+                      const ir::Node* n, const ir::Node* stmt);
+  Outs evalUnary(State st, const ir::Node* n);
+  Outs evalBinary(State st, const ir::Node* n);
+  Outs evalAssign(State st, const ir::Node* n);
+  Outs evalCall(State st, const ir::Node* n);
+  Outs evalOperatorCall(State st, const ir::Node* n, const ir::Node* op);
+  void handOver(State& st, RegionId object);
+  Outs applyCall(State st, const ir::Node* call, const ir::Node* callee, std::vector<Value> args,
+                 const std::vector<Place>& refs);
+  Outs evalNew(State st, const ir::Node* n);
+  Outs evalDelete(State st, const ir::Node* n);
+  Outs inlineCall(State st, const ir::Node& callee, const std::vector<Value>& args);
+  Outs havocExpression(State st, const ir::Node* n);
+  /// Every operand in order, forking as needed.
+  Outs evalAll(State st, const std::vector<ir::Node*>& kids);
+  void cap(Outs& outs);
+  void cap(Conds& outs);
+  void cap(Places& outs);
+  void logCondition(const State& before, const ir::Node* cond, const ir::Node* stmt,
+                    const Conds& outs);
+
+  // --- values and memory (semantics.cpp) ------------------------------------
+  Value fresh(const std::string& name, const ir::Type* type);
+  bool isPointerValue(const Value& v) const;
+  std::optional<midend::IntType> intTypeOfValue(const Value& v) const;
+  Nullness nullness(const State& st, const Value& v) const;
+  std::optional<midend::IntRange> range(const State& st, const Value& v) const;
+  std::optional<midend::IntRange> knownRange(const State& st, const Value& v) const;
+  RegionId targetOf(const Value& v);
+  Value convert(State& st, Value v, const ir::Type* type);
+  Value arithmetic(State& st, const std::string& op, const Value& a, const Value& b,
+                   const ir::Type* type);
+  std::optional<bool> decide(const State& st, CmpOp op, const Value& a, const Value& b,
+                             int depth = 0) const;
+  std::optional<bool> decideTruth(const State& st, const Value& v, int depth = 0) const;
+  bool assume(State& st, const std::string& op, const Value& a, const Value& b, bool truth);
+  bool assumeTruth(State& st, const Value& v, bool truth);
+  bool assumeBase(State& st, CmpOp op, const Value& a, const Value& b, bool truth);
+  Value zeroFor(const Value& v) const;
+  bool setNull(State& st, const Value& v);
+  bool setNonNull(State& st, const Value& v);
+  bool restrict(State& st, const Value& v, long long lo, long long hi, bool zeroCheck);
+  bool exclude(State& st, const Value& v, long long c);
+
+  bool isPrivate(const State& st, RegionId region) const;
+  Value load(State& st, const Place& p, const ir::Node* at);
+  void store(State& st, const Place& p, Value v);
+  void escape(State& st, const Value& v);
+  void escapeRegion(State& st, RegionId region);
+  void clobber(State& st);
+  void havoc(State& st, RegionId region);
+  void overwrite(State& st, RegionId region);
+  /// Returns false when the path ends here (certain null dereference).
+  bool deref(State& st, const Value& pointer, const ir::Node* node, const ir::Node* expr,
+             bool byCall = false);
+  void release(State& st, const Value& pointer, Family family, const ir::Node* node,
+               const ir::Node* expr);
+  Value allocate(State& st, const ir::Node* site, Family family, bool nonNull);
+  void forgetRegionReferences(State& st, RegionId region);
+
+  // --- reports (trace.cpp) --------------------------------------------------
+  void record(State& st, PathEvent e);
+  void report(const State& st, size_t checker, Context::Report r);
+  std::vector<analysis::DefectEvent> trace(const State& st, const Context::Report& r);
+  void declRefs(const ir::Node* n, std::vector<int>& out) const;
+  std::string nameOf(int decl) const;
+  const ir::Node* parentOf(const ir::Node* n);
+
+  template <class Event>
+  void emit(const State& st, void (Hooks::*hook)(Context&, const Event&), const Event& e) {
+    if (inlineDepth_ > 0)
+      return;
+    for (size_t i = 0; i < hooks_.size(); ++i) {
+      context_.state_ = &st;
+      context_.checker_ = i;
+      (hooks_[i]->*hook)(context_, e);
+    }
+  }
+
+  const midend::Cfg& cfg_;
+  const ir::Node& fn_;
+  std::vector<Hooks*> hooks_;
+  RunOptions options_;
+  std::shared_ptr<Universe> universe_;
+  Universe& u_;
+  Context context_;
+  RunResult result_;
+  bool truncated_ = false;
+  bool stopped_ = false;
+  int inlineDepth_ = 0;
+
+  // Declarations of the function.
+  std::set<int> locals_;                 ///< automatic variables and parameters
+  std::map<int, std::string> names_;     ///< declId → name
+  std::map<int, const ir::Node*> decls_; ///< declId → Var / ParmVar
+  std::set<int> addressTaken_;
+  std::map<int, std::string> fields_;    ///< declId → member name
+  std::map<int, RegionId> references_;   ///< reference variable → object
+  std::map<const ir::Node*, int> sites_; ///< allocation site → token number
+  std::map<RegionId, std::string> tokens_;
+
+  std::vector<PathEvent> events_;
+  std::map<const ir::Node*, ConditionLog> conditions_;
+  /// Reports of one checker, keyed by (sink, cause) node ids.
+  std::vector<std::map<std::pair<int, int>, size_t>> reported_;
+  std::unordered_map<const ir::Node*, const ir::Node*> parents_;
+};
+
+} // namespace kagami::engine

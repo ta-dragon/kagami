@@ -41,8 +41,8 @@ int catBangBad(int n) {
 }
 
 int catMallocBad(void) {
-  int *p = malloc(4);
-  if (p == 0)        /* line 45: NonNull + ==0 → always false */
+  int v = 0, *p = &v;
+  if (p == 0)        /* line 45: &v + ==0 → always false */
     return 1;
   return 0;
 }

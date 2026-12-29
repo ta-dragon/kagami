@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <set>
 #include <string>
 
 using namespace kagami;
@@ -160,20 +161,18 @@ TEST(SymExec, BranchPaths) {
   AnalysisBudget budget;
   ExecResult r = executeFunction(*cfg, *fn, budget);
 
-  // if/else forks two paths; the join merges them (T-14) into one final
-  // path with r = (1 | 2).
-  ASSERT_EQ(r.paths.size(), 1u);
-  auto it = r.paths[0].vars.find("r");
-  ASSERT_TRUE(it != r.paths[0].vars.end());
-  EXPECT_FALSE(it->second.isConst());
-  EXPECT_NE(it->second.expr.find("1"), std::string::npos);
-  EXPECT_NE(it->second.expr.find("2"), std::string::npos);
-  EXPECT_TRUE(r.merged);
-  // Branch facts recorded.
-  ASSERT_FALSE(r.paths[0].branches.empty());
+  // Each arm keeps its own state: no value is joined away (T-79).
+  ASSERT_EQ(r.paths.size(), 2u);
+  std::set<long long> values;
+  for (auto path : r.paths) {
+    ASSERT_TRUE(path.vars.count("r"));
+    EXPECT_TRUE(path.vars["r"].isConst());
+    values.insert(path.vars["r"].constVal);
+  }
+  EXPECT_EQ(values, (std::set<long long>{1, 2}));
   // Symbolic condition (n > 0) → integrity 3.
   EXPECT_EQ(r.integrity, 3);
-  EXPECT_GE(r.pathsExplored, 4u); // entry, then, else, after-if ×2
+  EXPECT_GE(r.pathsExplored, 4u); // entry, then, else, after-if
 }
 
 TEST(SymExec, ConstBranchIntegrity4) {
@@ -186,18 +185,16 @@ TEST(SymExec, ConstBranchIntegrity4) {
   AnalysisBudget budget;
   ExecResult r = executeFunction(*cfg, *fn, budget);
 
-  // 40 > 2 is constant-known → integrity stays 4; arms merge (T-14).
+  // 40 > 2 is constant: the else arm is infeasible (T-79).
   ASSERT_EQ(r.paths.size(), 1u);
   EXPECT_EQ(r.integrity, 4);
   auto it = r.paths[0].vars.find("r");
   ASSERT_TRUE(it != r.paths[0].vars.end());
-  EXPECT_FALSE(it->second.isConst()); // (1 | 2)
-  // The branch fact is marked const-known.
-  ASSERT_FALSE(r.paths[0].branches.empty());
-  EXPECT_TRUE(r.paths[0].branches[0].constKnown);
+  EXPECT_TRUE(it->second.isConst());
+  EXPECT_EQ(it->second.constVal, 1);
 }
 
-TEST(SymExec, LoopIterationCap) {
+TEST(SymExec, LoopWithUnknownBoundTerminates) {
   auto res = parseFixture("kgm_009.c");
   ASSERT_TRUE(res.ok) << res.error;
   auto cfg = cfgOf(res.tu, "loopInt");
@@ -207,14 +204,13 @@ TEST(SymExec, LoopIterationCap) {
   AnalysisBudget budget;
   ExecResult r = executeFunction(*cfg, *fn, budget);
 
-  // Symbolic n: loop runs until the iteration cap → truncation.
-  EXPECT_TRUE(r.truncated);
-  EXPECT_EQ(r.integrity, 2);       // symbolic branch + truncation
-  EXPECT_LE(r.pathsExplored, 64u); // path cap respected
+  // What the loop modifies becomes unknown, so this is a fixed point and
+  // not a cut.
+  EXPECT_FALSE(r.truncated);
+  EXPECT_EQ(r.integrity, 3);
+  EXPECT_LE(r.pathsExplored, 64u);
   EXPECT_FALSE(r.budgetExhausted);
-  // Terminal block state merged across iterations (T-14).
   EXPECT_GE(r.paths.size(), 1u);
-  EXPECT_TRUE(r.merged);
 }
 
 TEST(SymExec, BranchBudgetCutoff) {
@@ -257,42 +253,23 @@ TEST(SymExec, BranchDeterminism) {
 }
 
 // ---------------------------------------------------------------------------
-// T-14: state merge (join)
+// T-14: state merge
 // ---------------------------------------------------------------------------
 
-TEST(SymExec, MergeJoinStatesUnit) {
+TEST(SymExec, ValueEquality) {
   SymValue c1;
   c1.kind = SymValue::Kind::Const;
   c1.constVal = 1;
   c1.expr = "1";
-  SymValue c2;
-  c2.kind = SymValue::Kind::Const;
+  SymValue c2 = c1;
   c2.constVal = 2;
   c2.expr = "2";
-  SymValue sx;
-  sx.kind = SymValue::Kind::Symbolic;
-  sx.expr = "x";
-
-  SymState a{{"r", c1}, {"x", sx}};
-  SymState b{{"r", c2}};
-
-  SymState j = joinStates(a, b);
-  ASSERT_EQ(j.size(), 2u);
-  // r: 1 vs 2 → symbolic top "(1 | 2)".
-  EXPECT_FALSE(j["r"].isConst());
-  EXPECT_EQ(j["r"].expr, "(1 | 2)");
-  // x: only on one side → kept.
-  EXPECT_EQ(j["x"].expr, "x");
-
-  // Identity: joining a state with itself is a no-op.
-  EXPECT_EQ(joinStates(a, a), a);
-  // operator== sanity.
   EXPECT_TRUE(c1 == c1);
   EXPECT_FALSE(c1 == c2);
 }
 
 TEST(SymExec, MergeSameValueConverges) {
-  // Both arms assign r = 7 → join converges → no merge, r stays const.
+  // Both arms assign r = 7: one distinct final state.
   auto res = parseFixture("kgm_009.c");
   ASSERT_TRUE(res.ok) << res.error;
   auto cfg = cfgOf(res.tu, "sameVals");
@@ -306,7 +283,6 @@ TEST(SymExec, MergeSameValueConverges) {
   ASSERT_TRUE(it != r.paths[0].vars.end());
   EXPECT_TRUE(it->second.isConst());
   EXPECT_EQ(it->second.constVal, 7);
-  EXPECT_FALSE(r.merged);    // converged duplicate discarded
   EXPECT_EQ(r.integrity, 3); // symbolic branch (n > 0)
 }
 
