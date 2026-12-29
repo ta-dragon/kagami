@@ -305,6 +305,32 @@ void fixedAddress(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) {
   }
 }
 
+/// `(int *)strtoul(text, ...)`: the address comes from outside.
+void parsedAddress(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) {
+  const auto parses = [](const Node* n) {
+    return isCallTo(n, {"atoi", "atol", "atoll", "strtol", "strtoul", "strtoll", "strtoull"});
+  };
+  for (const Node* n : f.nodes) {
+    if (n->kind != Kind::Cast || n->kids.empty() || !n->type || !canonical(n->type)->isPointer)
+      continue;
+    const Node* value = stripCasts(n->kids.back());
+    bool parsed = parses(value);
+    if (value && value->kind == Kind::DeclRef) {
+      const auto writes = unit.writes.find(value->declId);
+      parsed = writes != unit.writes.end() && !writes->second.empty();
+      for (size_t i = 0; parsed && i < writes->second.size(); ++i)
+        parsed = writes->second[i] && parses(stripCasts(writes->second[i]));
+    }
+    if (parsed)
+      sink.report(
+          f, *n,
+          {{822, 587},
+           3,
+           Impact::High,
+           "a number parsed from text is used as a pointer: its author chooses the address"});
+  }
+}
+
 // --- casts -----------------------------------------------------------------
 
 /// Size in bytes of the object, when it is a scalar or a record of its own.
@@ -499,6 +525,7 @@ bool addPointerMisuseCheckers(analysis::CheckerRegistry& registry) {
   add("KGM-API-011", "POINTER_SCALING", "api", 3, Impact::High, pointerScaling);
   add("KGM-PTR-001", "POINTER_DIFFERENT_OBJECTS", "ptr", 4, Impact::Medium, differentObjects);
   add("KGM-PTR-002", "FIXED_ADDRESS", "ptr", 3, Impact::Medium, fixedAddress);
+  add("KGM-PTR-005", "PARSED_ADDRESS", "ptr", 3, Impact::High, parsedAddress);
   add("KGM-PTR-003", "OBJECT_TYPE_CAST", "ptr", 4, Impact::High, objectCasts);
   add("KGM-PTR-004", "LAYOUT_ASSUMPTION", "ptr", 3, Impact::High, layout);
   add("KGM-CXX-001", "DANGLING_REFERENCE", "cxx", 4, Impact::High, danglingReturn);

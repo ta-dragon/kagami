@@ -118,7 +118,7 @@ Impact/Integrity は既定値。`Phase` は初提供 Phase。
 | KGM-API-010 | SIZEOF_POINTER | ポインタの sizeof をバッファ長に使う、`sizeof(sizeof)` | 4 | Medium | 467 | P2 |
 | KGM-API-011 | POINTER_SCALING | バイト数を要素ポインタに加算(二重スケーリング) | 3 | High | 468 | P2 |
 | KGM-API-012 | FORMAT_ARGUMENT_MISMATCH | printf/scanf 系の引数の数・型の不一致 | 3–4 | High/Low | 685/686/688 | P2 |
-| KGM-API-013 | CALL_SIGNATURE_MISMATCH | 引数の数が異なる関数型へキャストして呼ぶ | 4 | High | 685 | P2 |
+| KGM-API-013 | CALL_SIGNATURE_MISMATCH | 引数の数が異なる関数型へキャストして呼ぶ、種類の違う数値へのポインタを渡す | 4 | High | 685/843 | P2 |
 | KGM-API-014 | MEMSET_ARGUMENTS | memset の値と長さの取り違え | 3–4 | High/Medium | 628 | P2 |
 | KGM-API-015 | PATH_BUFFER_SIZE | realpath / Path* の出力先が PATH_MAX・MAX_PATH 未満 | 4 | High | 785 | P2 |
 
@@ -179,6 +179,7 @@ Impact/Integrity は既定値。`Phase` は初提供 Phase。
 | KGM-PTR-002 | FIXED_ADDRESS | volatile でないポインタへの固定アドレス代入 | 3 | Medium | 587 | P2 |
 | KGM-PTR-003 | OBJECT_TYPE_CAST | オブジェクトより大きい型・非互換な型へのキャスト | 3–4 | High/Low | 588/843 | P2 |
 | KGM-PTR-004 | LAYOUT_ASSUMPTION | スカラーの番地からの演算で隣を参照 | 3 | High | 188 | P2 |
+| KGM-PTR-005 | PARSED_ADDRESS | 文字列から変換した数値をポインタにする | 3 | High | 822 | P2 |
 
 2.7–2.12 の T-93 分(API-002/003/005/008–015、LOG-004(符号なしと 0 の比較)・012、CXX-001・009–011、CG-007、SEC、PTR)は
 経路を追わず AST と定数値で判定する(`src/kagami/checkers/ast_checker.h`)。

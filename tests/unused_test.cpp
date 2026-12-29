@@ -239,12 +239,12 @@ TEST(UnusedFunction, EmptyPrototypeAndDeterminism) {
 TEST(Unused, DefaultRegistry25) {
   CheckerRegistry defaults;
   ASSERT_TRUE(cli::registerDefaultCheckers(defaults));
-  ASSERT_EQ(defaults.size(), 55u);
+  ASSERT_EQ(defaults.size(), 56u);
   ASSERT_NE(defaults.findById("KGM-STY-001"), nullptr);
   ASSERT_NE(defaults.findById("KGM-STY-003"), nullptr);
 
   const auto& all = defaults.all();
-  ASSERT_EQ(all.size(), 55u);
+  ASSERT_EQ(all.size(), 56u);
   EXPECT_EQ(all[23]->meta().id, "KGM-STY-001");
   EXPECT_EQ(all[24]->meta().id, "KGM-STY-003");
 }

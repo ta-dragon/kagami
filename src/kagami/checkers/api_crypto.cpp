@@ -9,6 +9,7 @@
 #include "checkers/api_checkers.h"
 #include "checkers/ast_checker.h"
 
+#include <algorithm>
 #include <cctype>
 #include <map>
 
@@ -167,8 +168,19 @@ void weakCrypto(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) {
       continue;
     }
     // RSA_NO_PADDING is 3.
-    if ((name == "RSA_public_encrypt" || name == "RSA_private_encrypt") && argCount(*call) == 5 &&
-        constant(unit, arg(*call, 4)) == 3) {
+    // RSA_PKCS1_PADDING is 1; signatures may use it, encryption should not.
+    const bool encrypts = std::any_of(f.calls.begin(), f.calls.end(), [](const Node* c) {
+      return isCallTo(c, {"EVP_PKEY_encrypt_init", "EVP_PKEY_decrypt_init",
+                          "EVP_PKEY_encrypt_init_ex", "EVP_PKEY_decrypt_init_ex"});
+    });
+    if ((name == "RSA_public_encrypt" && argCount(*call) == 5 &&
+         constant(unit, arg(*call, 4)) == 1) ||
+        (name == "EVP_PKEY_CTX_set_rsa_padding" && encrypts &&
+         constant(unit, arg(*call, 1)) == 1)) {
+      report(*call, 780, 4, Impact::Medium,
+             "PKCS#1 v1.5 padding for encryption allows padding oracles; use OAEP");
+    } else if ((name == "RSA_public_encrypt" || name == "RSA_private_encrypt") &&
+               argCount(*call) == 5 && constant(unit, arg(*call, 4)) == 3) {
       report(*call, 780, 4, Impact::Medium, "RSA without padding; use OAEP");
     } else if (name == "EVP_PKEY_CTX_set_rsa_padding" && constant(unit, arg(*call, 1)) == 3) {
       report(*call, 780, 4, Impact::Medium, "RSA without padding; use OAEP");
@@ -376,6 +388,29 @@ bool onlyReads(const std::string& name, size_t argument) {
          argument > 0;
 }
 
+/// The function of this unit that a call names, when it has a body.
+const Node* definition(const UnitFacts& unit, const Node& call) {
+  if (calleeName(call).empty())
+    return nullptr;
+  const auto it = unit.decls.find(referencedDecl(call.kids.front()));
+  if (it == unit.decls.end() || it->second->kind != Kind::Function || it->second->kids.empty() ||
+      it->second->kids.back()->kind != Kind::Compound)
+    return nullptr;
+  return it->second;
+}
+
+/// The parameter is a pointer to const: the callee does not write the buffer.
+bool takesConst(const Node& call, size_t argument) {
+  const Node* callee = call.kids.empty() ? nullptr : strip(call.kids.front());
+  const ir::Type* t = callee ? canonical(callee->type) : nullptr;
+  if (t && t->kind == ir::Type::Kind::Pointer)
+    t = canonical(t->pointee);
+  if (!t || argument >= t->paramTypes.size())
+    return false;
+  const ir::Type* item = pointee(t->paramTypes[argument]);
+  return item && item->spelling.rfind("const ", 0) == 0;
+}
+
 /// The argument that receives data for the functions that read.
 size_t receivingArgument(const std::string& name) {
   if (name == "recv" || name == "recvfrom" || name == "read" || name == "ReadFile")
@@ -485,7 +520,7 @@ Content content(const UnitFacts& unit, const FunctionFacts& f, int id) {
           c.origin = n;
         }
         c.other = true;
-      } else if (!onlyReads(name, i) && receivingArgument(name) == SIZE_MAX &&
+      } else if (!onlyReads(name, i) && !takesConst(*n, i) && receivingArgument(name) == SIZE_MAX &&
                  keyArguments().count(name) == 0 && name != "LogonUserA" && name != "LogonUserW" &&
                  name != "CryptHashData" && name != "mysql_real_connect") {
         c.other = true; // somebody else may write or transform it
@@ -545,6 +580,37 @@ std::vector<Use> secretArguments(const UnitFacts& unit, const Node& call) {
   return {};
 }
 
+/// The same for a call to a function of this unit that hands a parameter on
+/// to one of those places.
+std::vector<Use> forwardedArguments(const UnitFacts& unit, const Node& call) {
+  std::vector<Use> out;
+  const Node* fn = definition(unit, call);
+  if (!fn)
+    return out;
+  std::vector<int> parameters;
+  for (const Node* k : fn->kids) {
+    if (k->kind == Kind::ParmVar)
+      parameters.push_back(k->declId);
+  }
+  const auto visit = [&](const auto& self, const Node& n) -> void {
+    if (n.kind == Kind::Call) {
+      for (const Use& use : secretArguments(unit, n)) {
+        const int id = referencedDecl(stripCasts(arg(n, use.at)));
+        for (size_t i = 0; id >= 0 && i < parameters.size(); ++i) {
+          if (parameters[i] == id && !unit.writes.count(id))
+            out.push_back({i, use.kind});
+        }
+      }
+    }
+    for (const Node* k : n.kids) {
+      if (k)
+        self(self, *k);
+    }
+  };
+  visit(visit, *fn->kids.back());
+  return out;
+}
+
 bool isPlaceholder(const std::string& text) {
   if (text.size() < 3)
     return true;
@@ -571,6 +637,8 @@ void secretsAtCalls(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) {
   for (const Node* call : f.calls) {
     const std::string name = calleeName(*call);
     std::vector<Use> uses = secretArguments(unit, *call);
+    if (uses.empty())
+      uses = forwardedArguments(unit, *call);
     // A hash of a written string that becomes a key is a written key.
     if (name == "CryptHashData" && argCount(*call) == 4) {
       for (const Node* c : f.calls) {
@@ -618,6 +686,17 @@ void secretsAtCalls(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) {
                        std::string("the password given to '") + name +
                            (c.fromSocket ? "' came over the network unencrypted"
                                          : "' is stored in a file as plain text")});
+      }
+    }
+    // curl_slist_append(h, "Authorization: Bearer 0123...")
+    if (!Cleartext && name == "curl_slist_append") {
+      if (const auto text = literalText(arg(*call, 1))) {
+        const std::string header = lower(*text);
+        const size_t space = header.find(' ', 15);
+        if (header.rfind("authorization: ", 0) == 0 && space != std::string::npos &&
+            text->size() - space > 8 && !isPlaceholder(text->substr(space + 1)))
+          report(sink, f, *call, Secret::Password,
+                 "the Authorization header holds a credential written in the program");
       }
     }
     // PQconnectdb("... password=secret ...")

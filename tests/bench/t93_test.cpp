@@ -166,6 +166,33 @@ const Pair kPairs[] = {
      "int recv(int, char *, int, int);\nvoid decrypt(char *);\n"
      "void f(int s, void **h) { char p[32] = \"\"; if (recv(s, p, 31, 0) <= 0) return;\n"
      "  decrypt(p); if (!LogonUserA(\"u\", \"d\", p, 3, 0, h)) abort(); }\n"},
+    {"KeyThroughWrapper", "KGM-SEC-006",
+     "int AES_set_encrypt_key(const unsigned char *, int, void *);\n"
+     "static void seal(const unsigned char *k, void *s) { if (AES_set_encrypt_key(k, 128, s)) "
+     "abort(); }\n"
+     "void f(void *s) { unsigned char k[4] = {9, 8, 7, 6}; seal(k, s); }\n",
+     "int AES_set_encrypt_key(const unsigned char *, int, void *);\n"
+     "static void seal(const unsigned char *k, void *s) { if (AES_set_encrypt_key(k, 128, s)) "
+     "abort(); }\n"
+     "void f(void *s, const unsigned char *k) { seal(k, s); }\n"},
+    {"TokenInHeader", "KGM-SEC-006",
+     "void *curl_slist_append(void *, const char *);\n"
+     "void f(void) { use(curl_slist_append(0, \"Authorization: Bearer q81Zk20dLs9\")); }\n",
+     "void *curl_slist_append(void *, const char *);\n"
+     "void f(void) { use(curl_slist_append(0, \"Authorization: Bearer %s\")); }\n"},
+    {"OldRsaPadding", "KGM-SEC-004",
+     "int EVP_PKEY_encrypt_init(void *);\nint EVP_PKEY_CTX_set_rsa_padding(void *, int);\n"
+     "void f(void *c) { if (EVP_PKEY_encrypt_init(c) <= 0) return;\n"
+     "  if (EVP_PKEY_CTX_set_rsa_padding(c, 1) <= 0) return; }\n",
+     "int EVP_PKEY_encrypt_init(void *);\nint EVP_PKEY_CTX_set_rsa_padding(void *, int);\n"
+     "void f(void *c) { if (EVP_PKEY_encrypt_init(c) <= 0) return;\n"
+     "  if (EVP_PKEY_CTX_set_rsa_padding(c, 4) <= 0) return; }\n"},
+    {"OtherNumberPointer", "KGM-API-013",
+     "static void g(int *p) { use(p); }\nvoid f(void) { float x = 1; g(&x); }\n",
+     "static void g(int *p) { use(p); }\nvoid f(void) { unsigned x = 1; g(&x); }\n"},
+    {"ParsedPointer", "KGM-PTR-005",
+     "int f(const char *s) { long v = strtol(s, 0, 10); return *(int *)v; }\n",
+     "int f(const char *s) { long v = strtol(s, 0, 10); return (int)v; }\n"},
     // --- sizeof and pointers -------------------------------------------------
     {"SizeofPointer", "KGM-API-010", "void f(void) { int *p = malloc(sizeof(p)); use(p); }\n",
      "void f(void) { int *p = malloc(sizeof(*p)); use(p); }\n"},

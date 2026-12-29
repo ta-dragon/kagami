@@ -256,8 +256,47 @@ void formatArguments(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) 
 
 // --- another signature -----------------------------------------------------
 
+/// Two scalar types whose objects must not be read as each other.
+bool unrelatedScalars(const ir::Type* a, const ir::Type* b) {
+  const auto scalar = [](const ir::Type* t) {
+    return t && (isInteger(t) || isFloating(t)) && t->sizeBytes > 0 && !isCharType(t);
+  };
+  return scalar(a) && scalar(b) && (a->sizeBytes != b->sizeBytes || isFloating(a) != isFloating(b));
+}
+
+/// `f(&number)` where f takes a pointer to another kind of number.
+void pointerArguments(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) {
+  if (f.incomplete)
+    return;
+  for (const Node* call : f.calls) {
+    if (calleeName(*call).empty())
+      continue;
+    const auto decl = unit.decls.find(referencedDecl(call->kids.front()));
+    if (decl == unit.decls.end() || decl->second->kind != Kind::Function)
+      continue;
+    const ir::Type* type = canonical(decl->second->type);
+    for (size_t i = 0; type && i < type->paramTypes.size() && i < argCount(*call); ++i) {
+      const ir::Type* given = typeOf(strip(arg(*call, i)));
+      if (!given)
+        continue;
+      const ir::Type* from = given->isPointer ? pointee(given) : element(given);
+      if (!unrelatedScalars(from, pointee(type->paramTypes[i])))
+        continue;
+      sink.report(f, *call,
+                  {{843, 686},
+                   4,
+                   Impact::High,
+                   "argument " + std::to_string(i + 1) + " of '" + calleeName(*call) + "' is a '" +
+                       given->spelling + "' where a '" + type->paramTypes[i]->spelling +
+                       "' is expected"});
+      break;
+    }
+  }
+}
+
 /// `((void (*)(int))f)(1)` where f takes something else.
 void signatureMismatch(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) {
+  pointerArguments(unit, f, sink);
   for (const Node* call : f.calls) {
     if (call->kids.empty())
       continue;
