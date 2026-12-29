@@ -115,7 +115,9 @@ enum class Returns {
   Size,
   Descriptor,
   ZeroOrMinus,
-  Compare
+  Compare,
+  NullHandle,
+  InvalidHandle
 };
 
 const std::map<std::string, Returns>& returnsTable() {
@@ -145,6 +147,15 @@ const std::map<std::string, Returns>& returnsTable() {
     for (const char* n : {"strcmp", "strncmp", "memcmp", "wcscmp", "wcsncmp", "strcasecmp",
                           "strncasecmp", "stricmp", "_stricmp", "strcoll"})
       t[n] = Returns::Compare;
+    // Win32 handles: two different values say that there is none.
+    for (const char* n :
+         {"CreateMutexA", "CreateMutexW", "CreateEventA", "CreateEventW", "CreateSemaphoreA",
+          "CreateSemaphoreW", "CreateThread", "CreateFileMappingA", "CreateFileMappingW",
+          "OpenProcess", "OpenMutexA", "OpenMutexW"})
+      t[n] = Returns::NullHandle;
+    for (const char* n : {"CreateFileA", "CreateFileW", "CreateNamedPipeA", "CreateNamedPipeW",
+                          "FindFirstFileA", "FindFirstFileW"})
+      t[n] = Returns::InvalidHandle;
     return t;
   }();
   return table;
@@ -169,6 +180,12 @@ std::optional<Result> resultOf(const UnitFacts& unit, const Node* n) {
     const Node* call = nullptr;
     for (const Node* value : it->second) {
       const Node* v = value ? stripCasts(value) : nullptr;
+      // `h = NULL;` or `fd = -1;` before the call that sets it.
+      if (v && v->kind != Kind::Call) {
+        const auto k = constant(unit, v);
+        if (k == 0 || k == -1 || isNullConstant(v))
+          continue;
+      }
       if (!v || v->kind != Kind::Call || (call && calleeName(*call) != calleeName(*v)))
         return std::nullopt;
       call = v;
@@ -278,6 +295,14 @@ std::optional<Verdict> judge(const UnitFacts& unit, const Result& r, const std::
       return bad("the function returns 0 or a failure value, never this");
     break;
   case Returns::Compare:
+    break;
+  case Returns::NullHandle:
+    if (value == -1 && equality)
+      return bad("failure is NULL, not INVALID_HANDLE_VALUE");
+    break;
+  case Returns::InvalidHandle:
+    if (value == 0 && equality)
+      return bad("failure is INVALID_HANDLE_VALUE, not NULL");
     break;
   }
   (void)unit;

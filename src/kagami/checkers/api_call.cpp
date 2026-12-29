@@ -214,8 +214,10 @@ void formatArguments(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) 
     const auto conversions = parseFormat(*s, format->scan);
     if (!conversions)
       continue;
-    const ir::Type* pt = typeOf(text);
-    const bool wide = pt && pt->elementType && isWideChar(canonical(pt->elementType));
+    // By name: where wchar_t is a typedef of an integer the type does not say.
+    const bool wide = name.find("wprintf") != std::string::npos ||
+                      name.find("wscanf") != std::string::npos ||
+                      name.find("_snwprintf") != std::string::npos;
     const size_t first = format->at + 1;
     const size_t given = argCount(*call) > first ? argCount(*call) - first : 0;
     if (given < conversions->size()) {

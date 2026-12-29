@@ -69,6 +69,16 @@ const Pair kPairs[] = {
     {"OpenAgainstZero", "KGM-API-009",
      "int open(const char *, int, ...);\nvoid f(void) { if (!open(\"a\", 0)) abort(); }\n",
      "int open(const char *, int, ...);\nvoid f(void) { if (open(\"a\", 0) == -1) abort(); }\n"},
+    {"HandleAgainstWrongValue", "KGM-API-009",
+     "void *CreateMutexA(void *, int, const char *);\n"
+     "void f(void) { void *h = NULL; h = CreateMutexA(0, 0, 0); if (h == (void *)-1) abort(); }\n",
+     "void *CreateMutexA(void *, int, const char *);\n"
+     "void f(void) { void *h = NULL; h = CreateMutexA(0, 0, 0); if (h == NULL) abort(); }\n"},
+    {"ExclusiveOpenAfterName", "KGM-SEC-001",
+     "char *mktemp(char *);\nint open(const char *, int, ...);\n"
+     "void f(char *t) { int d = open(mktemp(t), 0100, 0600); use(&d); }\n",
+     "char *mktemp(char *);\nint open(const char *, int, ...);\n"
+     "void f(char *t) { int d = open(mktemp(t), 0100 | 0200, 0600); use(&d); }\n"},
     {"StrcmpMagnitude", "KGM-API-002", "int f(const char *a) { return strcmp(a, \"x\") == 1; }\n",
      "int f(const char *a) { return strcmp(a, \"x\") > 0; }\n"},
     {"UnsignedBelowZero", "KGM-LOG-004", "int f(size_t n) { if (n < 0) return 1; return 0; }\n",

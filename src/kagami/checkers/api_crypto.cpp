@@ -592,12 +592,31 @@ std::vector<Use> forwardedArguments(const UnitFacts& unit, const Node& call) {
     if (k->kind == Kind::ParmVar)
       parameters.push_back(k->declId);
   }
+  // A buffer that the callee may change (it decrypts first) is not the one sent.
+  std::set<int> touched;
+  const auto uses = [&](const auto& self, const Node& n) -> void {
+    if (n.kind == Kind::Call) {
+      const std::string name = calleeName(n);
+      for (size_t i = 0; i < argCount(n); ++i) {
+        bool sinkArgument = false;
+        for (const Use& use : secretArguments(unit, n))
+          sinkArgument = sinkArgument || use.at == i;
+        if (!sinkArgument && !onlyReads(name, i) && !takesConst(n, i))
+          touched.insert(bufferDecl(arg(n, i)));
+      }
+    }
+    for (const Node* k : n.kids) {
+      if (k)
+        self(self, *k);
+    }
+  };
+  uses(uses, *fn->kids.back());
   const auto visit = [&](const auto& self, const Node& n) -> void {
     if (n.kind == Kind::Call) {
       for (const Use& use : secretArguments(unit, n)) {
         const int id = referencedDecl(stripCasts(arg(n, use.at)));
         for (size_t i = 0; id >= 0 && i < parameters.size(); ++i) {
-          if (parameters[i] == id && !unit.writes.count(id))
+          if (parameters[i] == id && !unit.writes.count(id) && !touched.count(id))
             out.push_back({i, use.kind});
         }
       }

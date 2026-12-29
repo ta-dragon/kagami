@@ -31,6 +31,23 @@ bool isLibraryCall(const UnitFacts& unit, const Node& call) {
   return true;
 }
 
+/// The function opens with O_EXCL: a file that someone else made first is noticed.
+bool opensExclusively(const FunctionFacts& f) {
+  for (const Node* call : f.calls) {
+    if (!isCallTo(call, {"open", "open64", "_open", "_wopen"}))
+      continue;
+    if (anyOf(arg(*call, 1), [](const Node& n) {
+          if (n.kind == Kind::DeclRef)
+            return n.name == "O_EXCL" || n.name == "_O_EXCL";
+          return n.kind == Kind::IntegerLiteral &&
+                 (n.stringValue == "0200" || n.stringValue == "0x0400" ||
+                  n.stringValue == "0x400" || n.stringValue == "0x0800");
+        }))
+      return true;
+  }
+  return false;
+}
+
 void dangerousCalls(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) {
   for (const Node* call : f.calls) {
     const std::string name = calleeName(*call);
@@ -40,9 +57,10 @@ void dangerousCalls(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) {
       sink.report(
           f, *call,
           {{242}, 4, Impact::High, "'gets' writes past the buffer for a long line; use fgets"});
-    } else if (name == "tmpnam" || name == "tempnam" || name == "mktemp" || name == "_mktemp" ||
-               name == "_tempnam" || name == "tmpnam_r" || name == "_wtmpnam" ||
-               name == "_wtempnam" || name == "_wmktemp") {
+    } else if ((name == "tmpnam" || name == "tempnam" || name == "mktemp" || name == "_mktemp" ||
+                name == "_tempnam" || name == "tmpnam_r" || name == "_wtmpnam" ||
+                name == "_wtempnam" || name == "_wmktemp") &&
+               !opensExclusively(f)) {
       sink.report(f, *call,
                   {{377},
                    3,
