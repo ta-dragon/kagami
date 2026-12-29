@@ -142,9 +142,8 @@ TEST(UninitMember, DoubleBadTwoDefects) {
 }
 
 TEST(UninitMember, UninitScalarOverlap) {
-  // Documented overlap: T-29 (UNINIT_SCALAR) also reports the base
-  // DeclRef read in `return p.a;` — distinct granularity (scalar vs
-  // member), pinned.
+  // `return p.a;` reads one field: UNINIT_MEMBER only (R11: one report per
+  // read).
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
   ir::Node* fn = findFn(res.tu, "umBad");
@@ -158,9 +157,7 @@ TEST(UninitMember, UninitScalarOverlap) {
   ASSERT_EQ(umDefects.size(), 1u);
   EXPECT_EQ(umDefects[0].checker.id, "KGM-UNINIT-003");
   EXPECT_EQ(umDefects[0].location.line, 10);
-  ASSERT_EQ(scDefects.size(), 1u);
-  EXPECT_EQ(scDefects[0].checker.id, "KGM-UNINIT-001");
-  EXPECT_EQ(scDefects[0].location.line, 10);
+  EXPECT_TRUE(scDefects.empty());
 }
 
 TEST(UninitMember, Determinism) {

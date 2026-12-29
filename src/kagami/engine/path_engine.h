@@ -70,6 +70,8 @@ struct UninitEvent {
   const ir::Node* node = nullptr;
   std::string name;
   std::vector<int> decls;
+  const ir::Type* type = nullptr; ///< type of the place read
+  RegionId region = 0;            ///< place read (0: the pointer itself)
 };
 
 /// Binary / unary integer operator, before its result is used.

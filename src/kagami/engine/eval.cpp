@@ -214,24 +214,45 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
   st.objects.erase(region);
   eraseValue(st.fresh, decl);
   const bool aggregate = isRecordType(var->type) || isArrayType(var->type);
+  const ir::Type* element = var->type;
+  while (isArrayType(element) && element->elementType)
+    element = element->elementType;
+  // A constructor or a dependent type may initialise; what is unknown counts.
+  const bool constructed = element && (element->canonicalKind == ir::Type::Kind::Dependent ||
+                                       element->canonicalKind == ir::Type::Kind::Unresolved ||
+                                       (isRecordType(element) && !element->isPod));
   const ir::Node* init = var->kids.empty() ? nullptr : var->kids.back();
   if (init && isArrayType(var->type)) {
     const ir::Node* s = strip(init);
     if (!s || (s->kind != K::InitList && s->kind != K::StringLiteral))
       init = nullptr; // the size of a variable length array
   }
+  // `S s;` in C++ calls a constructor at the variable's name; a trivial one
+  // writes nothing.
+  if (const ir::Node* s = strip(init); s && s->kind == K::Call && s->kids.empty() &&
+                                       s->loc.offset == var->loc.offset && !constructed)
+    init = nullptr;
   if (!init) {
     for (const ir::Node* k : var->kids) {
+      if (const ir::Node* s = strip(k); s && s->kind == K::Call && s->kids.empty())
+        continue;
       std::vector<State> sized;
       for (Out& o : eval(st, k))
         sized.push_back(std::move(o.state));
       if (!sized.empty())
         st = std::move(sized.front());
     }
-    if (aggregate)
-      insertSorted(st.uninit, region);
-    else if (!isReferenceType(var->type))
-      st.store[region] = Value::uninit();
+    if (!constructed && !isReferenceType(var->type)) {
+      if (aggregate)
+        insertSorted(st.uninit, region);
+      else
+        st.store[region] = Value::uninit();
+      PathEvent e;
+      e.kind = PathEvent::Kind::Decl;
+      e.node = var;
+      e.target = decl;
+      record(st, std::move(e));
+    }
     out.push_back(std::move(st));
     return;
   }
@@ -355,6 +376,10 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
       p.refs = std::move(refs);
       if (object && key >= 0)
         p.region = u_.region(RegionKind::Field, object, key);
+      const ir::Type* record = base ? typeOf(n->kids.front()) : nullptr;
+      if (record && isPointerType(record))
+        record = record->pointee;
+      p.unionMember = record && record->isUnion;
       out.push_back({std::move(s), std::move(p)});
     };
     if (!base || base->name == "CXXThisExpr") {
@@ -552,6 +577,8 @@ Outs Engine::eval(State st, const ir::Node* n) {
       break;
     if (isPointerType(n->type) && ir::isNullConstant(n))
       return one(std::move(st), Value::null());
+    if (n->type && n->type->canonicalKind == ir::Type::Kind::Void)
+      return evalUnread(std::move(st), n->kids.back());
     for (Out& o : eval(std::move(st), n->kids.back())) {
       o.value = convert(o.state, o.value, n->type);
       out.push_back(std::move(o));
@@ -588,9 +615,20 @@ Outs Engine::eval(State st, const ir::Node* n) {
   }
   case K::InitList:
   case K::Construct: {
-    out = evalAll(std::move(st), n->kids);
+    // Every element may keep its operand, not only the last one.
+    out.push_back({std::move(st), Value{}});
+    for (const ir::Node* k : n->kids) {
+      Outs next;
+      for (Out& o : out) {
+        for (Out& r : eval(std::move(o.state), k)) {
+          escape(r.state, r.value);
+          next.push_back(std::move(r));
+        }
+      }
+      out = std::move(next);
+      cap(out);
+    }
     for (Out& o : out) {
-      escape(o.state, o.value);
       if (n->kind == K::Construct)
         clobber(o.state);
       o.value = fresh("(object)", n->type);
@@ -599,6 +637,15 @@ Outs Engine::eval(State st, const ir::Node* n) {
   }
   default:
     break;
+  }
+  const ir::Node* builtin = n->kids.empty() ? nullptr : strip(n->kids.front());
+  if (builtin && n->kids.size() > 1 && builtin->kind == K::DeclRef &&
+      (builtin->name == "__builtin_va_start" || builtin->name == "__builtin_va_copy")) {
+    for (PlaceOut& p : place(std::move(st), n->kids[1], true)) {
+      havoc(p.state, p.place.region);
+      out.push_back({std::move(p.state), Value{}});
+    }
+    return out;
   }
   out = evalAll(std::move(st), n->kids);
   for (Out& o : out) {
@@ -831,7 +878,12 @@ Outs Engine::evalCall(State st, const ir::Node* n) {
   std::vector<Arguments> paths;
   const bool named = callee && callee->kind == K::DeclRef && callee->type &&
                      callee->type->canonicalKind == ir::Type::Kind::Function;
-  if (named) {
+  // `T x(a, b)`: a constructor call lists only its arguments.
+  const bool construct =
+      !named && !type && isRecordType(n->type) && !(callee && callee->kind == K::MemberRef);
+  if (construct)
+    callee = nullptr;
+  if (named || construct) {
     paths.push_back({std::move(st), {}, {}});
   } else if (callee && callee->kind == K::MemberRef && !callee->kids.empty() &&
              callee->name.empty()) {
@@ -862,11 +914,16 @@ Outs Engine::evalCall(State st, const ir::Node* n) {
     }
   }
 
-  for (size_t i = 1; i < n->kids.size(); ++i) {
+  for (size_t i = construct ? 0 : 1; i < n->kids.size(); ++i) {
     const ir::Node* arg = n->kids[i];
     const ir::Type* param =
-        type && i - 1 < type->paramTypes.size() ? type->paramTypes[i - 1] : nullptr;
-    const bool byRef = isReferenceType(param) && !isConstTarget(param);
+        type && i > 0 && i - 1 < type->paramTypes.size() ? type->paramTypes[i - 1] : nullptr;
+    // Without a signature, a variable not converted to its value is bound to
+    // a reference.
+    const bool bare = arg && (arg->kind == K::DeclRef || arg->kind == K::MemberRef ||
+                              arg->kind == K::ArraySubscript);
+    const bool byRef = param ? isReferenceType(param) && !isConstTarget(param) : bare;
+    const bool constRef = isReferenceType(param) && isConstTarget(param);
     std::vector<Arguments> next;
     for (Arguments& a : paths) {
       if (byRef) {
@@ -877,7 +934,8 @@ Outs Engine::evalCall(State st, const ir::Node* n) {
           next.push_back(std::move(b));
         }
       } else {
-        for (Out& o : eval(std::move(a.state), arg)) {
+        for (Out& o :
+             constRef ? evalUnread(std::move(a.state), arg) : eval(std::move(a.state), arg)) {
           Arguments b{std::move(o.state), a.values, a.refs};
           b.values.push_back(o.value);
           b.refs.push_back({});
@@ -895,6 +953,29 @@ Outs Engine::evalCall(State st, const ir::Node* n) {
   for (Arguments& a : paths)
     append(out, applyCall(std::move(a.state), n, callee, std::move(a.values), a.refs));
   cap(out);
+  return out;
+}
+
+Outs Engine::evalUnread(State st, const ir::Node* arg) {
+  const ir::Node* n = strip(arg);
+  const bool lvalue =
+      n && (n->kind == K::DeclRef || n->kind == K::MemberRef || n->kind == K::ArraySubscript) &&
+      !(n->type && n->type->canonicalKind == ir::Type::Kind::Function);
+  if (!lvalue)
+    return eval(std::move(st), arg);
+  Outs out;
+  for (PlaceOut& p : place(std::move(st), n, true)) {
+    const RegionId r = p.place.region;
+    const Value* v = r ? p.state.store.find(r) : nullptr;
+    Value value;
+    if (r && (v ? v->kind == Value::Kind::Uninit : unwritten(p.state, r))) {
+      if (p.place.decl >= 0)
+        eraseValue(p.state.fresh, p.place.decl);
+    } else {
+      value = load(p.state, p.place, n);
+    }
+    out.push_back({std::move(p.state), value});
+  }
   return out;
 }
 
@@ -1034,12 +1115,18 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
           const Value v = args[i];
           if (!isPointerValue(v) || nullness(st, v) == Nullness::Null || isConstTarget(param(i)))
             continue;
-          if (const RegionId target = targetOf(v))
-            havoc(st, u_.get(target).weak ? u_.get(target).parent : target);
+          if (const RegionId target = targetOf(v)) {
+            // A length may reach past the element the pointer names.
+            const Region r = u_.get(target);
+            havoc(st, r.kind == RegionKind::Element ? r.parent : target);
+          }
         }
         if (name == "memcpy" || name == "memmove") {
-          if (args.size() > 1)
-            escape(st, args[1]); // pointers inside are copied
+          if (args.size() > 1) {
+            const auto unwrittenBefore = st.uninit;
+            escape(st, args[1]);         // pointers inside are copied
+            st.uninit = unwrittenBefore; // the source is only read
+          }
         }
       }
       if (model->returnsFirst && !args.empty())

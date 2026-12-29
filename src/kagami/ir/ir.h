@@ -94,6 +94,8 @@ struct Type {
   unsigned bitWidth = 0;                 ///< sizeof * 8 (0 = unknown / no size)
   bool isSigned = false;                 ///< Signed integer, enum or floating type
   bool isPointer = false;                ///< Pointer (not a reference or array)
+  bool isPod = false;                    ///< default initialisation writes nothing
+  bool isUnion = false;
 
   const char* kindName() const;
 };

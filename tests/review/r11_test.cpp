@@ -21,8 +21,7 @@ KAGAMI_REVIEW_CASES(
          "extern int cond(void);\nint f(void){ int v; if(cond()) v=1; return v; }"});
 
 KAGAMI_REVIEW_CASES(
-    R11Class,
-    Case{"scalar", "c", SCALAR, true, "int f(void){ int v; return v; }"},
+    R11Class, Case{"scalar", "c", SCALAR, true, "int f(void){ int v; return v; }"},
     Case{"scalar_is_not_member", "c", "UNINIT_MEMBER|UNINIT_PTR", false,
          "int f(void){ int v; return v; }"},
     Case{"pointer", "c", PTR, true, "int f(void){ int *p; return *p; }"},
@@ -39,16 +38,16 @@ KAGAMI_REVIEW_CASES(
     Case{"increment_after_write", "c", ANY, false, "int f(void){ int v; v=0; v++; return v; }"});
 
 KAGAMI_REVIEW_CASES(
-    R11Tracked,
-    Case{"parameter_pointee", "c", ANY, false, "int f(int *p){ return *p; }"},
+    R11Tracked, Case{"parameter_pointee", "c", ANY, false, "int f(int *p){ return *p; }"},
     Case{"global", "c", ANY, false, "int g;\nint f(void){ return g; }"},
     Case{"extern_local", "c", ANY, false, "int f(void){ extern int g; return g; }"},
     Case{"malloc", "c", SCALAR, true,
          "#include <stdlib.h>\nint f(void){ int *p=malloc(4); int v; if(!p) return 0; v=*p; "
          "free(p); return v; }"},
-    Case{"malloc_field", "c", MEMBER, true,
-         "#include <stdlib.h>\nstruct S{int a;int b;};\nint f(void){ struct S *s=malloc(sizeof *s); "
-         "int v; if(!s) return 0; s->a=1; v=s->b; free(s); return v; }"},
+    Case{
+        "malloc_field", "c", MEMBER, true,
+        "#include <stdlib.h>\nstruct S{int a;int b;};\nint f(void){ struct S *s=malloc(sizeof *s); "
+        "int v; if(!s) return 0; s->a=1; v=s->b; free(s); return v; }"},
     Case{"malloc_written", "c", ANY, false,
          "#include <stdlib.h>\nint f(void){ int *p=malloc(4); int v; if(!p) return 0; *p=1; v=*p; "
          "free(p); return v; }"},
@@ -108,25 +107,20 @@ KAGAMI_REVIEW_CASES(
          "union U{int i;char c;};\nint f(void){ union U u; u.i=1; return u.c; }"},
     Case{"union_unwritten", "c", MEMBER, true,
          "union U{int i;char c;};\nint f(void){ union U u; return u.c; }"},
-    Case{"unknown_index", "c", ANY, false,
-         "int f(int i){ int a[4]; a[0]=1; return a[i]; }"},
-    Case{"unknown_index_write", "c", ANY, false,
-         "int f(int i){ int a[4]; a[i]=1; return a[0]; }"});
+    Case{"unknown_index", "c", ANY, false, "int f(int i){ int a[4]; a[0]=1; return a[i]; }"},
+    Case{"unknown_index_write", "c", ANY, false, "int f(int i){ int a[4]; a[i]=1; return a[0]; }"});
 
 KAGAMI_REVIEW_CASES(
-    R11NotReads,
-    Case{"sizeof", "c", ANY, false, "int f(void){ int v; return (int)sizeof(v); }"},
+    R11NotReads, Case{"sizeof", "c", ANY, false, "int f(void){ int v; return (int)sizeof(v); }"},
     Case{"void_cast", "c", ANY, false,
          "struct S{int a;};\nvoid f(void){ int v; struct S s; (void)v; (void)s.a; }"},
-    Case{"address_of", "c", ANY, false,
-         "int* g;\nvoid f(void){ int v; int a[2]; g=&v; g=&a[1]; }"},
+    Case{"address_of", "c", ANY, false, "int* g;\nvoid f(void){ int v; int a[2]; g=&v; g=&a[1]; }"},
     Case{"address_of_uninit_index", "c", SCALAR, true,
          "int* g;\nvoid f(void){ int i; int a[2]; g=&a[i]; }"});
 
 KAGAMI_REVIEW_CASES(
     R11Paths,
-    Case{"both_branches", "c", ANY, false,
-         "int f(int c){ int v; if(c) v=1; else v=2; return v; }"},
+    Case{"both_branches", "c", ANY, false, "int f(int c){ int v; if(c) v=1; else v=2; return v; }"},
     Case{"correlated", "c", ANY, false,
          "extern void use(int);\nvoid f(int c){ int v; if(c) v=1; if(c) use(v); }"},
     Case{"correlated_range", "c", ANY, false,
@@ -149,8 +143,7 @@ KAGAMI_REVIEW_CASES(
          "int f(int n){ int v; int s=0; while(n--){ s+=v; v=n; } return s; }"});
 
 KAGAMI_REVIEW_CASES(
-    R11Cxx,
-    Case{"scalar", "cpp", SCALAR, true, "int f(){ int v; return v; }"},
+    R11Cxx, Case{"scalar", "cpp", SCALAR, true, "int f(){ int v; return v; }"},
     Case{"pod_field", "cpp", MEMBER, true, "struct S{int a;};\nint f(){ S s; return s.a; }"},
     Case{"pod_value_init", "cpp", ANY, false,
          "struct S{int a;};\nint f(){ S s = S(); S t{}; return s.a+t.a; }"},
@@ -179,5 +172,4 @@ KAGAMI_REVIEW_CASES(
          "int f(){ int v; auto get=[v]{ return v; }; return get(); }"},
     Case{"decltype_typeid", "cpp", ANY, false,
          "int f(){ int v; decltype(v) w=1; return w + (int)sizeof(v); }"},
-    Case{"reference_binds", "cpp", ANY, false,
-         "int f(){ int v; int& r=v; r=1; return v; }"});
+    Case{"reference_binds", "cpp", ANY, false, "int f(){ int v; int& r=v; r=1; return v; }"});

@@ -199,6 +199,9 @@ ir::Type::Kind mapTypeKind(CXTypeKind k) {
 void setCanonicalInfo(ir::Type& type, CXType canon) {
   type.canonicalKind = mapTypeKind(canon.kind);
   type.isPointer = canon.kind == CXType_Pointer || canon.kind == CXType_BlockPointer;
+  type.isPod = clang_isPODType(canon) != 0;
+  type.isUnion = canon.kind == CXType_Record &&
+                 clang_getCursorKind(clang_getTypeDeclaration(canon)) == CXCursor_UnionDecl;
   CXType value = canon;
   if (canon.kind == CXType_Enum)
     value = clang_getCanonicalType(clang_getEnumDeclIntegerType(clang_getTypeDeclaration(canon)));

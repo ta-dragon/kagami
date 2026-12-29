@@ -1,44 +1,34 @@
 // src/kagami/checkers/uninit_scalar.h — KGM-UNINIT-001 UNINIT_SCALAR.
 //
-// Spec trace: docs/spec/03-checkers.md (uninit category); docs/impl/0003
-// T-29.
+// Spec trace: docs/spec/03-checkers.md (uninit category); docs/review/0001
+// R11.
 //
-// v0 approach: intra-procedural definite-assignment walk (statement
-// order, T-11/T-14 lineage):
-//   - Locals tracked in a per-function initialized map. `int x;`
-//     (no initializer) → false; `int x = ...` → true; parameters →
-//     true (seeded).
-//   - Assignments: plain `x = v` writes (no read); compound `x += v`
-//     and `x++`/`x--` read AND write; any other DeclRef position
-//     (RHS, return value, condition, call argument, member base) is
-//     a read.
-//   - Read of an uninitialized local → defect at the read site.
-//     First read per symbol reported (deduplicated).
-//   - Branches: condition reads checked; branch states merge with
-//     AND (assigned in both → initialized; no-else → maybe not).
-//
-// v0 limitations: function-scope map (no block scoping); untracked
-// names (globals, callees, unknowns) skipped. Integrity 3
-// (declaration-order proof), CWE-457. "decl"/"assign"/"uninit"
-// events.
+// A read, on the path reaching it, of memory nothing has written: an automatic
+// variable without initializer or a malloc'd block. The engine decides what
+// counts as written; the three uninit checkers split the reads by the place:
+// pointers go to UNINIT_PTR, other fields and elements to UNINIT_MEMBER, the
+// rest here.
 
 #pragma once
 
-#include "analysis/checker.h"
+#include "checkers/path_checker.h"
+
+#include <string>
 
 namespace kagami::checkers {
 
-class UninitScalarChecker final : public analysis::Checker {
+enum class UninitPlace { Scalar, Pointer, Member };
+
+UninitPlace uninitPlace(const engine::Context& context, const engine::UninitEvent& event);
+
+/// Report `event` as `defect`; the note reads "<what> '<name>'".
+void reportUninit(engine::Context& context, const engine::UninitEvent& event,
+                  analysis::Defect defect, const std::string& what);
+
+class UninitScalarChecker final : public PathChecker {
  public:
   UninitScalarChecker();
-
-  const analysis::CheckerMeta& meta() const override { return meta_; }
-
-  std::vector<analysis::Defect> analyzeFunction(const ir::Node& fn,
-                                                analysis::AnalysisBudget& budget) override;
-
- private:
-  analysis::CheckerMeta meta_;
+  void onUninitRead(engine::Context& context, const engine::UninitEvent& event) override;
 };
 
 } // namespace kagami::checkers
