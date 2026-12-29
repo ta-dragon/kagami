@@ -164,11 +164,13 @@ void FormatStringChecker::onCall(engine::Context& context, const engine::CallEve
       return;
     }
     // A format that is all there is to print, from a place nothing is known
-    // about: probably meant as text.
+    // about: probably meant as text. A static function's callers are in this
+    // file, so there the place is not unknown.
     static constexpr std::string_view plain[] = {"printf", "wprintf", "fprintf", "fwprintf",
                                                  "syslog"};
     if (p.forwards || event.args.size() != at + 1 || !format.isSym() || context.incomplete() ||
-        std::find(std::begin(plain), std::end(plain), event.name) == std::end(plain))
+        std::find(std::begin(plain), std::end(plain), event.name) == std::end(plain) ||
+        context.function().isInternal)
       return;
     const ir::Node* expr = argumentOf(event, at);
     while (expr &&
@@ -693,9 +695,10 @@ void SignExtensionChecker::onCall(engine::Context& context, const engine::CallEv
       if (!type || !type->isSigned || type->isBool)
         continue;
       const Reach r = reachOf(context, v);
-      const auto taint = externalValue(context, v);
-      const bool certain = r.exact() && *r.lo < 0;
-      if (!certain && !(taint && !taint->has(Taint::kLow) && r.lo && *r.lo < 0))
+      // Input or rand() only: a constant -1 on a path is often one that the
+      // values of globals rule out.
+      const auto taint = context.taintOf(v);
+      if (!taint || taint->has(Taint::kLow) || !r.lo || *r.lo >= 0)
         continue;
       engine::Context::Report report;
       report.defect = defect(type->width < 32 ? 194 : 195, "INT31-C");
@@ -706,11 +709,7 @@ void SignExtensionChecker::onCall(engine::Context& context, const engine::CallEv
       report.value = r.str();
       report.decls = declsOf(*expr);
       const std::string what = "is converted to the unsigned size of " + event.name + "()";
-      if (certain)
-        report.defect.notes.push_back("'" + report.symbol + "' is " + std::to_string(*r.lo) +
-                                      " and " + what);
-      else
-        describeSource(report, *taint, "may be negative and " + what);
+      describeSource(report, *taint, "may be negative and " + what);
       context.report(std::move(report));
       return;
     }

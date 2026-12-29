@@ -234,6 +234,10 @@ TEST(T91Sink, FormatString) {
     if (d.checker.name == "FORMAT_STRING")
       EXPECT_LE(d.integrity, 2);
   }
+  // The callers of a static function are all in this file.
+  const auto local = analyzeC("static void g(const char *msg) { printf(msg); }\n"
+                              "void h(void) { g(\"x\"); }\n");
+  EXPECT_EQ(count(local, "FORMAT_STRING"), 0) << describe(local);
 }
 
 TEST(T91Sink, CommandsAndAllowList) {
@@ -391,6 +395,33 @@ TEST(T91Integer, Overflow) {
        "free(malloc(n * m)); }\n"
        "void good(void) { size_t n, m; if (scanf(\"%zu %zu\", &n, &m) != 2) return; "
        "if (m != 0 && n > (size_t)-1 / m) return; free(malloc(n * m)); }\n");
+}
+
+TEST(T91Integer, DeliberateWrapAndSign) {
+  // Juliet's RAND32: a random magnitude with a random sign, then a checked use.
+  const auto ds = analyzeC("#define URAND() (((unsigned)rand() << 30) ^ (unsigned)rand())\n"
+                           "void good(void) { int n = (int)(rand() & 1 ? URAND() : -URAND() - 1); "
+                           "if (n < 100 && n > -100) printf(\"%d\", n + 1); }\n");
+  EXPECT_EQ(count(ds, "INTEGER_OVERFLOW"), 0) << describe(ds);
+}
+
+TEST(T91Integer, FloatDivisionGuards) {
+  both("DIV_BY_ZERO",
+       "void bad(void) { char b[32]; float d = 0.0f; if (fgets(b, 32, stdin)) d = atof(b); "
+       "printf(\"%f\", 1.0 / d); }\n"
+       "void good(void) { char b[32]; float d = 0.0f; if (fgets(b, 32, stdin)) d = atof(b); "
+       "if (fabs(d) > 0.000001) printf(\"%f\", 1.0 / d); }\n");
+}
+
+TEST(T91Integer, ProductStoredInCharacter) {
+  both("INTEGER_OVERFLOW",
+       "void bad(void) { char c; if (scanf(\"%c\", &c) != 1) return; if (c > 0) { char r = "
+       "c * 2; printf(\"%c\", r); } }\n"
+       "void good(void) { char c; if (scanf(\"%c\", &c) != 1) return; if (c > 0 && c < 60) { "
+       "char r = c * 2; printf(\"%c\", r); } }\n");
+  both("TRUNCATED_CONVERSION",
+       "void bad(void) { int n = rand(); char c = (char)n; printf(\"%d\", c); }\n"
+       "void good(void) { int n = rand() % 100; char c = (char)n; printf(\"%d\", c); }\n");
 }
 
 TEST(T91Integer, ConversionsAndDivision) {

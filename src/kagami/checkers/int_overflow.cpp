@@ -6,6 +6,8 @@
 #include "checkers/taint_values.h"
 #include "midend/int_type.h"
 
+#include <algorithm>
+
 namespace kagami::checkers {
 
 IntOverflowChecker::IntOverflowChecker()
@@ -59,6 +61,16 @@ std::optional<engine::Taint> input(const engine::Context& context, const engine:
   return context.taintOf(v);
 }
 
+/// `-u` of an unsigned number: the wrap-around is what was asked for.
+bool negatesUnsigned(const ir::Node* n) {
+  while (n && (n->kind == K::ParenExpr || n->kind == K::Unexposed) && n->kids.size() == 1)
+    n = n->kids.front();
+  if (!n || n->kind != K::Unary || n->opSpelling != "-")
+    return false;
+  const auto type = typeOfExpr(n);
+  return type && !type->isSigned;
+}
+
 /// Report that input, or rand(), may leave `type`.
 void tainted(engine::Context& context, analysis::Defect defect, const ir::Node* n,
              const engine::Taint& taint, const Reach& r, midend::IntType type,
@@ -99,7 +111,8 @@ void taintedStore(engine::Context& context, analysis::Defect defect,
   Reach r = reachOf(context, v);
   // An implicit conversion may keep every bit: up to the unsigned maximum.
   midend::IntType fits = *target;
-  if (event.node->kind != K::Cast && r.lo && *r.lo >= 0)
+  // A sum may be a byte put together from two halves; a product is not.
+  if (event.node->kind != K::Cast && info.op != "*" && r.lo && *r.lo >= 0)
     fits.isSigned = false;
   tainted(context, std::move(defect), event.node, *taint, r, fits, context.targetName(*event.node));
 }
@@ -148,8 +161,15 @@ void IntOverflowChecker::onOperator(engine::Context& context, const engine::Oper
   }
   if (!type || (op != "+" && op != "-" && op != "*" && op != "/" && op != "%"))
     return;
+  // A number from input has the bounds its checks gave it, which the taint
+  // logic below reads; a bound the path merely mentions is no value it takes.
+  const auto wide = [&](const engine::Value& v) {
+    const auto t = input(context, v);
+    return t && !t->has(engine::Taint::kCharacter | engine::Taint::kByte);
+  };
+  const bool tainted_operand = wide(event.lhs) || (n->kind == K::Binary && wide(event.rhs));
   // Unsigned arithmetic wraps by definition: only input makes that a defect.
-  const auto result = type->isSigned ? overflow(op, a, b, *type) : std::nullopt;
+  const auto result = type->isSigned && !tainted_operand ? overflow(op, a, b, *type) : std::nullopt;
   if (!result) {
     // Nothing shows an overflow; for a number from outside nothing must.
     if (op != "+" && op != "-" && op != "*")
@@ -174,6 +194,15 @@ void IntOverflowChecker::onOperator(engine::Context& context, const engine::Oper
     } else {
       y = step ? Reach{1, 1} : reachOf(context, event.rhs);
     }
+    // A choice of sign (`x * -1`) leaves the magnitude as it was.
+    const auto sign = [](const Reach& r) {
+      return r.lo && r.hi && *r.lo >= -1 && *r.hi <= 1 && !r.below && !r.above;
+    };
+    if (op == "*" && (sign(x) || sign(y)))
+      return;
+    // `-u` and arithmetic on it (`-u - 1`) wrap on purpose.
+    if (!type->isSigned && (negate || std::any_of(n->kids.begin(), n->kids.end(), negatesUnsigned)))
+      return;
     tainted(context, defect(190, "INT32-C"), n, *taint,
             reachBinary(op, reachConverted(x, *type), reachConverted(y, *type)), in,
             context.targetName(*n));

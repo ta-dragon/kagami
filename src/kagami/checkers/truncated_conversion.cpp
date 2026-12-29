@@ -32,7 +32,7 @@ void fromInput(engine::Context& context, analysis::Defect defect,
   const std::string& op = context.universe().sym(v.id).op;
   if (op == "+" || op == "-" || op == "*" || op == "&" || op == ">>" || op == "%")
     return;
-  const auto taint = externalValue(context, v);
+  const auto taint = context.taintOf(v); // rand() truncates as input does
   if (!taint || taint->has(engine::Taint::kCharacter | engine::Taint::kByte))
     return;
   const Reach r = reachOf(context, v);

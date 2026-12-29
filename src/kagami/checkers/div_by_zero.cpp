@@ -27,8 +27,12 @@ bool fromInput(engine::Context& context, const engine::DivideEvent& event,
     const ir::Node* source = context.universe().sym(d.id).source;
     zero = source && source->floatValue == 0.0;
   }
-  if (!zero) {
-    if (!taint)
+  if (zero) {
+    // `fabs(data) > 0.000001` guards the initial value as well as the input.
+    if (taint && taint->has(engine::Taint::kZero | engine::Taint::kLow | engine::Taint::kHigh))
+      return false;
+  } else {
+    if (!taint || (!taint->external() && !taint->has(engine::Taint::kRandom)))
       return false;
     if (event.floating) {
       if (taint->has(engine::Taint::kZero | engine::Taint::kLow | engine::Taint::kHigh))

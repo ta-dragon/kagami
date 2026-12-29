@@ -556,6 +556,8 @@ Outs Engine::eval(State st, const ir::Node* n) {
   case K::FloatingLiteral: {
     const Value v = fresh(exprText(n), n->type);
     u_.sym(v.id).source = n; // tells a zero literal
+    if (n->floatValue == 0.0)
+      taintZero(st, v, n);
     return one(std::move(st), v);
   }
   case K::ImplicitValueInit:

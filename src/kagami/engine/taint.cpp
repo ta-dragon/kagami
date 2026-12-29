@@ -118,6 +118,8 @@ const Names kNumberOfText{"atoi",    "atol",     "atoll",    "atof",    "strtol"
 const Names kValueOfFirst{"abs",
                           "labs",
                           "llabs",
+                          "imaxabs",
+                          "_abs64",
                           "fabs",
                           "fabsf",
                           "fabsl",
@@ -603,6 +605,13 @@ void Engine::taintWrite(State& st, const Place& p, const Value& v) {
   st.taint.text.eraseIf([&](const auto& item) { return u_.within(item.first, p.region); });
   if (text)
     st.taint.text[p.region] = *text;
+}
+
+/// The literal 0.0 is followed too, so that a check on it is recorded.
+void Engine::taintZero(State& st, const Value& v, const ir::Node* n) {
+  Taint t;
+  t.source = n;
+  st.taint.values[v.id] = t;
 }
 
 /// A record or array declared with a tainted initializer.

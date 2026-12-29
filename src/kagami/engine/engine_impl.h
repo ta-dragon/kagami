@@ -245,6 +245,7 @@ class Engine {
   void taintRead(State& st, RegionId region, const Value& v, const ir::Type* type);
   void taintWrite(State& st, const Place& p, const Value& v);
   void taintInit(State& st, RegionId region, const Value& v);
+  void taintZero(State& st, const Value& v, const ir::Node* n);
   void taintBuilt(State& st, const Value& object, const std::vector<Value>& parts);
   void checkedText(State& st, const Value& x, const Value& other, bool equal);
   Value divisorOfConstant(Value v) const;
