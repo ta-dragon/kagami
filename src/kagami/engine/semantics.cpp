@@ -448,8 +448,27 @@ bool Engine::setNonNull(State& st, const Value& v) {
   return true;
 }
 
+/// True when the upper (or lower) limit of `v` is not something the path showed.
+bool Engine::isOpen(const State& st, const Value& v, bool high) const {
+  if (!v.isSym())
+    return v.kind != Value::Kind::Int;
+  const Facts* f = st.facts.find(v.id);
+  if (!f || !f->range || (high ? f->openHigh : f->openLow))
+    return true;
+  const SymInfo& info = u_.sym(v.id);
+  if (info.type) {
+    const IntRange type = midend::typeRange(*info.type);
+    if (high ? f->range->hi == type.hi : f->range->lo == type.lo)
+      return true;
+  }
+  return std::any_of(info.args.begin(), info.args.end(), [&](const Value& a) {
+    return a.isSym() && (isOpen(st, a, false) || isOpen(st, a, true));
+  });
+}
+
 /// Narrow a symbol to [lo, hi]; false when nothing remains.
-bool Engine::restrict(State& st, const Value& v, long long lo, long long hi, bool zeroCheck) {
+bool Engine::restrict(State& st, const Value& v, long long lo, long long hi, bool zeroCheck,
+                      bool openLow, bool openHigh) {
   const auto current = range(st, v);
   if (!current)
     return true;
@@ -467,6 +486,10 @@ bool Engine::restrict(State& st, const Value& v, long long lo, long long hi, boo
     --r.hi;
   if (r.lo == r.hi && contains(f.excluded, r.lo))
     return false;
+  if (r.lo > current->lo)
+    f.openLow = openLow;
+  if (r.hi < current->hi)
+    f.openHigh = openHigh;
   // A negative descriptor: the open failed, there is nothing to close. 0 is
   // standard input's number, and `if (fd > 0) close(fd)` relies on that.
   if (r.hi <= 0 && u_.sym(v.id).op == "handle") {
@@ -530,17 +553,21 @@ bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, boo
         return r.lo == r.hi && r.lo >= -1 && r.lo <= 1;
       };
       bool refined = false, ok = true;
-      const auto narrow = [&](const Value& v, long long lo, long long hi, bool zeroCheck) {
+      // Each new limit is only as good as the one of the other side it came from.
+      const bool aLow = isOpen(st, a, false), aHigh = isOpen(st, a, true);
+      const bool bLow = isOpen(st, b, false), bHigh = isOpen(st, b, true);
+      const auto narrow = [&](const Value& v, long long lo, long long hi, bool zeroCheck,
+                              bool openLow, bool openHigh) {
         refined = true;
-        ok = ok&& restrict(st, v, lo, hi, zeroCheck);
+        ok = ok&& restrict(st, v, lo, hi, zeroCheck, openLow, openHigh);
       };
       switch (op) {
       case CmpOp::Eq:
         if (truth) {
           if (aDirect)
-            narrow(a, y.lo, y.hi, nearZero(y));
+            narrow(a, y.lo, y.hi, nearZero(y), bLow, bHigh);
           if (bDirect)
-            narrow(b, x.lo, x.hi, nearZero(x));
+            narrow(b, x.lo, x.hi, nearZero(x), aLow, aHigh);
         } else {
           if (aDirect && y.lo == y.hi) {
             refined = true;
@@ -557,14 +584,14 @@ bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, boo
         const long long strict = (op == CmpOp::Lt) == truth ? 1 : 0;
         if (truth) { // a < b, a <= b
           if (aDirect && y.hi != LLONG_MIN)
-            narrow(a, LLONG_MIN, y.hi - strict, nearZero(y));
+            narrow(a, LLONG_MIN, y.hi - strict, nearZero(y), false, bHigh);
           if (bDirect && x.lo != LLONG_MAX)
-            narrow(b, x.lo + strict, LLONG_MAX, nearZero(x));
+            narrow(b, x.lo + strict, LLONG_MAX, nearZero(x), aLow, false);
         } else { // a >= b, a > b
           if (aDirect && y.lo != LLONG_MAX)
-            narrow(a, y.lo + strict, LLONG_MAX, nearZero(y));
+            narrow(a, y.lo + strict, LLONG_MAX, nearZero(y), bLow, false);
           if (bDirect && x.hi != LLONG_MIN)
-            narrow(b, LLONG_MIN, x.hi - strict, nearZero(x));
+            narrow(b, LLONG_MIN, x.hi - strict, nearZero(x), false, aHigh);
         }
         break;
       }
@@ -615,12 +642,31 @@ bool Engine::isPrivate(const State& st, RegionId region) const {
   return (k == RegionKind::Local || k == RegionKind::Heap) && !st.escaped(u_.rootOf(region));
 }
 
+void Engine::noteExtent(RegionId array, const ir::Type* type) {
+  if (!array || !isArrayType(type) || !type->sizeBytes || !type->arraySize)
+    return;
+  // `T tail[1]` at the end of a struct stands for a longer array.
+  if (u_.get(array).kind == RegionKind::Field && *type->arraySize <= 1)
+    return;
+  const long long n = static_cast<long long>(*type->arraySize);
+  if (n > 0)
+    u_.setExtent(array, {type->sizeBytes, type->sizeBytes / n});
+}
+
+void Engine::noteSize(State& st, const Value& block, const Value& count, const Value& element) {
+  if (block.isSym() && u_.sym(block.id).region) {
+    if (Object* o = st.objects.find(u_.sym(block.id).region))
+      o->size = {count, element};
+  }
+}
+
 Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   if (p.decl >= 0)
     eraseValue(st.fresh, p.decl);
   if (isArrayType(p.type)) {
     if (!p.region)
       return fresh(p.name, p.type);
+    noteExtent(p.region, p.type);
     return Value::address(u_.region(RegionKind::Element, p.region, 0, 0));
   }
   if (!p.region)

@@ -169,6 +169,11 @@ struct Region {
   bool weak = false;   ///< stands for several objects: never holds a value
 };
 
+/// Size of an array object and of its elements, in bytes.
+struct Extent {
+  long long bytes = 0, element = 0;
+};
+
 /// Interned regions and symbols of one function run, shared by all paths.
 class Universe {
  public:
@@ -187,12 +192,18 @@ class Universe {
   SymInfo& sym(SymId s) { return syms_[s]; }
   const SymInfo& sym(SymId s) const { return syms_[s]; }
   RegionId pointeeOf(SymId s);
+  void setExtent(RegionId r, Extent e) { extents_.emplace(r, e); }
+  const Extent* extent(RegionId r) const {
+    const auto it = extents_.find(r);
+    return it == extents_.end() ? nullptr : &it->second;
+  }
 
  private:
   std::vector<Region> regions_;
   std::map<std::tuple<int, RegionId, int, long long>, RegionId> regionIds_;
   std::vector<SymInfo> syms_;
   std::map<std::string, SymId> interned_;
+  std::map<RegionId, Extent> extents_;
 };
 
 // ---------------------------------------------------------------------------
@@ -206,6 +217,9 @@ struct Facts {
   std::optional<midend::IntRange> range;
   std::vector<long long> excluded;
   Nullness nullness = Nullness::Unknown;
+  /// A side of `range` that only reflects the limit of some type (`a < n` with
+  /// an unknown `n`): it prunes paths but is no evidence for a defect.
+  bool openLow = false, openHigh = false;
   bool zeroAdmitted = false; ///< a check left zero possible
   bool fromDeref = false;    ///< non-null only because it was dereferenced
 };
@@ -217,6 +231,8 @@ struct Object {
   Family family = Family::None;
   const ir::Node* allocNode = nullptr;
   const ir::Node* freeNode = nullptr;
+  /// Heap blocks of known size: `count` elements of `element` bytes.
+  std::optional<std::pair<Value, Value>> size = std::nullopt;
 };
 
 /// realloc whose result has not been checked yet.

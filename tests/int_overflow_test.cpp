@@ -62,21 +62,15 @@ TEST(IntOverflow, BadPairDetects) {
   EXPECT_EQ(d.location.line, 4);
   EXPECT_FALSE(d.taxonomy.cwe.empty());
   EXPECT_EQ(d.taxonomy.cwe[0], 190);
-  // Events: decl a, overflow at the multiply, decl b, return b.
-  ASSERT_EQ(d.events.size(), 4u);
+  // Events: the causal path up to the sink — decl a, overflow at the multiply.
+  ASSERT_EQ(d.events.size(), 2u);
   EXPECT_EQ(d.events[0].kind, "assign");
   EXPECT_EQ(d.events[0].symbol, "a");
   EXPECT_EQ(d.events[1].kind, "overflow");
   EXPECT_EQ(d.events[1].symbol, "b");
-  EXPECT_EQ(d.events[2].kind, "assign");
-  EXPECT_EQ(d.events[2].symbol, "b");
-  EXPECT_EQ(d.events[3].kind, "assign");
-  EXPECT_EQ(d.events[3].symbol, "return");
   // Seq numbering.
   EXPECT_EQ(d.events[0].seq, 0);
   EXPECT_EQ(d.events[1].seq, 1);
-  EXPECT_EQ(d.events[2].seq, 2);
-  EXPECT_EQ(d.events[3].seq, 3);
 }
 
 TEST(IntOverflow, GoodPairClean) {

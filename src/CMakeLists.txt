@@ -60,6 +60,7 @@ add_library(kagami_core STATIC
   kagami/checkers/null_forward.cpp
   kagami/checkers/null_returns.cpp
   kagami/checkers/path_checker.cpp
+  kagami/checkers/path_values.cpp
   kagami/checkers/off_by_one.cpp
   kagami/checkers/resource_leak.cpp
   kagami/checkers/self_assignment.cpp
@@ -84,7 +85,6 @@ add_library(kagami_core STATIC
   kagami/midend/da.cpp
   kagami/midend/defuse.cpp
   kagami/midend/int_type.cpp
-  kagami/midend/int_walk.cpp
   kagami/midend/range.cpp
   kagami/midend/reach.cpp
   kagami/midend/ssa.cpp

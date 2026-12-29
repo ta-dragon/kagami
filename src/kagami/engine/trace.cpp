@@ -48,9 +48,7 @@ std::string exprText(const ir::Node* n) {
   case K::ArraySubscript:
     return kid(0) + "[" + kid(1) + "]";
   case K::Unary: {
-    const ir::Node* target = n->kids.empty() ? nullptr : strip(n->kids[0]);
-    const bool postfix = (n->opSpelling == "++" || n->opSpelling == "--") && target &&
-                         n->loc.offset >= target->loc.offset;
+    const bool postfix = (n->opSpelling == "++" || n->opSpelling == "--") && !isPrefix(*n);
     return postfix ? kid(0) + n->opSpelling : n->opSpelling + kid(0);
   }
   case K::Binary:
@@ -237,6 +235,8 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
     }
   }
 
+  out.insert(out.begin(), r.before.begin(), r.before.end());
+
   analysis::DefectEvent sink;
   sink.kind = r.eventKind;
   sink.symbol = r.symbol;
@@ -284,6 +284,21 @@ bool Context::incomplete() const { return engine_->options_.incomplete; }
 Nullness Context::nullness(const Value& v) const { return engine_->nullness(*state_, v); }
 std::optional<midend::IntRange> Context::range(const Value& v) const {
   return engine_->range(*state_, v);
+}
+std::optional<midend::IntRange> Context::knownRange(const Value& v) const {
+  return engine_->knownRange(*state_, v);
+}
+std::optional<midend::IntType> Context::intType(const Value& v) const {
+  return engine_->intTypeOfValue(v);
+}
+std::string Context::targetName(const ir::Node& node) const {
+  for (const ir::Node* p = engine_->parentOf(&node); p; p = engine_->parentOf(p)) {
+    if (p->kind == K::Var)
+      return p->name;
+    if (p->kind == K::Binary && isAssignOp(p->opSpelling) && !p->kids.empty())
+      return exprText(p->kids.front());
+  }
+  return {};
 }
 const Facts* Context::facts(const Value& v) const {
   return v.isSym() ? state_->facts.find(v.id) : nullptr;

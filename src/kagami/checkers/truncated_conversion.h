@@ -1,40 +1,23 @@
-// src/kagami/checkers/truncated_conversion.h — KGM-INT-003.
+// src/kagami/checkers/truncated_conversion.h — KGM-INT-003 TRUNCATED_CONVERSION.
 //
-// Spec trace: docs/spec/03-checkers.md (int category); docs/impl/0003
-// T-39.
-//
-// v0 approach: range tracking (T-31 machinery) + explicit Cast sites:
-//   - Integer ranges per symbol (Var init / assignment propagation).
-//   - CastExpr `(T)expr` with a known operand range and a known
-//     target type: operand range outside the target's value range →
-//     TRUNCATED_CONVERSION at the cast location. Target ranges from
-//     Type::sizeBytes + signedness (Kind); char treated as signed
-//     (x86 convention; spelling fidelity later).
-//
-// Partition/limitations (documented): EXPLICIT casts only — implicit
-// assignment conversions (`char c = x;`) carry no Cast node in the
-// IR (probe-verified) and land with implicit-conversion tracking.
-// Untracked operand ranges stay silent. Integrity 3 (range proof),
-// CWE-197 (Numeric Truncation), impact Medium, engine Symbolic.
-// "trunc" events.
+// A conversion to a signed integer type that loses the value:
+//   - an explicit cast whose operand is certainly outside the type;
+//   - an implicit one (initialization, assignment, return) whose value can
+//     need more bits than the type has, signed or unsigned (`char c = 0xff`
+//     keeps its bits and is not reported).
+// Conversions to unsigned types and bool are defined by the language.
 
 #pragma once
 
-#include "analysis/checker.h"
+#include "checkers/path_checker.h"
 
 namespace kagami::checkers {
 
-class TruncatedConversionChecker final : public analysis::Checker {
+class TruncatedConversionChecker final : public PathChecker {
  public:
   TruncatedConversionChecker();
 
-  const analysis::CheckerMeta& meta() const override { return meta_; }
-
-  std::vector<analysis::Defect> analyzeFunction(const ir::Node& fn,
-                                                analysis::AnalysisBudget& budget) override;
-
- private:
-  analysis::CheckerMeta meta_;
+  void onOperator(engine::Context& context, const engine::OperatorEvent& event) override;
 };
 
 } // namespace kagami::checkers

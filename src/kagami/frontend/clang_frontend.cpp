@@ -1506,6 +1506,13 @@ class Lowering {
       const auto toks = tokensOf(c);
       n->opSpelling = toks.empty() ? "sizeof" : toks.front();
       n->type = lowerType(clang_getCursorType(c));
+      if (n->opSpelling == "sizeof" || n->opSpelling == "_Alignof" || n->opSpelling == "alignof") {
+        if (CXEvalResult result = clang_Cursor_Evaluate(c)) {
+          if (clang_EvalResult_getKind(result) == CXEval_Int)
+            n->sizeValue = clang_EvalResult_getAsLongLong(result);
+          clang_EvalResult_dispose(result);
+        }
+      }
       for (CXCursor child : childrenOf(c))
         lowerUnevaluated(n, child);
       return n;

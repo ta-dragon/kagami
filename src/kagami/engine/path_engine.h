@@ -75,18 +75,28 @@ struct UninitEvent {
   RegionId region = 0;            ///< place read (0: the pointer itself)
 };
 
-/// Binary / unary integer operator, before its result is used.
+/// Binary / unary / ++ / -- operator, or a conversion to another type, before
+/// its result is used.
 struct OperatorEvent {
   const ir::Node* node = nullptr;
   Value lhs, rhs;
+  const ir::Type* convertTo = nullptr; ///< conversion of `lhs` (cast, store, return)
+  const ir::Node* loop = nullptr;      ///< `node` is the condition of this loop
 };
 
-/// Subscript with its base object and index value.
+/// Subscript: the pointer it indexes (an array has decayed) and the index.
 struct IndexEvent {
   const ir::Node* node = nullptr;
-  RegionId base = 0;
+  Value pointer;
   Value index;
-  const ir::Type* baseType = nullptr;
+  bool access = true; ///< false: only the address is taken
+};
+
+/// Call of a named function, before its effects.
+struct CallEvent {
+  const ir::Node* node = nullptr;
+  std::string name;
+  std::vector<Value> args;
 };
 
 /// `+`, `-`, `++`, `--` on a pointer by a non-zero amount, or the address of a
@@ -142,20 +152,26 @@ class Context {
   bool incomplete() const;
   Nullness nullness(const Value& v) const;
   std::optional<midend::IntRange> range(const Value& v) const;
+  /// Only what the path established, not the range of the type.
+  std::optional<midend::IntRange> knownRange(const Value& v) const;
+  std::optional<midend::IntType> intType(const Value& v) const;
+  /// The variable the expression around `node` computes ("" when none).
+  std::string targetName(const ir::Node& node) const;
   const Facts* facts(const Value& v) const;
   const Object* objectAt(RegionId region) const;
   /// "heap1", "res1": stable per allocation site.
   std::string token(RegionId region) const;
 
   struct Report {
-    analysis::Defect defect;           ///< checker, taxonomy, integrity, notes
-    const ir::Node* sink = nullptr;    ///< gives location and sinkAnchor
-    const ir::Node* cause = nullptr;   ///< distinguishes reports at one sink
-    const ir::Node* eventAt = nullptr; ///< place of the last event, if not sink
-    std::string eventKind;             ///< kind of the last event
-    std::string symbol, value;         ///< of the last event
-    RegionId region = 0;               ///< object the trace is about
-    std::vector<int> decls;            ///< variables the trace is about
+    analysis::Defect defect;                   ///< checker, taxonomy, integrity, notes
+    const ir::Node* sink = nullptr;            ///< gives location and sinkAnchor
+    const ir::Node* cause = nullptr;           ///< distinguishes reports at one sink
+    const ir::Node* eventAt = nullptr;         ///< place of the last event, if not sink
+    std::string eventKind;                     ///< kind of the last event
+    std::string symbol, value;                 ///< of the last event
+    RegionId region = 0;                       ///< object the trace is about
+    std::vector<int> decls;                    ///< variables the trace is about
+    std::vector<analysis::DefectEvent> before; ///< events the path does not record
   };
   void report(Report r);
 
@@ -175,6 +191,7 @@ class Hooks {
   virtual void onUninitRead(Context&, const UninitEvent&) {}
   virtual void onOperator(Context&, const OperatorEvent&) {}
   virtual void onIndex(Context&, const IndexEvent&) {}
+  virtual void onCall(Context&, const CallEvent&) {}
   virtual void onLeak(Context&, const LeakEvent&) {}
   virtual void onCondition(Context&, const ConditionSummary&) {}
   virtual void onPointerArith(Context&, const PointerArithEvent&) {}

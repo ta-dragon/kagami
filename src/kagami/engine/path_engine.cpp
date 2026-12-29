@@ -28,6 +28,15 @@ const ir::Node* strip(const ir::Node* n) {
   return n;
 }
 
+bool isPrefix(const ir::Node& unary) {
+  // The leftmost token of the operand: `s->n` is located at `n`.
+  const ir::Node* first = unary.kids.empty() ? nullptr : unary.kids.front();
+  while (first && !first->kids.empty() && first->kids.front() &&
+         first->kids.front()->loc.offset < first->loc.offset)
+    first = first->kids.front();
+  return first && unary.loc.offset < first->loc.offset;
+}
+
 bool isPointerType(const ir::Type* t) { return t && t->isPointer; }
 
 bool isArrayType(const ir::Type* t) {
@@ -306,6 +315,10 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
   if (b.cond && b.branch && b.branch->kind == K::Switch) {
     if (!step())
       return;
+    // Case labels are converted to the promoted type of the selector.
+    const auto selector = midend::intTypeOf(typeOf(b.cond));
+    const midend::IntType label_t =
+        selector ? midend::promoteType(*selector) : midend::IntType{32, true, false};
     for (Out& o : eval(std::move(state), b.cond)) {
       for (const CfgEdge& e : b.succs) {
         if (e.kind != EdgeKind::Case && e.kind != EdgeKind::Default)
@@ -313,10 +326,11 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
         State st = o.state;
         bool feasible = true;
         const auto matches = [&](const ir::Node* label, bool truth) {
-          if (label && label->intValue)
-            feasible =
-                feasible && assume(st, "==", o.value,
-                                   Value::integer(*label->intValue, {32, true, false}), truth);
+          if (label && label->intValue) {
+            const auto bits = static_cast<std::uint64_t>(*label->intValue);
+            const Value want = Value::integer(midend::normalizeInt(bits, label_t), label_t);
+            feasible = feasible && assume(st, "==", o.value, want, truth);
+          }
         };
         if (e.kind == EdgeKind::Case) {
           matches(e.caseStmt, true);
@@ -346,9 +360,12 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
     if (!step())
       return;
     State before = state;
+    const bool loop = b.branch && (b.branch->kind == K::For || b.branch->kind == K::While);
+    loop_ = loop ? b.branch : nullptr;
     Conds outs = condition(std::move(state), b.cond, b.branch);
     if (b.branch && b.branch->kind == K::If && inlineDepth_ == 0)
       logCondition(before, b.cond, b.branch, outs);
+    loop_ = nullptr;
     for (CondOut& c : outs) {
       for (const CfgEdge& e : b.succs) {
         if (e.kind == (c.truth ? EdgeKind::True : EdgeKind::False))
@@ -358,8 +375,15 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
     return;
   }
 
+  // A range-for over a non-empty array runs its body before it can leave.
+  bool first = false;
+  if (b.branch && b.branch->kind == K::ForRange && !state.loops.find(block) &&
+      b.branch->kids.size() >= 2) {
+    const ir::Type* range = typeOf(b.branch->kids[b.branch->kids.size() - 2]);
+    first = isArrayType(range) && range->arraySize && *range->arraySize > 0;
+  }
   for (const CfgEdge& e : b.succs) {
-    if (e.kind != EdgeKind::Exception)
+    if (e.kind != EdgeKind::Exception && !(first && e.cond == "exit"))
       follow(f, block, e, state);
   }
 }
@@ -461,6 +485,12 @@ void Engine::collect(State& st, const std::set<int>* live) {
         (r.kind == RegionKind::Local && (!live || live->count(r.key) || st.escaped(root))))
       markRegion(root);
   }
+  for (const auto& [region, object] : st.objects) {
+    if (object.size) {
+      markValue(object.size->first);
+      markValue(object.size->second);
+    }
+  }
   while (!todo.empty()) {
     const RegionId root = todo.back();
     todo.pop_back();
@@ -477,9 +507,9 @@ void Engine::collect(State& st, const std::set<int>* live) {
   st.reallocs.eraseIf([&](const auto& item) { return !syms.count(item.first); });
 
   const auto observable = [&](const auto& self, SymId s, int depth) -> bool {
+    const SymInfo& info = u_.sym(s);
     if (syms.count(s))
       return true;
-    const SymInfo& info = u_.sym(s);
     if (!info.interned || info.args.empty() || depth > 6)
       return false;
     return std::all_of(info.args.begin(), info.args.end(),
@@ -561,7 +591,8 @@ class Describer {
       return;
     }
     key.put(1 + static_cast<std::uint64_t>(f->nullness));
-    key.put((f->range ? 1u : 0u) | (f->zeroAdmitted ? 2u : 0u) | (f->fromDeref ? 4u : 0u));
+    key.put((f->range ? 1u : 0u) | (f->zeroAdmitted ? 2u : 0u) | (f->fromDeref ? 4u : 0u) |
+            (f->openLow ? 8u : 0u) | (f->openHigh ? 16u : 0u));
     if (f->range) {
       key.put(static_cast<std::uint64_t>(f->range->lo));
       key.put(static_cast<std::uint64_t>(f->range->hi));
@@ -573,6 +604,10 @@ class Describer {
 
   void object(const Object& o) {
     key.put(static_cast<std::uint64_t>(o.status) * 2 + (o.escaped ? 1 : 0));
+    if (o.size) {
+      value(o.size->first);
+      value(o.size->second);
+    }
   }
 
   Key key;

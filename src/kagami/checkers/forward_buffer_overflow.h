@@ -1,49 +1,23 @@
-// src/kagami/checkers/forward_buffer_overflow.h — KGM-BUF-001.
+// src/kagami/checkers/forward_buffer_overflow.h — KGM-BUF-001 FORWARD_BUFFER_OVERFLOW.
 //
-// Spec trace: docs/spec/03-checkers.md (buf category); docs/impl/0003
-// T-31.
-//
-// v0 approach: forward index range analysis (statement-order walk on
-// top of the T-18/T-19 interval lattice):
-//   - Buffer lengths: `int buf[N];` local arrays with a constant
-//     arraySize → length map.
-//   - Index ranges: per-int-symbol IntRange; `i = 0` / `i = expr` /
-//     `i++` / `i--` / compound assigns propagate through rangeAdd /
-//     rangeSub / rangeBinaryOp.
-//   - ForStmt [init, cond, inc, body]: bound extracted from
-//     `i < C` / `i <= C` (C a literal or tracked singleton). In-loop
-//     range: `<` → [lo, C-1], `<=` → [lo, C] — the `i<n` vs `i<=n`
-//     pair this task is named for. Exit range: `<` → [C, C],
-//     `<=` → [C+1, C+1] (saturating).
-//   - ArraySubscript `buf[i]` with a known-length base and a known
-//     index range whose hi >= length → FORWARD_BUFFER_OVERFLOW at
-//     the subscript site (one past the end). First defect per
-//     (buffer, index) pair (dedup).
-//
-// v0 limitations (documented): constant/singleton bounds only (a
-// parameter bound is untracked); increments assumed ±1 (i += 2 is
-// imprecise); while loops not handled; break/continue do not refine
-// exit ranges; globals not tracked (function-scope maps). Integrity
-// 3 (constant-driven ranges), CWE-787, impact High. "assign"/"bound"/
-// "overflow" events.
+// A read or write that can end past the object: subscripts, `*(p + n)` and
+// library calls with a known count, on arrays, string literals and heap blocks
+// of known size. The index or offset needs evidence (a constant or a
+// condition); see path_values.h.
 
 #pragma once
 
-#include "analysis/checker.h"
+#include "checkers/path_checker.h"
 
 namespace kagami::checkers {
 
-class ForwardBufferOverflowChecker final : public analysis::Checker {
+class ForwardBufferOverflowChecker final : public PathChecker {
  public:
   ForwardBufferOverflowChecker();
 
-  const analysis::CheckerMeta& meta() const override { return meta_; }
-
-  std::vector<analysis::Defect> analyzeFunction(const ir::Node& fn,
-                                                analysis::AnalysisBudget& budget) override;
-
- private:
-  analysis::CheckerMeta meta_;
+  void onIndex(engine::Context& context, const engine::IndexEvent& event) override;
+  void onDeref(engine::Context& context, const engine::DerefEvent& event) override;
+  void onCall(engine::Context& context, const engine::CallEvent& event) override;
 };
 
 } // namespace kagami::checkers

@@ -193,7 +193,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-79a | T-79 の残り: 探索が上限で打ち切られた関数の情報を DB に保存し、`report` でも表示する | `tests/review/r01_test.cpp` | T-79,T-83 | [x] |
 | T-80 | R07,R08,R09: NULL_RETURNS・NULL_ARITH・RESOURCE_LEAK を共通エンジンへ移す。解析が不完全な TU では「常に真/偽」を報告しない | `tests/review/r07_test.cpp`、`tests/review/r08_test.cpp`、`tests/review/r09_test.cpp` | T-79 | [x] |
 | T-80a | R11: UNINIT_SCALAR・UNINIT_MEMBER・UNINIT_PTR を共通エンジンへ移す | `tests/review/r11_test.cpp` | T-79 | [x] |
-| T-80b | R10 の残り: 整数系・バッファ系・COMPARE_BEFORE_ASSIGN を共通エンジンへ移し、名前をキーにした状態をなくす | `tests/review/r10_test.cpp` | T-79 | [ ] |
+| T-80b | R10 の残り: 整数系・バッファ系・COMPARE_BEFORE_ASSIGN を共通エンジンへ移し、名前をキーにした状態をなくす | `tests/review/r10_test.cpp` | T-79 | [x] |
 | T-81 | R15: システムヘッダ・重複・位置 | `tests/review/r15_test.cpp` | T-74,T-75 | [x] |
 | T-82 | R22: ビルド情報の取り込み | `tests/review/r22_test.cpp` | T-75,T-76 | [x] |
 | T-83 | R01: analyze 結果の保存と E2E(R05 の残り: TU の状態を保存し、失敗 TU の既存 defect を fixed にしない) | `tests/review/r01_test.cpp` | T-75,T-76 | [x] |

@@ -1,7 +1,7 @@
 // docs/review/0001 R04 — frontend drops child expressions/statements.
 #include "review/support.h"
 
-#include "midend/int_walk.h"
+#include "midend/int_type.h"
 
 KAGAMI_REVIEW_CASES(
     R04,
@@ -185,10 +185,14 @@ TEST(R04Macro, MacroConstantsFoldInRanges) {
   Parsed p("#include <limits.h>\nvoid f(void){ int a = INT_MAX - 1; }\n");
   const ir::Node* n = p.init("a");
   ASSERT_TRUE(n);
-  const auto r = midend::evalInt(*n, {});
+  ASSERT_EQ(n->kids.size(), 2u);
+  const ir::Node* lhs = ir::stripWrappers(n->kids[0]);
+  const ir::Node* rhs = ir::stripWrappers(n->kids[1]);
+  ASSERT_TRUE(lhs->intValue && rhs->intValue);
+  const midend::IntType type{32, true, false};
+  const auto r = midend::foldBinary(n->opSpelling, *lhs->intValue, type, *rhs->intValue, type);
   ASSERT_TRUE(r.value);
-  EXPECT_EQ(r.value->range.lo, 2147483646);
-  EXPECT_EQ(r.value->range.hi, 2147483646);
+  EXPECT_EQ(*r.value, 2147483646);
 }
 
 TEST(R04Macro, TrueLoopHasNoExitEdge) {
