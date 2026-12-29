@@ -6,6 +6,8 @@
 
 #include "analysis/driver.h"
 
+#include "analysis/anchor.h"
+
 #include "core/path.h"
 #include "ir/ir_dump.h" // collectFunctions
 
@@ -13,7 +15,6 @@
 #include <cctype>
 #include <filesystem>
 #include <map>
-#include <regex>
 #include <set>
 #include <string>
 
@@ -30,13 +31,6 @@ namespace {
 std::string relativeToRoot(const std::string& file, const std::string& root) {
   return file.empty() ? ""
                       : core::projectRelative(file, core::absolutePath(root.empty() ? "." : root));
-}
-
-/// Anonymous type spellings embed "at <path>:<line>:<col>"; drop the position.
-std::string withoutPositions(const std::string& s) {
-  static const std::regex pattern(
-      R"(\((unnamed|anonymous|lambda)( [a-z]+)? at .*?:[0-9]+:[0-9]+\))");
-  return s.find(" at ") == std::string::npos ? s : std::regex_replace(s, pattern, "($1)");
 }
 
 /// Qualified name + function type + parameter types for every function node.
@@ -62,73 +56,6 @@ void collectSignatures(const ir::Node& n, const std::string& scope,
   for (const ir::Node* k : n.kids) {
     if (k)
       collectSignatures(*k, inner, out);
-  }
-}
-
-bool isWrapper(const ir::Node& n) {
-  return (n.kind == ir::Node::Kind::ParenExpr || n.kind == ir::Node::Kind::Unexposed) &&
-         n.kids.size() == 1 && n.kids.front();
-}
-
-/// Position-free structural text of a subtree.
-void renderExpr(const ir::Node& n, std::string& out) {
-  if (isWrapper(n)) {
-    renderExpr(*n.kids.front(), out);
-    return;
-  }
-  out += '(';
-  out += n.kindName();
-  if (!n.name.empty())
-    out += " " + withoutPositions(n.name);
-  if (!n.opSpelling.empty())
-    out += " " + n.opSpelling;
-  if (n.intValue)
-    out += " " + std::to_string(*n.intValue);
-  if (n.floatValue)
-    out += " " + std::to_string(*n.floatValue);
-  if (!n.stringValue.empty())
-    out += " " + std::to_string(n.stringValue.size()) + ":" + n.stringValue;
-  if (n.kind == ir::Node::Kind::Cast && n.type)
-    out += " " + withoutPositions(ir::typeToString(n.type));
-  for (const ir::Node* k : n.kids) {
-    if (k)
-      renderExpr(*k, out);
-  }
-  out += ')';
-}
-
-/// The sink's own text: statements with bodies are reduced to their head.
-std::string renderSink(const ir::Node& n) {
-  using K = ir::Node::Kind;
-  std::string out;
-  switch (n.kind) {
-  case K::Function:
-  case K::Var:
-    return std::string("(") + n.kindName() + " " + n.name + ")";
-  case K::Compound:
-  case K::If:
-  case K::While:
-  case K::DoWhile:
-  case K::For:
-  case K::Switch:
-    out = std::string("(") + n.kindName();
-    if (!n.kids.empty() && n.kids.front())
-      renderExpr(*n.kids.front(), out);
-    return out + ")";
-  default:
-    renderExpr(n, out);
-    return out;
-  }
-}
-
-void collectNames(const ir::Node& n, std::set<std::string>& out) {
-  if ((n.kind == ir::Node::Kind::DeclRef || n.kind == ir::Node::Kind::MemberRef ||
-       n.kind == ir::Node::Kind::Var) &&
-      !n.name.empty())
-    out.insert(n.name);
-  for (const ir::Node* k : n.kids) {
-    if (k)
-      collectNames(*k, out);
   }
 }
 
@@ -223,8 +150,10 @@ class Anchorer {
       : tu_(tu), fns_(fns), root_(std::move(root)) {}
 
   void anchor(Defect& d) {
-    if (!d.sinkAnchor.empty())
-      return;                  // the checker supplied anchor and causal events itself
+    // The path engine supplies anchor and causal events itself.
+    const bool anchored = !d.sinkAnchor.empty();
+    if (anchored && !d.functionSignature.empty())
+      return;
     if (signatures_.empty()) { // only when there is something to anchor
       if (root_.empty())
         root_ = core::fromFsPath(core::toFsPath(core::absolutePath(tu_.file)).parent_path());
@@ -238,27 +167,20 @@ class Anchorer {
     if (d.definitionFile.empty())
       d.definitionFile = relativeToRoot(fn ? fn->loc.file : d.location.file, root_);
 
+    if (anchored)
+      return;
+
     Sink exact, line;
     if (fn)
       findSink(*fn, nullptr, d.location, exact, line);
     const Sink& sink = exact.node ? exact : line;
     std::set<std::string> names;
-    std::string variable;
     if (sink.node) {
-      d.sinkAnchor = renderSink(*sink.node);
-      collectNames(*sink.node, names);
-      if (sink.target) {
-        std::set<std::string> targets;
-        if (sink.target->kind == ir::Node::Kind::Var)
-          targets.insert(sink.target->name);
-        else if (!sink.target->kids.empty() && sink.target->kids.front())
-          collectNames(*sink.target->kids.front(), targets);
-        for (const std::string& t : targets)
-          variable += t + ",";
-        names.insert(targets.begin(), targets.end());
-      }
+      d.sinkAnchor = sinkAnchorOf(*sink.node, sink.target);
+      names = sinkSymbols(*sink.node, sink.target);
+    } else {
+      d.sinkAnchor = "->";
     }
-    d.sinkAnchor += "->" + variable;
     d.events = causalEvents(d, std::move(names));
   }
 

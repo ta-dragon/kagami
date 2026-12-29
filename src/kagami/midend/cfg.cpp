@@ -505,6 +505,7 @@ class Builder {
     const unsigned pre = range ? emit(cur, range) : open(cur);
     const unsigned h = newBlock("range.cond");
     edge(pre, h, "", locOf(range));
+    setCondition(h, nullptr, s);
 
     unsigned bodyB = newBlock("range.body");
     edge(h, bodyB, "range", {});

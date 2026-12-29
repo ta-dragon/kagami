@@ -1,0 +1,859 @@
+// src/kagami/engine/semantics.cpp — values, facts and memory of one path.
+
+#include "engine/engine_impl.h"
+
+#include <climits>
+
+namespace kagami::engine {
+
+using midend::IntRange;
+using midend::IntType;
+using midend::TypedRange;
+
+// ---------------------------------------------------------------------------
+// Universe
+// ---------------------------------------------------------------------------
+
+Universe::Universe() {
+  regions_.push_back({}); // 0: unknown
+  syms_.push_back({});    // 0: unused
+}
+
+RegionId Universe::region(RegionKind kind, RegionId parent, int key, long long index) {
+  const auto id = static_cast<RegionId>(regions_.size());
+  const auto [it, added] =
+      regionIds_.emplace(std::make_tuple(static_cast<int>(kind), parent, key, index), id);
+  if (!added)
+    return it->second;
+  Region r;
+  r.kind = kind;
+  r.parent = parent;
+  r.root = parent ? regions_[parent].root : id;
+  r.key = key;
+  r.index = index;
+  r.weak = (kind == RegionKind::Element && index < 0) || (parent && regions_[parent].weak);
+  regions_.push_back(r);
+  return id;
+}
+
+bool Universe::within(RegionId r, RegionId ancestor) const {
+  for (; r; r = regions_[r].parent) {
+    if (r == ancestor)
+      return true;
+  }
+  return false;
+}
+
+SymId Universe::newSym(SymInfo info) {
+  syms_.push_back(std::move(info));
+  return static_cast<SymId>(syms_.size() - 1);
+}
+
+SymId Universe::intern(const std::string& op, const std::vector<Value>& args,
+                       std::optional<IntType> type) {
+  std::string key = op;
+  for (const Value& v : args) {
+    key += '|';
+    key += std::to_string(static_cast<int>(v.kind)) + ":" + std::to_string(v.id) + ":" +
+           std::to_string(v.bits);
+  }
+  if (type)
+    key += "#" + std::to_string(type->width) + (type->isSigned ? "s" : "u");
+  const auto it = interned_.find(key);
+  if (it != interned_.end())
+    return it->second;
+  SymInfo info;
+  info.op = op;
+  info.args = args;
+  info.type = type;
+  const SymId s = newSym(std::move(info));
+  interned_[key] = s;
+  return s;
+}
+
+RegionId Universe::pointeeOf(SymId s) {
+  if (!syms_[s].region)
+    syms_[s].region = region(RegionKind::Pointee, 0, static_cast<int>(s));
+  return syms_[s].region;
+}
+
+// ---------------------------------------------------------------------------
+// Reading values
+// ---------------------------------------------------------------------------
+
+Value Engine::fresh(const std::string& name, const ir::Type* type) {
+  SymInfo info;
+  info.op = name;
+  info.type = midend::intTypeOf(type);
+  info.pointer = isPointerType(type);
+  return Value::sym(u_.newSym(std::move(info)));
+}
+
+bool Engine::isPointerValue(const Value& v) const {
+  return v.kind == Value::Kind::Null || v.kind == Value::Kind::Addr ||
+         (v.isSym() && u_.sym(v.id).pointer);
+}
+
+std::optional<IntType> Engine::intTypeOfValue(const Value& v) const {
+  if (v.kind == Value::Kind::Int)
+    return v.type;
+  if (v.isSym())
+    return u_.sym(v.id).type;
+  return std::nullopt;
+}
+
+Nullness Engine::nullness(const State& st, const Value& v) const {
+  switch (v.kind) {
+  case Value::Kind::Null:
+    return Nullness::Null;
+  case Value::Kind::Addr:
+    return Nullness::NonNull;
+  case Value::Kind::Int:
+    return v.bits == 0 ? Nullness::Null : Nullness::NonNull;
+  case Value::Kind::Sym:
+    if (const Facts* f = st.facts.find(v.id)) {
+      if (f->nullness != Nullness::Unknown)
+        return f->nullness;
+      if (f->range && f->range->lo == 0 && f->range->hi == 0)
+        return Nullness::Null;
+      if (f->range && !f->range->contains(0))
+        return Nullness::NonNull;
+      if (contains(f->excluded, 0LL))
+        return Nullness::NonNull;
+    }
+    return Nullness::Unknown;
+  default:
+    return Nullness::Unknown;
+  }
+}
+
+/// A range this path established, as opposed to the range of the type.
+std::optional<IntRange> Engine::knownRange(const State& st, const Value& v) const {
+  if (v.kind == Value::Kind::Int) {
+    if (!v.type.isSigned && v.type.width >= 64 && v.bits < 0)
+      return std::nullopt; // above LLONG_MAX
+    return midend::rangeOf(v.bits);
+  }
+  if (v.isSym()) {
+    if (const Facts* f = st.facts.find(v.id))
+      return f->range;
+  }
+  return std::nullopt;
+}
+
+std::optional<IntRange> Engine::range(const State& st, const Value& v) const {
+  if (auto r = knownRange(st, v))
+    return r;
+  if (v.isSym() && u_.sym(v.id).type) {
+    IntRange r = midend::typeRange(*u_.sym(v.id).type);
+    if (const Facts* f = st.facts.find(v.id)) {
+      for (bool again = true; again && r.lo < r.hi;) {
+        again = false;
+        if (contains(f->excluded, r.lo)) {
+          ++r.lo;
+          again = true;
+        }
+        if (contains(f->excluded, r.hi)) {
+          --r.hi;
+          again = true;
+        }
+      }
+    }
+    return r;
+  }
+  return std::nullopt;
+}
+
+RegionId Engine::targetOf(const Value& v) {
+  if (v.kind == Value::Kind::Addr)
+    return v.id;
+  if (v.isSym())
+    return u_.pointeeOf(v.id);
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Conversions and arithmetic
+// ---------------------------------------------------------------------------
+
+Value Engine::convert(State& st, Value v, const ir::Type* type) {
+  if (!type)
+    return v;
+  if (isPointerType(type)) {
+    if (v.kind == Value::Kind::Int)
+      return v.bits == 0 ? Value::null() : fresh("(int→pointer)", type);
+    return v;
+  }
+  if (isFloatType(type))
+    return v.kind == Value::Kind::Sym || v.kind == Value::Kind::Int ? fresh("(double)", type) : v;
+  const auto t = midend::intTypeOf(type);
+  if (!t)
+    return v;
+  if (v.kind == Value::Kind::Int) {
+    if (t->isBool)
+      return Value::integer(v.bits != 0, *t);
+    return Value::integer(midend::normalizeInt(static_cast<std::uint64_t>(v.bits), *t), *t);
+  }
+  if (!v.isSym() || u_.sym(v.id).pointer)
+    return v;
+  const auto from = u_.sym(v.id).type;
+  if (!from || *from == *t)
+    return v;
+  const auto r = range(st, v);
+  if (r && midend::fitsType(*r, *t))
+    return v; // value preserved: keep the identity
+  const Value out = Value::sym(u_.intern("cast" + std::to_string(t->width) +
+                                             (t->isSigned ? "s" : "u") + (t->isBool ? "b" : ""),
+                                         {v}, *t));
+  return out;
+}
+
+Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const Value& b,
+                         const ir::Type* type) {
+  const bool additive = op == "+" || op == "-";
+  if (additive && (isPointerType(type) || isArrayType(type))) {
+    const Value& p = isPointerValue(a) ? a : b;
+    const Value& n = isPointerValue(a) ? b : a;
+    if (n.kind == Value::Kind::Int && n.bits == 0)
+      return p;
+    SymInfo info;
+    info.op = op;
+    info.args = {a, b};
+    info.pointer = true;
+    RegionId target = nullness(st, p) == Nullness::Null ? 0 : targetOf(p);
+    if (target) {
+      const Region r = u_.get(target);
+      if (r.kind == RegionKind::Element && r.index >= 0 && n.kind == Value::Kind::Int) {
+        const long long at = r.index + (op == "+" ? n.bits : -n.bits);
+        if (at >= 0)
+          return Value::address(u_.region(RegionKind::Element, r.parent, 0, at));
+      }
+      info.region = u_.region(RegionKind::Element, r.root, 0, -1);
+    }
+    const bool nonNull = nullness(st, p) == Nullness::NonNull;
+    const SymId s = u_.newSym(std::move(info));
+    if (nonNull)
+      st.facts[s].nullness = Nullness::NonNull;
+    return Value::sym(s);
+  }
+
+  const auto t = midend::intTypeOf(type);
+  const auto ta = intTypeOfValue(a), tb = intTypeOfValue(b);
+  if (a.kind == Value::Kind::Int && b.kind == Value::Kind::Int) {
+    const auto f = midend::foldBinary(op, a.bits, a.type, b.bits, b.type);
+    if (f.value)
+      return Value::integer(*f.value, f.type);
+  }
+  const Value out = Value::sym(u_.intern(op, {a, b}, t));
+  if (ta && tb) {
+    std::optional<TypedRange> ra, rb;
+    if (auto r = knownRange(st, a))
+      ra = TypedRange{*ta, *r};
+    if (auto r = knownRange(st, b))
+      rb = TypedRange{*tb, *r};
+    if (ra && rb) {
+      const auto result = midend::binaryRange(op, ra, rb);
+      if (result.value && !result.overflow)
+        st.facts[out.id].range = result.value->range;
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Comparisons
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct Pair {
+  IntRange a, b;
+  bool aDirect = false, bDirect = false; ///< conversion did not change the value
+};
+
+CmpOp baseOp(const std::string& op) {
+  if (op == "==" || op == "!=")
+    return CmpOp::Eq;
+  return op == "<" || op == ">" ? CmpOp::Lt : CmpOp::Le;
+}
+
+} // namespace
+
+std::optional<bool> Engine::decide(const State& st, CmpOp op, const Value& a, const Value& b,
+                                   int depth) const {
+  if (a.kind == Value::Kind::Int && b.kind == Value::Kind::Int) {
+    // Exact, also above LLONG_MAX where ranges cannot express the value.
+    const char* spelled = op == CmpOp::Eq ? "==" : op == CmpOp::Lt ? "<" : "<=";
+    const auto f = midend::foldBinary(spelled, a.bits, a.type, b.bits, b.type);
+    if (f.value)
+      return *f.value != 0;
+  }
+  if (a.kind == b.kind && a.id == b.id && a.bits == b.bits && a.kind != Value::Kind::Uninit &&
+      a.kind != Value::Kind::Aggregate)
+    return op != CmpOp::Lt;
+  for (const Relation& r : st.relations) {
+    if (r.op == static_cast<int>(op) && r.a.kind == a.kind && r.a.id == a.id &&
+        r.a.bits == a.bits && r.b.kind == b.kind && r.b.id == b.id && r.b.bits == b.bits)
+      return r.truth;
+  }
+  if (isPointerValue(a) || isPointerValue(b)) {
+    if (op != CmpOp::Eq)
+      return std::nullopt;
+    const Nullness na = nullness(st, a), nb = nullness(st, b);
+    if (na == Nullness::Null && nb == Nullness::Null)
+      return true;
+    if ((na == Nullness::Null && nb == Nullness::NonNull) ||
+        (nb == Nullness::Null && na == Nullness::NonNull))
+      return false;
+    if (a.kind == Value::Kind::Addr && b.kind == Value::Kind::Addr) {
+      const auto named = [&](RegionId r) {
+        const RegionKind k = u_.rootKind(r);
+        return k == RegionKind::Local || k == RegionKind::Global || k == RegionKind::Heap;
+      };
+      if (named(a.id) && named(b.id) && u_.rootOf(a.id) != u_.rootOf(b.id))
+        return false;
+    }
+    return std::nullopt;
+  }
+  const auto ta = intTypeOfValue(a), tb = intTypeOfValue(b);
+  if (!ta || !tb)
+    return std::nullopt;
+  const IntType ct = midend::commonType(*ta, *tb);
+  const auto ra = range(st, a), rb = range(st, b);
+  if (!ra || !rb)
+    return std::nullopt;
+  const auto ca = midend::convertRange({*ta, *ra}, ct), cb = midend::convertRange({*tb, *rb}, ct);
+  if (!ca || !cb)
+    return std::nullopt;
+  const IntRange x = ca->range, y = cb->range;
+  switch (op) {
+  case CmpOp::Eq: {
+    if (x.hi < y.lo || y.hi < x.lo)
+      return false;
+    if (x.lo == x.hi && y.lo == y.hi && x.lo == y.lo)
+      return true;
+    const auto excluded = [&](const Value& v, const IntRange& other) {
+      const Facts* f = v.isSym() ? st.facts.find(v.id) : nullptr;
+      return f && other.lo == other.hi && contains(f->excluded, other.lo);
+    };
+    if (excluded(a, y) || excluded(b, x))
+      return false;
+    break;
+  }
+  case CmpOp::Lt:
+    if (x.hi < y.lo)
+      return true;
+    if (x.lo >= y.hi)
+      return false;
+    break;
+  case CmpOp::Le:
+    if (x.hi <= y.lo)
+      return true;
+    if (x.lo > y.hi)
+      return false;
+    break;
+  }
+  return std::nullopt;
+}
+
+Value Engine::zeroFor(const Value& v) const {
+  if (isPointerValue(v))
+    return Value::null();
+  return Value::integer(0, IntType{32, true, false});
+}
+
+std::optional<bool> Engine::decideTruth(const State& st, const Value& v, int depth) const {
+  switch (v.kind) {
+  case Value::Kind::Null:
+    return false;
+  case Value::Kind::Addr:
+    return true;
+  case Value::Kind::Int:
+    return v.bits != 0;
+  case Value::Kind::Sym:
+    break;
+  default:
+    return std::nullopt;
+  }
+  const Nullness n = nullness(st, v);
+  if (n != Nullness::Unknown)
+    return n == Nullness::NonNull;
+  const SymInfo& info = u_.sym(v.id);
+  if (depth < 4 && info.args.size() == 1 && info.op == "!") {
+    if (auto inner = decideTruth(st, info.args[0], depth + 1))
+      return !*inner;
+  }
+  if (depth < 4 && info.args.size() == 2 && isComparisonOp(info.op)) {
+    Value a = info.args[0], b = info.args[1];
+    if (info.op == ">" || info.op == ">=")
+      std::swap(a, b);
+    if (auto r = decide(st, baseOp(info.op), a, b, depth + 1))
+      return info.op == "!=" ? !*r : *r;
+  }
+  if (auto r = decide(st, CmpOp::Eq, v, zeroFor(v), depth + 1))
+    return !*r;
+  return std::nullopt;
+}
+
+bool Engine::setNull(State& st, const Value& v) {
+  if (!v.isSym())
+    return nullness(st, v) != Nullness::NonNull;
+  if (nullness(st, v) == Nullness::NonNull)
+    return false;
+  Facts& f = st.facts[v.id];
+  f.nullness = Nullness::Null;
+  if (!u_.sym(v.id).pointer)
+    f.range = midend::rangeOf(0);
+  // A failed allocation never existed; a failed realloc leaves the old block.
+  const SymInfo& info = u_.sym(v.id);
+  if (info.op == "alloc" && info.region) {
+    if (Object* o = st.objects.find(info.region))
+      o->status = Object::Status::None;
+  }
+  if (const PendingRealloc* p = st.reallocs.find(v.id)) {
+    st.objects[p->old] = p->before;
+    st.reallocs.erase(v.id);
+  }
+  return true;
+}
+
+bool Engine::setNonNull(State& st, const Value& v) {
+  if (!v.isSym())
+    return nullness(st, v) != Nullness::Null;
+  if (nullness(st, v) == Nullness::Null)
+    return false;
+  Facts& f = st.facts[v.id];
+  f.nullness = Nullness::NonNull;
+  if (!u_.sym(v.id).pointer)
+    insertSorted(f.excluded, 0LL);
+  st.reallocs.erase(v.id);
+  return true;
+}
+
+/// Narrow a symbol to [lo, hi]; false when nothing remains.
+bool Engine::restrict(State& st, const Value& v, long long lo, long long hi, bool zeroCheck) {
+  const auto current = range(st, v);
+  if (!current)
+    return true;
+  IntRange r = *current;
+  r.lo = std::max(r.lo, lo);
+  r.hi = std::min(r.hi, hi);
+  if (r.lo > r.hi)
+    return false;
+  if (!v.isSym())
+    return true;
+  Facts& f = st.facts[v.id];
+  while (r.lo < r.hi && contains(f.excluded, r.lo))
+    ++r.lo;
+  while (r.lo < r.hi && contains(f.excluded, r.hi))
+    --r.hi;
+  if (r.lo == r.hi && contains(f.excluded, r.lo))
+    return false;
+  if (!(r == *current) || f.range) {
+    f.range = r;
+    if (zeroCheck && r.contains(0) && !contains(f.excluded, 0LL))
+      f.zeroAdmitted = true;
+  }
+  return true;
+}
+
+bool Engine::exclude(State& st, const Value& v, long long c) {
+  if (!v.isSym())
+    return true;
+  Facts& f = st.facts[v.id];
+  insertSorted(f.excluded, c);
+  if (!f.range)
+    return true;
+  IntRange r = *f.range;
+  if (r.lo == r.hi && r.lo == c)
+    return false;
+  if (r.lo == c)
+    ++r.lo;
+  else if (r.hi == c)
+    --r.hi;
+  f.range = r;
+  return true;
+}
+
+/// Record `a op b == truth` (decide() returned nothing).
+bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, bool truth) {
+  if (isPointerValue(a) || isPointerValue(b)) {
+    if (op != CmpOp::Eq)
+      return true;
+    const Nullness na = nullness(st, a), nb = nullness(st, b);
+    if (na == Nullness::Null)
+      return truth ? setNull(st, b) : setNonNull(st, b);
+    if (nb == Nullness::Null)
+      return truth ? setNull(st, a) : setNonNull(st, a);
+    if (truth && na == Nullness::NonNull && !setNonNull(st, b))
+      return false;
+    if (truth && nb == Nullness::NonNull && !setNonNull(st, a))
+      return false;
+    st.relations.push_back({static_cast<int>(op), a, b, truth});
+    return true;
+  }
+
+  const auto ta = intTypeOfValue(a), tb = intTypeOfValue(b);
+  const auto ra = range(st, a), rb = range(st, b);
+  if (ta && tb && ra && rb) {
+    const IntType ct = midend::commonType(*ta, *tb);
+    const auto ca = midend::convertRange({*ta, *ra}, ct), cb = midend::convertRange({*tb, *rb}, ct);
+    if (ca && cb) {
+      const bool aDirect = a.isSym() && ca->range == *ra;
+      const bool bDirect = b.isSym() && cb->range == *rb;
+      const IntRange x = ca->range, y = cb->range;
+      const auto nearZero = [](const IntRange& r) {
+        return r.lo == r.hi && r.lo >= -1 && r.lo <= 1;
+      };
+      bool refined = false, ok = true;
+      const auto narrow = [&](const Value& v, long long lo, long long hi, bool zeroCheck) {
+        refined = true;
+        ok = ok&& restrict(st, v, lo, hi, zeroCheck);
+      };
+      switch (op) {
+      case CmpOp::Eq:
+        if (truth) {
+          if (aDirect)
+            narrow(a, y.lo, y.hi, nearZero(y));
+          if (bDirect)
+            narrow(b, x.lo, x.hi, nearZero(x));
+        } else {
+          if (aDirect && y.lo == y.hi) {
+            refined = true;
+            ok = ok && exclude(st, a, y.lo);
+          }
+          if (bDirect && x.lo == x.hi) {
+            refined = true;
+            ok = ok && exclude(st, b, x.lo);
+          }
+        }
+        break;
+      case CmpOp::Lt:
+      case CmpOp::Le: {
+        const long long strict = (op == CmpOp::Lt) == truth ? 1 : 0;
+        if (truth) { // a < b, a <= b
+          if (aDirect && y.hi != LLONG_MIN)
+            narrow(a, LLONG_MIN, y.hi - strict, nearZero(y));
+          if (bDirect && x.lo != LLONG_MAX)
+            narrow(b, x.lo + strict, LLONG_MAX, nearZero(x));
+        } else { // a >= b, a > b
+          if (aDirect && y.lo != LLONG_MAX)
+            narrow(a, y.lo + strict, LLONG_MAX, nearZero(y));
+          if (bDirect && x.hi != LLONG_MIN)
+            narrow(b, LLONG_MIN, x.hi - strict, nearZero(x));
+        }
+        break;
+      }
+      }
+      if (!ok)
+        return false;
+      if (refined && (a.kind == Value::Kind::Int || b.kind == Value::Kind::Int))
+        return true;
+    }
+  }
+  st.relations.push_back({static_cast<int>(op), a, b, truth});
+  return true;
+}
+
+bool Engine::assume(State& st, const std::string& op, const Value& a, const Value& b, bool truth) {
+  Value x = a, y = b;
+  if (op == ">" || op == ">=")
+    std::swap(x, y);
+  const CmpOp base = baseOp(op);
+  const bool wanted = op == "!=" ? !truth : truth;
+  if (auto known = decide(st, base, x, y))
+    return *known == wanted;
+  return assumeBase(st, base, x, y, wanted);
+}
+
+bool Engine::assumeTruth(State& st, const Value& v, bool truth) {
+  if (auto known = decideTruth(st, v))
+    return *known == truth;
+  if (!v.isSym())
+    return true;
+  const SymInfo info = u_.sym(v.id);
+  if (info.args.size() == 1 && info.op == "!")
+    return assumeTruth(st, info.args[0], !truth) && (truth ? setNonNull(st, v) : setNull(st, v));
+  if (info.args.size() == 2 && isComparisonOp(info.op)) {
+    if (!assume(st, info.op, info.args[0], info.args[1], truth))
+      return false;
+    return truth ? setNonNull(st, v) : setNull(st, v);
+  }
+  return truth ? setNonNull(st, v) : setNull(st, v);
+}
+
+// ---------------------------------------------------------------------------
+// Memory
+// ---------------------------------------------------------------------------
+
+bool Engine::isPrivate(const State& st, RegionId region) const {
+  const RegionKind k = u_.rootKind(region);
+  return (k == RegionKind::Local || k == RegionKind::Heap) && !st.escaped(u_.rootOf(region));
+}
+
+Value Engine::load(State& st, const Place& p, const ir::Node* at) {
+  if (p.decl >= 0)
+    eraseValue(st.fresh, p.decl);
+  if (isArrayType(p.type)) {
+    if (!p.region)
+      return fresh(p.name, p.type);
+    return Value::address(u_.region(RegionKind::Element, p.region, 0, 0));
+  }
+  if (!p.region)
+    return fresh(p.name, p.type);
+  if (isRecordType(p.type)) {
+    Value v;
+    v.kind = Value::Kind::Aggregate;
+    v.id = p.region;
+    return v;
+  }
+  const bool uninitialised = std::any_of(st.uninit.begin(), st.uninit.end(),
+                                         [&](RegionId r) { return u_.within(p.region, r); });
+  if (!u_.get(p.region).weak) {
+    if (const Value* v = st.store.find(p.region)) {
+      if (v->kind != Value::Kind::Uninit)
+        return *v;
+    } else if (!uninitialised) {
+      const Value v = fresh(p.name, p.type);
+      st.store[p.region] = v;
+      return v;
+    }
+  } else if (!uninitialised) {
+    return fresh(p.name, p.type);
+  }
+  emit(st, &Hooks::onUninitRead, UninitEvent{at, p.name, p.refs});
+  std::string name = p.name;
+  const Region r = u_.get(p.region);
+  if (r.kind == RegionKind::Field) {
+    // "(heap1.w)" reads better than the expression in the executor view.
+    const auto object = tokens_.find(r.parent);
+    const auto field = fields_.find(r.key);
+    if (object != tokens_.end() && field != fields_.end())
+      name = "(" + object->second + "." + field->second + ")";
+  }
+  const Value v = fresh(name, p.type);
+  if (!u_.get(p.region).weak)
+    st.store[p.region] = v; // reported once per path
+  return v;
+}
+
+void Engine::escapeRegion(State& st, RegionId region) {
+  if (!region)
+    return;
+  const RegionId root = u_.rootOf(region);
+  Object& o = st.objects[root];
+  if (o.escaped)
+    return;
+  o.escaped = true;
+  std::erase_if(st.uninit, [&](RegionId r) { return u_.rootOf(r) == root; });
+  std::vector<Value> inside;
+  for (const auto& [r, v] : st.store) {
+    if (u_.rootOf(r) == root)
+      inside.push_back(v);
+  }
+  for (const Value& v : inside)
+    escape(st, v);
+}
+
+/// Code outside this function can now reach what `v` refers to.
+void Engine::escape(State& st, const Value& v) {
+  switch (v.kind) {
+  case Value::Kind::Addr:
+  case Value::Kind::Aggregate:
+    escapeRegion(st, v.id);
+    break;
+  case Value::Kind::Sym: {
+    const SymInfo info = u_.sym(v.id);
+    escapeRegion(st, info.region);
+    for (const Value& a : info.args)
+      escape(st, a);
+    break;
+  }
+  default:
+    break;
+  }
+}
+
+/// Unknown code ran or an unknown address was written.
+void Engine::clobber(State& st) {
+  st.store.eraseIf([&](const auto& item) { return !isPrivate(st, item.first); });
+}
+
+void Engine::havoc(State& st, RegionId region) {
+  st.store.eraseIf([&](const auto& item) { return u_.within(item.first, region); });
+  std::erase_if(st.uninit,
+                [&](RegionId r) { return u_.within(r, region) || u_.within(region, r); });
+}
+
+/// `region` is about to be written: only what is inside it changes.
+void Engine::overwrite(State& st, RegionId region) {
+  st.store.eraseIf([&](const auto& item) { return u_.within(item.first, region); });
+  std::erase_if(st.uninit, [&](RegionId r) { return u_.within(r, region); });
+}
+
+void Engine::store(State& st, const Place& p, Value v) {
+  v = convert(st, v, p.type);
+  if (!p.region) {
+    escape(st, v);
+    clobber(st);
+    return;
+  }
+  const Region target = u_.get(p.region);
+  if (!isPrivate(st, p.region)) {
+    escape(st, v);
+    // A write through an unknown pointer or to a global may alias other
+    // objects reachable from outside.
+    if (target.kind != RegionKind::Local && u_.rootKind(p.region) != RegionKind::This) {
+      st.store.eraseIf([&](const auto& item) {
+        const Region& r = u_.get(item.first);
+        if (item.first == p.region || r.root == target.root || isPrivate(st, item.first))
+          return false;
+        if (target.kind == RegionKind::Field)
+          return r.kind == RegionKind::Field && r.key == target.key;
+        if (r.kind == RegionKind::Field)
+          return false;
+        return u_.rootKind(item.first) == RegionKind::Pointee ||
+               u_.rootKind(p.region) == RegionKind::Pointee;
+      });
+    }
+  }
+  if (target.weak) {
+    havoc(st, target.parent);
+    escape(st, v); // the element keeps it; where is unknown
+    return;
+  }
+  if (v.kind == Value::Kind::Aggregate) {
+    if (v.id == p.region)
+      return;
+    std::vector<std::pair<std::vector<RegionId>, Value>> copy;
+    for (const auto& [r, value] : st.store) {
+      if (!u_.within(r, v.id))
+        continue;
+      std::vector<RegionId> path;
+      for (RegionId x = r; x != v.id; x = u_.get(x).parent)
+        path.push_back(x);
+      copy.emplace_back(std::move(path), value);
+    }
+    const bool sourceUninit = contains(st.uninit, v.id);
+    overwrite(st, p.region);
+    for (const auto& [path, value] : copy) {
+      RegionId to = p.region;
+      for (auto it = path.rbegin(); it != path.rend(); ++it) {
+        const Region step = u_.get(*it);
+        to = u_.region(step.kind, to, step.key, step.index);
+      }
+      st.store[to] = value;
+    }
+    if (sourceUninit)
+      insertSorted(st.uninit, p.region);
+    return;
+  }
+  if (v.kind == Value::Kind::Null) {
+    // Remember that a valid pointer was replaced (DEREF_AFTER_NULL).
+    if (const Value* old = st.store.find(p.region);
+        old && (nullness(st, *old) == Nullness::NonNull ||
+                (old->isSym() && u_.sym(old->id).op == "alloc") || old->flags))
+      v.flags |= Value::kAfterValid;
+  }
+  overwrite(st, p.region);
+  st.store[p.region] = v;
+}
+
+bool Engine::deref(State& st, const Value& pointer, const ir::Node* node, const ir::Node* expr,
+                   bool byCall) {
+  DerefEvent e;
+  e.node = node;
+  e.pointer = pointer;
+  e.name = exprText(expr);
+  declRefs(expr, e.decls);
+  e.byCall = byCall;
+  const Nullness n = nullness(st, pointer);
+  if (pointer.kind == Value::Kind::Uninit) {
+    emit(st, &Hooks::onUninitRead, UninitEvent{node, e.name, e.decls});
+    return true;
+  }
+  if (n != Nullness::Null)
+    e.target = targetOf(pointer);
+  emit(st, &Hooks::onDeref, e);
+  if (byCall)
+    return true; // the callee may cope with it (memcpy of 0 bytes)
+  if (n == Nullness::Null)
+    return false;
+  if (pointer.isSym() && n == Nullness::Unknown) {
+    setNonNull(st, pointer);
+    st.facts[pointer.id].fromDeref = true;
+  }
+  return true;
+}
+
+void Engine::release(State& st, const Value& pointer, Family family, const ir::Node* node,
+                     const ir::Node* expr) {
+  if (nullness(st, pointer) == Nullness::Null)
+    return;
+  const RegionId target = targetOf(pointer);
+  if (!target)
+    return;
+  const RegionKind kind = u_.get(target).kind;
+  if (kind != RegionKind::Heap && kind != RegionKind::Pointee)
+    return; // &x, p + 1, an array: not something we track
+  ReleaseEvent e;
+  e.node = node;
+  e.pointer = pointer;
+  e.target = target;
+  e.family = family;
+  e.name = exprText(expr);
+  declRefs(expr, e.decls);
+  if (const Object* o = st.objects.find(target))
+    e.before = *o;
+  emit(st, &Hooks::onRelease, e);
+  Object& o = st.objects[target];
+  o.status = Object::Status::Freed;
+  o.freeNode = node;
+  PathEvent ev;
+  ev.kind = PathEvent::Kind::Free;
+  ev.node = node;
+  ev.region = target;
+  ev.target = e.decls.empty() ? -1 : e.decls.front();
+  ev.sources = e.decls;
+  ev.text = e.name;
+  record(st, std::move(ev));
+}
+
+/// Values pointing at a recycled allocation instance become unknown.
+void Engine::forgetRegionReferences(State& st, RegionId region) {
+  st.store.eraseIf([&](const auto& item) {
+    const Value& v = item.second;
+    const RegionId to = v.kind == Value::Kind::Addr ? v.id : v.isSym() ? u_.sym(v.id).region : 0;
+    return (to && u_.rootOf(to) == region) || u_.rootOf(item.first) == region;
+  });
+}
+
+Value Engine::allocate(State& st, const ir::Node* site, Family family, bool nonNull) {
+  // Two instances per site tell "this iteration" from the earlier ones.
+  int& count = st.allocations[site];
+  count = std::min(count + 1, 2);
+  const RegionId region = u_.region(RegionKind::Heap, 0, site->id, count);
+  if (const Object* old = st.objects.find(region); old && old->status != Object::Status::None)
+    forgetRegionReferences(st, region);
+  Object o;
+  o.status = Object::Status::Allocated;
+  o.family = family;
+  o.allocNode = site;
+  st.objects[region] = o;
+  if (family == Family::Malloc && site->kind == ir::Node::Kind::Call) {
+    // malloc leaves the block unwritten; calloc and strdup do not.
+    const ir::Node* callee = site->kids.empty() ? nullptr : strip(site->kids.front());
+    if (callee && callee->name == "malloc")
+      insertSorted(st.uninit, region);
+  }
+  SymInfo info;
+  info.op = "alloc";
+  info.pointer = true;
+  info.region = region;
+  const SymId s = u_.newSym(std::move(info));
+  if (nonNull)
+    st.facts[s].nullness = Nullness::NonNull;
+  return Value::sym(s);
+}
+
+} // namespace kagami::engine

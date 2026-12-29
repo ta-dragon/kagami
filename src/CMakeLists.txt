@@ -11,6 +11,7 @@ if(NOT WIN32)
 endif()
 
 add_library(kagami_core STATIC
+  kagami/analysis/anchor.cpp
   kagami/analysis/budget.cpp
   kagami/analysis/checker.cpp
   kagami/analysis/corpus.cpp
@@ -64,7 +65,12 @@ add_library(kagami_core STATIC
   kagami/checkers/unused_function.cpp
   kagami/checkers/unused_variable.cpp
   kagami/checkers/use_after_free.cpp
+  kagami/engine/eval.cpp
   kagami/engine/executor.cpp
+  kagami/engine/models.cpp
+  kagami/engine/path_engine.cpp
+  kagami/engine/semantics.cpp
+  kagami/engine/trace.cpp
   kagami/ir/ir.cpp
   kagami/ir/ir_dump.cpp
   kagami/midend/cfg.cpp

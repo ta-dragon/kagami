@@ -1,0 +1,188 @@
+// src/kagami/engine/path_engine.h — shared path-sensitive engine (R02 / R10).
+//
+// Spec trace: docs/spec/02-architecture.md §4 (engine), §4.2 (integrity),
+// §7.5 (budget); docs/review/0001 R02, R10.
+//
+// One run explores one function along its CFG. Every path has its own state
+// (see state.h); conditions refine it and prune infeasible branches; states
+// that carry the same information are merged; loops are unrolled twice and
+// then everything they modify becomes unknown. Checkers only implement hooks:
+// they read the state of the current path and report a sink, and the engine
+// builds the event trace of that path.
+
+#pragma once
+
+#include "analysis/budget.h"
+#include "analysis/defect.h"
+#include "engine/state.h"
+#include "ir/ir.h"
+#include "midend/cfg.h"
+
+#include <cstddef>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace kagami::engine {
+
+struct Limits {
+  size_t statesPerBlock = 48; ///< distinct states explored per CFG block
+  size_t steps = 20000;       ///< statements and conditions per function
+  size_t forks = 64;          ///< paths one expression may split into
+};
+
+Limits limitsForLevel(analysis::CheckLevel level);
+
+enum class ExitKind { Return, EndOfBody, Throw };
+
+/// A dereference (`*p`, `p->m`, `p[i]`), or a library call reading `p`.
+struct DerefEvent {
+  const ir::Node* node = nullptr; ///< the dereferencing expression
+  Value pointer;
+  RegionId target = 0;    ///< object pointed to (0: none)
+  std::string name;       ///< source text of the pointer
+  std::vector<int> decls; ///< variables the pointer expression reads
+  bool byCall = false;    ///< the dereference happens inside a callee
+};
+
+/// free / fclose / delete / realloc of an object (null pointers excluded).
+struct ReleaseEvent {
+  const ir::Node* node = nullptr;
+  Value pointer;
+  RegionId target = 0;
+  Object before; ///< state of the object before this release
+  Family family = Family::None;
+  std::string name;
+  std::vector<int> decls;
+};
+
+/// Integer division or remainder.
+struct DivideEvent {
+  const ir::Node* node = nullptr;
+  Value divisor;
+  std::string name;
+  std::vector<int> decls;
+};
+
+struct UninitEvent {
+  const ir::Node* node = nullptr;
+  std::string name;
+  std::vector<int> decls;
+};
+
+/// Binary / unary integer operator, before its result is used.
+struct OperatorEvent {
+  const ir::Node* node = nullptr;
+  Value lhs, rhs;
+};
+
+/// Subscript with its base object and index value.
+struct IndexEvent {
+  const ir::Node* node = nullptr;
+  RegionId base = 0;
+  Value index;
+  const ir::Type* baseType = nullptr;
+};
+
+/// An object still allocated and unreachable for callers when a path ends.
+struct LeakEvent {
+  RegionId region = 0;
+  Object object;
+  ExitKind exit = ExitKind::Return;
+  const ir::Node* exitNode = nullptr;
+};
+
+/// An `if` condition that went the same way on every explored path. Only
+/// delivered when the function was explored completely.
+struct ConditionSummary {
+  const ir::Node* node = nullptr; ///< condition expression
+  const ir::Node* stmt = nullptr; ///< the if statement
+  bool outcome = false;
+  std::string subject;         ///< first variable or member it reads
+  std::vector<int> decls;      ///< variables it reads
+  bool pointerSubject = false; ///< the subject is a pointer
+  Nullness nullness = Nullness::Unknown;
+  std::string rangeText;        ///< known integer range of the subject
+  bool fromDeref = false;       ///< decided only by an earlier dereference
+  bool nullTest = false;        ///< p, !p, p == 0, p != 0
+  bool freshAssignment = false; ///< on every path: assigned, then not read
+};
+
+class Engine;
+
+/// What a hook may ask about the current path, and how it reports.
+class Context {
+ public:
+  const State& state() const;
+  const Universe& universe() const;
+  const ir::Node& function() const;
+  Nullness nullness(const Value& v) const;
+  std::optional<midend::IntRange> range(const Value& v) const;
+  const Facts* facts(const Value& v) const;
+  const Object* objectAt(RegionId region) const;
+  /// "heap1", "res1": stable per allocation site.
+  std::string token(RegionId region) const;
+
+  struct Report {
+    analysis::Defect defect;         ///< checker, taxonomy, integrity, notes
+    const ir::Node* sink = nullptr;  ///< gives location and sinkAnchor
+    const ir::Node* cause = nullptr; ///< distinguishes reports at one sink
+    std::string eventKind;           ///< kind of the last event
+    std::string symbol, value;       ///< of the last event
+    RegionId region = 0;             ///< object the trace is about
+    std::vector<int> decls;          ///< variables the trace is about
+  };
+  void report(Report r);
+
+ private:
+  friend class Engine;
+  Engine* engine_ = nullptr;
+  const State* state_ = nullptr;
+  size_t checker_ = 0;
+};
+
+class Hooks {
+ public:
+  virtual ~Hooks() = default;
+  virtual void onDeref(Context&, const DerefEvent&) {}
+  virtual void onRelease(Context&, const ReleaseEvent&) {}
+  virtual void onDivide(Context&, const DivideEvent&) {}
+  virtual void onUninitRead(Context&, const UninitEvent&) {}
+  virtual void onOperator(Context&, const OperatorEvent&) {}
+  virtual void onIndex(Context&, const IndexEvent&) {}
+  virtual void onLeak(Context&, const LeakEvent&) {}
+  virtual void onCondition(Context&, const ConditionSummary&) {}
+};
+
+struct RunOptions {
+  Limits limits;
+  const ir::TranslationUnit* tu = nullptr;    ///< enum constants; may be null
+  analysis::AnalysisBudget* budget = nullptr; ///< extra shared step budget
+  /// Callee name → definition: calls are followed one level (executor only).
+  const std::map<std::string, const ir::Node*>* inlineCallees = nullptr;
+  bool keepExitStates = false; ///< keep variables and collect exit states
+};
+
+struct RunResult {
+  std::vector<std::vector<analysis::Defect>> defects; ///< parallel to the hooks
+  bool truncated = false;                             ///< a limit cut the exploration short
+  bool budgetExhausted = false;                       ///< RunOptions::budget ran out
+  size_t steps = 0;
+  size_t states = 0; ///< block states explored
+  bool forkedOnUnknown = false;
+  bool widened = false; ///< a loop was generalised
+  std::vector<State> exits;
+  std::shared_ptr<Universe> universe;
+  std::map<std::string, int> variables; ///< name → declId (locals, parameters)
+  std::map<int, std::string> names;     ///< declId → name, fields included
+  std::map<RegionId, std::string> tokens;
+  /// Exit states keep the returned value under this region key.
+  static constexpr int kReturnSlot = -2;
+};
+
+/// Explore `cfg` (of Function node `fn`) once for all hooks.
+RunResult run(const midend::Cfg& cfg, const ir::Node& fn, const std::vector<Hooks*>& hooks,
+              const RunOptions& options = {});
+
+} // namespace kagami::engine

@@ -1,0 +1,764 @@
+// src/kagami/engine/path_engine.cpp — exploration: blocks, edges, loops,
+// state merging, exits.
+
+#include "engine/engine_impl.h"
+
+#include <iterator>
+
+namespace kagami::engine {
+
+using K = ir::Node::Kind;
+using midend::CfgBlock;
+using midend::CfgEdge;
+using midend::EdgeKind;
+
+bool isAssignOp(const std::string& op) {
+  return op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" ||
+         op == "&=" || op == "|=" || op == "^=" || op == "<<=" || op == ">>=";
+}
+
+bool isComparisonOp(const std::string& op) {
+  return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
+}
+
+const ir::Node* strip(const ir::Node* n) {
+  while (n && (n->kind == K::ParenExpr || n->kind == K::Unexposed || n->kind == K::ExprStmt) &&
+         n->kids.size() == 1 && n->kids.front())
+    n = n->kids.front();
+  return n;
+}
+
+bool isPointerType(const ir::Type* t) { return t && t->isPointer; }
+
+bool isArrayType(const ir::Type* t) {
+  return t && (t->canonicalKind == ir::Type::Kind::ConstantArray ||
+               t->canonicalKind == ir::Type::Kind::IncompleteArray ||
+               t->canonicalKind == ir::Type::Kind::Array);
+}
+
+bool isRecordType(const ir::Type* t) { return t && t->canonicalKind == ir::Type::Kind::Record; }
+
+bool isReferenceType(const ir::Type* t) {
+  return t && t->canonicalKind == ir::Type::Kind::Pointer && !t->isPointer;
+}
+
+bool isFloatType(const ir::Type* t) {
+  return t &&
+         (t->canonicalKind == ir::Type::Kind::Float || t->canonicalKind == ir::Type::Kind::Double ||
+          t->canonicalKind == ir::Type::Kind::LongDouble);
+}
+
+const ir::Type* typeOf(const ir::Node* n) {
+  while (n && !n->type && n->kids.size() == 1)
+    n = n->kids.front();
+  return n ? n->type : nullptr;
+}
+
+Limits limitsForLevel(analysis::CheckLevel level) {
+  Limits l;
+  if (level == analysis::CheckLevel::Fast) {
+    l.statesPerBlock = 8;
+    l.steps = 2000;
+    l.forks = 16;
+  } else if (level == analysis::CheckLevel::Deep) {
+    l.statesPerBlock = 192;
+    l.steps = 200000;
+    l.forks = 256;
+  }
+  return l;
+}
+
+namespace {
+
+void walkNodes(const ir::Node& n, const std::function<void(const ir::Node&)>& visit) {
+  visit(n);
+  for (const ir::Node* k : n.kids) {
+    if (k)
+      walkNodes(*k, visit);
+  }
+  for (const ir::Node* k : n.refCaptures)
+    visit(*k);
+}
+
+} // namespace
+
+Engine::Engine(const midend::Cfg& cfg, const ir::Node& fn, const std::vector<Hooks*>& hooks,
+               const RunOptions& options)
+    : cfg_(cfg), fn_(fn), hooks_(hooks), options_(options), universe_(std::make_shared<Universe>()),
+      u_(*universe_) {
+  context_.engine_ = this;
+  result_.defects.resize(hooks_.size());
+  reported_.resize(hooks_.size());
+}
+
+void Engine::collectDeclarations(const ir::Node& fn) {
+  int heap = 0, resource = 0;
+  std::map<const ir::Node*, bool> allocators;
+  walkNodes(fn, [&](const ir::Node& n) {
+    if (n.declId >= 0 && (n.kind == K::Var || n.kind == K::ParmVar)) {
+      names_[n.declId] = n.name;
+      decls_[n.declId] = &n;
+      if (!n.hasStaticStorage)
+        locals_.insert(n.declId);
+    } else if (n.declId >= 0 && n.kind == K::DeclRef) {
+      names_.emplace(n.declId, n.name);
+    } else if (n.declId >= 0 && n.kind == K::MemberRef) {
+      fields_.emplace(n.declId, n.name);
+    }
+    if (n.kind == K::Unary && n.opSpelling == "&" && !n.kids.empty()) {
+      const ir::Node* target = strip(n.kids.front());
+      if (target && target->kind == K::DeclRef)
+        addressTaken_.insert(target->declId);
+    }
+    // Allocation sites are numbered in source order.
+    bool file = false, allocates = n.kind == K::New;
+    if (n.kind == K::Call && !n.kids.empty()) {
+      const ir::Node* callee = strip(n.kids.front());
+      if (const FunctionModel* m = callee ? findModel(callee->name) : nullptr) {
+        allocates = m->allocates != Family::None || m->reallocates;
+        file = m->allocates == Family::File;
+      }
+    }
+    if (allocates && !sites_.count(&n)) {
+      sites_[&n] = file ? ++resource : ++heap;
+      for (int instance = 1; instance <= 2; ++instance)
+        tokens_[u_.region(RegionKind::Heap, 0, n.id, instance)] =
+            (file ? "res" : "heap") + std::to_string(sites_[&n]);
+    }
+  });
+}
+
+void Engine::prepare(Frame& f) {
+  const std::vector<CfgBlock>& blocks = f.cfg->blocks;
+  const size_t n = blocks.size();
+  f.visited.resize(n);
+  f.order.assign(n, 0);
+  f.live.assign(n, {});
+  if (!n)
+    return;
+
+  // Depth-first: back edges and reverse postorder.
+  std::vector<int> mark(n, 0); // 1: on the stack, 2: done
+  std::vector<std::pair<unsigned, size_t>> stack{{0, 0}};
+  mark[0] = 1;
+  std::vector<unsigned> postorder;
+  while (!stack.empty()) {
+    const unsigned b = stack.back().first;
+    const size_t next = stack.back().second++;
+    if (next >= blocks[b].succs.size()) {
+      mark[b] = 2;
+      postorder.push_back(b);
+      stack.pop_back();
+      continue;
+    }
+    const unsigned t = blocks[b].succs[next].target;
+    if (mark[t] == 1) {
+      f.backEdges.insert({b, t});
+    } else if (mark[t] == 0) {
+      mark[t] = 1;
+      stack.push_back({t, 0});
+    }
+  }
+  for (size_t i = 0; i < postorder.size(); ++i)
+    f.order[postorder[i]] = static_cast<int>(postorder.size() - i);
+
+  for (const CfgBlock& b : blocks) {
+    const auto use = [&](const ir::Node& node) {
+      if ((node.kind == K::DeclRef || node.kind == K::Var) && node.declId >= 0)
+        f.live[b.id].insert(node.declId);
+    };
+    for (const ir::Node* s : b.stmts)
+      walkNodes(*s, use);
+    if (b.cond)
+      walkNodes(*b.cond, use);
+  }
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (unsigned b : postorder) {
+      for (const CfgEdge& e : blocks[b].succs) {
+        const size_t before = f.live[b].size();
+        f.live[b].insert(f.live[e.target].begin(), f.live[e.target].end());
+        changed = changed || f.live[b].size() != before;
+      }
+    }
+  }
+}
+
+bool Engine::step() {
+  if (options_.budget) {
+    if (options_.budget->exhausted()) {
+      result_.budgetExhausted = true;
+      truncate();
+      stopped_ = true;
+      return false;
+    }
+    options_.budget->consume();
+  }
+  if (result_.steps >= options_.limits.steps) {
+    truncate();
+    stopped_ = true;
+    return false;
+  }
+  ++result_.steps;
+  return true;
+}
+
+void Engine::explore(Frame& f, State initial) {
+  if (f.cfg->blocks.empty())
+    return;
+  f.work[{f.order[0], 0}] = {0, std::move(initial)};
+  while (!f.work.empty() && !stopped_) {
+    auto node = f.work.extract(f.work.begin());
+    processBlock(f, node.mapped().first, std::move(node.mapped().second));
+  }
+}
+
+void Engine::processBlock(Frame& f, unsigned block, State state) {
+  // An inlined callee must not drop the caller's variables.
+  collect(state, options_.keepExitStates || inlineDepth_ > 0 ? nullptr : &f.live[block]);
+  if (!f.visited[block].insert(fingerprint(state)).second)
+    return; // an equivalent state was explored from here
+  if (f.visited[block].size() > options_.limits.statesPerBlock) {
+    truncate();
+    return;
+  }
+  ++result_.states;
+
+  std::vector<State> states;
+  states.push_back(std::move(state));
+  for (const ir::Node* s : f.cfg->blocks[block].stmts) {
+    std::vector<State> next;
+    for (State& st : states) {
+      if (!step())
+        return;
+      std::vector<State> after = exec(f, std::move(st), s);
+      next.insert(next.end(), std::make_move_iterator(after.begin()),
+                  std::make_move_iterator(after.end()));
+    }
+    states = std::move(next);
+    if (states.size() > options_.limits.forks) {
+      states.erase(states.begin() + options_.limits.forks, states.end());
+      truncate();
+    }
+  }
+  for (State& st : states)
+    leaveBlock(f, block, std::move(st));
+}
+
+void Engine::leaveBlock(Frame& f, unsigned block, State state) {
+  const CfgBlock& b = f.cfg->blocks[block];
+  bool normal = false, exceptions = false;
+  for (const CfgEdge& e : b.succs) {
+    if (e.kind != EdgeKind::Exception) {
+      normal = true;
+      continue;
+    }
+    exceptions = true;
+    State thrown = state;
+    clobber(thrown); // the throwing statement may have run in part
+    follow(f, block, e, std::move(thrown));
+  }
+  if (!normal) {
+    const ir::Node* last = b.stmts.empty() ? nullptr : strip(b.stmts.back());
+    if (f.cfg->fallthroughExit == block) {
+      exitPath(f, std::move(state), ExitKind::EndOfBody, f.fn);
+    } else if (last && last->kind == K::Throw && !exceptions) {
+      exitPath(f, std::move(state), ExitKind::Throw, last);
+    }
+    return;
+  }
+
+  if (b.cond && b.branch && b.branch->kind == K::Switch) {
+    if (!step())
+      return;
+    for (Out& o : eval(std::move(state), b.cond)) {
+      for (const CfgEdge& e : b.succs) {
+        if (e.kind != EdgeKind::Case && e.kind != EdgeKind::Default)
+          continue;
+        State st = o.state;
+        bool feasible = true;
+        const auto matches = [&](const ir::Node* label, bool truth) {
+          if (label && label->intValue)
+            feasible =
+                feasible && assume(st, "==", o.value,
+                                   Value::integer(*label->intValue, {32, true, false}), truth);
+        };
+        if (e.kind == EdgeKind::Case) {
+          matches(e.caseStmt, true);
+        } else {
+          for (const CfgEdge& other : b.succs) {
+            if (other.kind == EdgeKind::Case)
+              matches(other.caseStmt, false);
+          }
+        }
+        if (!feasible)
+          continue;
+        PathEvent ev;
+        ev.kind = PathEvent::Kind::Branch;
+        ev.node = b.cond;
+        ev.stmt = b.branch;
+        ev.taken = true;
+        declRefs(b.cond, ev.sources);
+        ev.text = exprText(b.cond) + ": " + (e.cond.empty() ? "default" : e.cond);
+        record(st, std::move(ev));
+        follow(f, block, e, std::move(st));
+      }
+    }
+    return;
+  }
+
+  if (b.cond) {
+    if (!step())
+      return;
+    State before = state;
+    Conds outs = condition(std::move(state), b.cond, b.branch);
+    if (b.branch && b.branch->kind == K::If && inlineDepth_ == 0)
+      logCondition(before, b.cond, b.branch, outs);
+    for (CondOut& c : outs) {
+      for (const CfgEdge& e : b.succs) {
+        if (e.kind == (c.truth ? EdgeKind::True : EdgeKind::False))
+          follow(f, block, e, c.state);
+      }
+    }
+    return;
+  }
+
+  for (const CfgEdge& e : b.succs) {
+    if (e.kind != EdgeKind::Exception)
+      follow(f, block, e, state);
+  }
+}
+
+void Engine::follow(Frame& f, unsigned from, const CfgEdge& e, State state) {
+  if (f.backEdges.count({from, e.target})) {
+    int& count = state.loops[e.target];
+    if (++count >= 2) {
+      // Two iterations were explored as they are; from here on whatever the
+      // loop modifies is unknown, which covers any number of further ones.
+      count = 2;
+      const ir::Node* loop = f.cfg->blocks[from].branch;
+      const auto isLoop = [](const ir::Node* n) {
+        return n && (n->kind == K::While || n->kind == K::DoWhile || n->kind == K::For ||
+                     n->kind == K::ForRange);
+      };
+      if (!isLoop(loop))
+        loop = f.cfg->blocks[e.target].branch;
+      widen(state, isLoop(loop) ? loop : f.fn, f);
+      result_.widened = true;
+    }
+  }
+  f.work.emplace(std::make_pair(f.order[e.target], ++f.sequence),
+                 std::make_pair(e.target, std::move(state)));
+}
+
+void Engine::widen(State& st, const ir::Node* loop, const Frame&) {
+  std::set<int> written;
+  bool memory = false;
+  walkNodes(*loop, [&](const ir::Node& n) {
+    const bool write = (n.kind == K::Binary && isAssignOp(n.opSpelling)) ||
+                       (n.kind == K::Unary && (n.opSpelling == "++" || n.opSpelling == "--"));
+    if (write && !n.kids.empty()) {
+      const ir::Node* target = strip(n.kids.front());
+      if (target && target->kind == K::DeclRef && target->declId >= 0)
+        written.insert(target->declId);
+      else
+        memory = true;
+    }
+    if (n.kind == K::Unary && n.opSpelling == "&" && !n.kids.empty()) {
+      const ir::Node* target = strip(n.kids.front());
+      if (target && target->kind == K::DeclRef)
+        written.insert(target->declId);
+    }
+    if (n.kind == K::Var && n.declId >= 0)
+      written.insert(n.declId);
+    if (n.kind == K::Call || n.kind == K::New || n.kind == K::Delete || n.kind == K::Construct ||
+        n.kind == K::Lambda)
+      memory = true;
+  });
+
+  std::vector<RegionId> gone;
+  for (const auto& [region, value] : st.store) {
+    const Region& r = u_.get(region);
+    const Region root = u_.get(r.root);
+    const bool local = root.kind == RegionKind::Local;
+    const bool changed = (local && written.count(root.key)) ||
+                         (memory && (!local || region != r.root || addressTaken_.count(root.key) ||
+                                     st.escaped(r.root)));
+    if (changed)
+      gone.push_back(region);
+  }
+  for (RegionId region : gone) {
+    const Value v = *st.store.find(region);
+    // Losing track of a pointer is our imprecision, not a leak of the program.
+    const RegionId to = v.kind == Value::Kind::Addr ? v.id : v.isSym() ? u_.sym(v.id).region : 0;
+    if (to && u_.rootKind(to) == RegionKind::Heap)
+      escapeRegion(st, to);
+    st.store.erase(region);
+  }
+  std::erase_if(st.uninit, [&](RegionId r) {
+    const Region root = u_.get(u_.rootOf(r));
+    return memory || (root.kind == RegionKind::Local && written.count(root.key));
+  });
+  st.relations.clear();
+  st.fresh.clear();
+}
+
+/// Forget what no later statement can observe, so that paths can merge.
+void Engine::collect(State& st, const std::set<int>* live) {
+  std::unordered_set<RegionId> roots;
+  std::unordered_set<SymId> syms;
+  std::vector<RegionId> todo;
+  const auto markRegion = [&](RegionId r) {
+    if (r && roots.insert(u_.rootOf(r)).second)
+      todo.push_back(u_.rootOf(r));
+  };
+  std::function<void(const Value&)> markValue = [&](const Value& v) {
+    if (v.kind == Value::Kind::Addr || v.kind == Value::Kind::Aggregate) {
+      markRegion(v.id);
+    } else if (v.isSym() && syms.insert(v.id).second) {
+      markRegion(u_.sym(v.id).region);
+      for (const Value& a : u_.sym(v.id).args)
+        markValue(a);
+    }
+  };
+  std::unordered_map<RegionId, std::vector<Value>> inside;
+  for (const auto& [region, value] : st.store) {
+    const RegionId root = u_.rootOf(region);
+    inside[root].push_back(value);
+    const Region& r = u_.get(root);
+    if (r.kind == RegionKind::Global || r.kind == RegionKind::This ||
+        r.kind == RegionKind::Literal ||
+        (r.kind == RegionKind::Local && (!live || live->count(r.key) || st.escaped(root))))
+      markRegion(root);
+  }
+  while (!todo.empty()) {
+    const RegionId root = todo.back();
+    todo.pop_back();
+    const auto it = inside.find(root);
+    if (it == inside.end())
+      continue;
+    for (const Value& v : it->second)
+      markValue(v);
+  }
+  st.store.eraseIf([&](const auto& item) { return !roots.count(u_.rootOf(item.first)); });
+  st.objects.eraseIf([&](const auto& item) {
+    return u_.get(item.first).kind == RegionKind::Pointee && !roots.count(item.first);
+  });
+  st.reallocs.eraseIf([&](const auto& item) { return !syms.count(item.first); });
+
+  const auto observable = [&](const auto& self, SymId s, int depth) -> bool {
+    if (syms.count(s))
+      return true;
+    const SymInfo& info = u_.sym(s);
+    if (info.args.empty() || depth > 6)
+      return false;
+    return std::all_of(info.args.begin(), info.args.end(),
+                       [&](const Value& a) { return !a.isSym() || self(self, a.id, depth + 1); });
+  };
+  st.facts.eraseIf([&](const auto& item) { return !observable(observable, item.first, 0); });
+  std::erase_if(st.relations, [&](const Relation& r) {
+    return (r.a.isSym() && !observable(observable, r.a.id, 0)) ||
+           (r.b.isSym() && !observable(observable, r.b.id, 0));
+  });
+  if (live)
+    std::erase_if(st.fresh, [&](int d) { return !live->count(d); });
+}
+
+/// A description of the state that does not depend on symbol numbering.
+std::string Engine::fingerprint(const State& st) const {
+  std::map<SymId, int> number;
+  std::vector<SymId> order;
+  std::string out;
+  std::function<std::string(const Value&)> value;
+  const auto symbol = [&](SymId s) {
+    const auto [it, added] = number.emplace(s, static_cast<int>(number.size()));
+    if (added)
+      order.push_back(s);
+    return "s" + std::to_string(it->second);
+  };
+  std::function<std::string(RegionId)> region = [&](RegionId r) -> std::string {
+    if (!r)
+      return "?";
+    const Region& g = u_.get(r);
+    const std::string parent = g.parent ? region(g.parent) + "/" : std::string();
+    const std::string key =
+        g.kind == RegionKind::Pointee ? symbol(static_cast<SymId>(g.key)) : std::to_string(g.key);
+    return parent + std::to_string(static_cast<int>(g.kind)) + "." + key + "." +
+           std::to_string(g.index);
+  };
+  value = [&](const Value& v) -> std::string {
+    std::string s = std::to_string(static_cast<int>(v.kind)) + ":" + std::to_string(v.flags) + ":";
+    if (v.isSym())
+      return s + symbol(v.id);
+    if (v.kind == Value::Kind::Addr || v.kind == Value::Kind::Aggregate)
+      return s + region(v.id);
+    return s + std::to_string(v.bits);
+  };
+  const auto facts = [&](SymId s) {
+    std::string out;
+    if (const Facts* f = st.facts.find(s)) {
+      out += "n" + std::to_string(static_cast<int>(f->nullness));
+      if (f->range)
+        out += "r" + std::to_string(f->range->lo) + "," + std::to_string(f->range->hi);
+      for (long long x : f->excluded)
+        out += "x" + std::to_string(x);
+      if (f->zeroAdmitted)
+        out += "z";
+      if (f->fromDeref)
+        out += "d";
+    }
+    return out;
+  };
+
+  // Memory with a stable name first; pointees follow the symbols naming them.
+  std::vector<std::pair<std::string, Value>> stable;
+  std::map<SymId, std::vector<std::pair<RegionId, Value>>> pointees;
+  for (const auto& [r, v] : st.store) {
+    const Region& root = u_.get(u_.rootOf(r));
+    if (root.kind == RegionKind::Pointee) {
+      pointees[static_cast<SymId>(root.key)].emplace_back(r, v);
+    } else {
+      std::string name;
+      for (RegionId x = r; x; x = u_.get(x).parent) {
+        const Region& g = u_.get(x);
+        name += std::to_string(static_cast<int>(g.kind)) + "." + std::to_string(g.key) + "." +
+                std::to_string(g.index) + "/";
+      }
+      stable.emplace_back(std::move(name), v);
+    }
+  }
+  std::sort(stable.begin(), stable.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+  for (const auto& [name, v] : stable)
+    out += name + "=" + value(v) + ";";
+  for (size_t i = 0; i < order.size(); ++i) {
+    const SymId s = order[i];
+    const SymInfo& info = u_.sym(s);
+    out += "|s" + std::to_string(i) + facts(s);
+    if (!info.args.empty()) {
+      out += "(" + info.op;
+      for (const Value& a : info.args)
+        out += " " + value(a);
+      out += ")";
+    }
+    if (info.region) {
+      if (u_.rootKind(info.region) == RegionKind::Heap)
+        out += "@" + region(info.region);
+      const RegionId root = u_.rootOf(info.region);
+      if (const Object* o = st.objects.find(root))
+        out += "o" + std::to_string(static_cast<int>(o->status)) + (o->escaped ? "e" : "");
+    }
+    const auto it = pointees.find(s);
+    if (it == pointees.end())
+      continue;
+    std::vector<std::pair<std::string, Value>> entries;
+    for (const auto& [r, v] : it->second)
+      entries.emplace_back(region(r), v);
+    std::sort(entries.begin(), entries.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [name, v] : entries)
+      out += name + "=" + value(v) + ";";
+  }
+
+  std::vector<std::string> rest;
+  for (const auto& [r, o] : st.objects) {
+    if (u_.get(r).kind != RegionKind::Pointee)
+      rest.push_back("O" + region(r) + ":" + std::to_string(static_cast<int>(o.status)) +
+                     (o.escaped ? "e" : ""));
+  }
+  const size_t numbered = order.size();
+  for (const auto& [s, f] : st.facts) {
+    if (number.count(s))
+      continue;
+    const SymInfo& info = u_.sym(s);
+    std::string d = "F" + info.op;
+    for (const Value& a : info.args)
+      d += " " + value(a);
+    rest.push_back(d + facts(s));
+  }
+  (void)numbered;
+  for (const Relation& r : st.relations)
+    rest.push_back("R" + std::to_string(r.op) + value(r.a) + "," + value(r.b) +
+                   (r.truth ? "t" : "f"));
+  for (RegionId r : st.uninit)
+    rest.push_back("U" + region(r));
+  for (int d : st.fresh)
+    rest.push_back("N" + std::to_string(d));
+  for (const auto& [block, count] : st.loops)
+    rest.push_back("L" + std::to_string(block) + ":" + std::to_string(count));
+  for (const auto& [site, count] : st.allocations)
+    rest.push_back("A" + std::to_string(site->id) + ":" + std::to_string(count));
+  for (const auto& [s, p] : st.reallocs)
+    rest.push_back("P" + symbol(s) + region(p.old));
+  std::sort(rest.begin(), rest.end());
+  for (const std::string& r : rest)
+    out += r + ";";
+  return out;
+}
+
+void Engine::exitPath(const Frame& f, State st, ExitKind kind, const ir::Node* node) {
+  if (inlineDepth_ > 0) {
+    const_cast<Frame&>(f).returns.push_back({std::move(st), fresh("(result)", nullptr)});
+    return;
+  }
+  for (const auto& [region, object] : st.objects) {
+    if (u_.get(region).kind == RegionKind::Heap && object.status == Object::Status::Allocated &&
+        !object.escaped)
+      emit(st, &Hooks::onLeak, LeakEvent{region, object, kind, node});
+  }
+  if (options_.keepExitStates)
+    result_.exits.push_back(std::move(st));
+}
+
+// ---------------------------------------------------------------------------
+// Conditions that went one way only
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// First variable or member the expression reads.
+const ir::Node* subjectOf(const ir::Node* n) {
+  n = strip(n);
+  if (!n)
+    return nullptr;
+  if (n->kind == K::MemberRef)
+    return n;
+  if (n->kind == K::DeclRef)
+    return n->type && n->type->canonicalKind != ir::Type::Kind::Function &&
+                   n->type->canonicalKind != ir::Type::Kind::Enum
+               ? n
+               : nullptr;
+  if (n->kind == K::Var)
+    return n;
+  if (n->kind == K::SizeOf)
+    return nullptr;
+  for (const ir::Node* k : n->kids) {
+    if (const ir::Node* s = subjectOf(k))
+      return s;
+  }
+  return nullptr;
+}
+
+bool isNullTest(const ir::Node* n) {
+  n = strip(n);
+  if (!n)
+    return false;
+  if (n->kind == K::DeclRef)
+    return true;
+  if (n->kind == K::Unary && n->opSpelling == "!" && !n->kids.empty())
+    return strip(n->kids.front())->kind == K::DeclRef;
+  if (n->kind != K::Binary || (n->opSpelling != "==" && n->opSpelling != "!=") ||
+      n->kids.size() != 2)
+    return false;
+  for (int i = 0; i < 2; ++i) {
+    if (strip(n->kids[i])->kind == K::DeclRef && ir::isNullConstant(n->kids[1 - i]))
+      return true;
+  }
+  return false;
+}
+
+} // namespace
+
+void Engine::logCondition(const State& before, const ir::Node* cond, const ir::Node* stmt,
+                          const Conds& outs) {
+  if (outs.empty())
+    return;
+  ConditionLog& log = conditions_[cond];
+  for (const CondOut& c : outs)
+    (c.truth ? log.sawTrue : log.sawFalse) = true;
+
+  const ir::Node* subject = subjectOf(cond);
+  if (!subject || subject->declId < 0)
+    return;
+  // What was known about the subject before the condition ran.
+  RegionId where = 0;
+  const auto variable = [&](int decl) {
+    return u_.region(locals_.count(decl) ? RegionKind::Local : RegionKind::Global, 0, decl);
+  };
+  if (subject->kind != K::MemberRef) {
+    where = variable(subject->declId);
+  } else if (!subject->kids.empty()) {
+    const ir::Node* base = strip(subject->kids.front());
+    if (base && base->kind == K::DeclRef && base->declId >= 0) {
+      RegionId object = variable(base->declId);
+      if (isPointerType(typeOf(subject->kids.front()))) {
+        const Value* p = before.store.find(object);
+        object = !p                             ? 0
+                 : p->kind == Value::Kind::Addr ? p->id
+                 : p->isSym()                   ? u_.sym(p->id).region
+                                                : 0;
+      }
+      if (object)
+        where = u_.region(RegionKind::Field, object, subject->declId);
+    }
+  }
+  const Value* v = where ? before.store.find(where) : nullptr;
+  const Facts* f = v && v->isSym() ? before.facts.find(v->id) : nullptr;
+  const bool fresh = subject->kind == K::DeclRef && contains(before.fresh, subject->declId);
+  const bool fromDeref = f && f->fromDeref;
+  if (!log.seen) {
+    log.seen = true;
+    ConditionSummary& s = log.summary;
+    s.node = cond;
+    s.stmt = stmt;
+    s.subject = exprText(subject);
+    declRefs(cond, s.decls);
+    s.pointerSubject = isPointerType(typeOf(subject));
+    s.nullTest = isNullTest(cond);
+    if (v) {
+      s.nullness = nullness(before, *v);
+      if (const auto r = range(before, *v))
+        s.rangeText = r->toString();
+    } else if (const auto t = midend::intTypeOf(typeOf(subject))) {
+      s.rangeText = midend::typeRange(*t).toString();
+    }
+    log.event = outs.front().state.lastEvent;
+  }
+  log.fresh = log.fresh && fresh;
+  log.summary.fromDeref = log.summary.fromDeref || fromDeref;
+}
+
+void Engine::finishConditions() {
+  if (truncated_)
+    return; // "on every path" cannot be claimed
+  std::vector<std::pair<int, ConditionLog*>> ordered;
+  for (auto& [node, log] : conditions_) {
+    if (log.seen && log.sawTrue != log.sawFalse)
+      ordered.emplace_back(node->id, &log);
+  }
+  std::sort(ordered.begin(), ordered.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+  for (auto& [id, log] : ordered) {
+    log->summary.outcome = log->sawTrue;
+    log->summary.freshAssignment = log->fresh;
+    State st;
+    st.lastEvent = log->event;
+    emit(st, &Hooks::onCondition, log->summary);
+  }
+}
+
+RunResult Engine::run() {
+  collectDeclarations(fn_);
+  Frame f;
+  f.cfg = &cfg_;
+  f.fn = &fn_;
+  prepare(f);
+  explore(f, State{});
+  finishConditions();
+  result_.truncated = truncated_;
+  result_.universe = universe_;
+  for (const auto& [decl, node] : decls_)
+    result_.variables.emplace(names_[decl], decl);
+  result_.names = names_;
+  result_.names.insert(fields_.begin(), fields_.end());
+  result_.tokens = tokens_;
+  return std::move(result_);
+}
+
+RunResult run(const midend::Cfg& cfg, const ir::Node& fn, const std::vector<Hooks*>& hooks,
+              const RunOptions& options) {
+  Engine engine(cfg, fn, hooks, options);
+  return engine.run();
+}
+
+} // namespace kagami::engine
