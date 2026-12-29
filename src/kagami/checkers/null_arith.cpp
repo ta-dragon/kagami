@@ -10,7 +10,7 @@ NullArithChecker::NullArithChecker()
 
 void NullArithChecker::onPointerArith(engine::Context& context,
                                       const engine::PointerArithEvent& event) {
-  if (context.nullness(event.pointer) != engine::Nullness::Null)
+  if (context.incomplete() || context.nullness(event.pointer) != engine::Nullness::Null)
     return;
   engine::Context::Report r;
   r.defect = defect(476);

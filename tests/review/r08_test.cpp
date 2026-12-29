@@ -83,6 +83,9 @@ KAGAMI_REVIEW_CASES(
     Case{"descriptor_open_failed", "c", RES, false,
          "extern int open(const char*,int); extern int close(int);\n"
          "int f(void){ int fd=open(\"a\",0); if(fd==-1) return 1; close(fd); return 0; }"},
+    Case{"descriptor_closed_if_positive", "c", RES, false,
+         "extern int open(const char*,int); extern int close(int);\n"
+         "void f(void){ int fd=open(\"a\",0); if(fd>0) close(fd); }"},
     Case{"descriptor_returned", "c", RES, false,
          "extern int open(const char*,int); int f(void){ return open(\"a\",0); }"},
     Case{"descriptor_given_away", "c", RES, false,

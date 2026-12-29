@@ -467,8 +467,9 @@ bool Engine::restrict(State& st, const Value& v, long long lo, long long hi, boo
     --r.hi;
   if (r.lo == r.hi && contains(f.excluded, r.lo))
     return false;
-  // A negative descriptor: the open failed, there is nothing to close.
-  if (r.hi < 0 && u_.sym(v.id).op == "handle") {
+  // A negative descriptor: the open failed, there is nothing to close. 0 is
+  // standard input's number, and `if (fd > 0) close(fd)` relies on that.
+  if (r.hi <= 0 && u_.sym(v.id).op == "handle") {
     if (Object* o = st.objects.find(u_.sym(v.id).region))
       o->status = Object::Status::None;
   }

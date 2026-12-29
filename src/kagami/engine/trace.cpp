@@ -272,6 +272,7 @@ void Engine::report(const State& st, size_t checker, Context::Report r) {
 const State& Context::state() const { return *state_; }
 const Universe& Context::universe() const { return engine_->u_; }
 const ir::Node& Context::function() const { return engine_->fn_; }
+bool Context::incomplete() const { return engine_->options_.incomplete; }
 Nullness Context::nullness(const Value& v) const { return engine_->nullness(*state_, v); }
 std::optional<midend::IntRange> Context::range(const Value& v) const {
   return engine_->range(*state_, v);

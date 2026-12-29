@@ -11,7 +11,7 @@ DerefAfterNullChecker::DerefAfterNullChecker()
                   analysis::Impact::High) {}
 
 void DerefAfterNullChecker::onDeref(engine::Context& context, const engine::DerefEvent& event) {
-  if (context.nullness(event.pointer) != engine::Nullness::Null ||
+  if (context.incomplete() || context.nullness(event.pointer) != engine::Nullness::Null ||
       !(event.pointer.flags & engine::Value::kAfterValid))
     return;
   engine::Context::Report r;

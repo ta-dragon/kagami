@@ -126,7 +126,10 @@ KAGAMI_REVIEW_CASES(
          "int f(void){ int e=0; FAILING(e); if(e) return 1; return 0; }"},
     Case{"incomplete_unit_no_null_claim", "c", NUL "|" DEAD, false,
          "#include \"no_such_header.h\"\n"
-         "int f(void){ int *p=0; OPEN_INTO(&p); return *p; }"},
+         "int f(int *q){ int *p=q; if(!p) return NOT_DECLARED; return *p; }"},
+    Case{"incomplete_unit_no_null_arith", "c", "NULL_ARITH|DEREF_AFTER_NULL", false,
+         "#include \"no_such_header.h\"\n"
+         "char* f(char *p){ if(!p) return NOT_DECLARED; return p+1; }"},
     Case{"complete_unit_null_claim", "c", NUL, true, "int f(void){ int *p=0; return *p; }"});
 
 } // namespace

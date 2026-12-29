@@ -134,6 +134,9 @@ class Context {
   const State& state() const;
   const Universe& universe() const;
   const ir::Node& function() const;
+  /// The TU did not parse completely: "on every path" and "null on this path"
+  /// claims rest on statements that may be missing.
+  bool incomplete() const;
   Nullness nullness(const Value& v) const;
   std::optional<midend::IntRange> range(const Value& v) const;
   const Facts* facts(const Value& v) const;
@@ -184,9 +187,7 @@ struct RunOptions {
   bool keepExitStates = false; ///< keep variables and collect exit states
   /// declIds of functions of this TU that may return null.
   const std::set<int>* nullReturners = nullptr;
-  /// The TU did not parse completely: statements may be missing, so nothing
-  /// is claimed to hold on every path.
-  bool incomplete = false;
+  bool incomplete = false; ///< the TU has errors, see Context::incomplete
 };
 
 struct RunResult {
