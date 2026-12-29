@@ -94,6 +94,8 @@ struct Type {
   unsigned bitWidth = 0;                 ///< sizeof * 8 (0 = unknown / no size)
   bool isSigned = false;                 ///< Signed integer, enum or floating type
   bool isPointer = false;                ///< Pointer (not a reference or array)
+  bool isPod = false;                    ///< default initialisation writes nothing
+  bool isUnion = false;
 
   const char* kindName() const;
 };
@@ -193,6 +195,7 @@ struct Node {
   /// Never returns: Function, and DeclRef/MemberRef naming one. Set from the
   /// declaration; midend::inferNoReturn adds same-TU inferred functions.
   bool isNoReturn = false;
+  unsigned endOffset = 0; ///< Function: file offset where the definition ends
 
   /// Identity of the declaration this node declares or references: one id
   /// per canonical clang declaration, unique within the TU, so shadowed

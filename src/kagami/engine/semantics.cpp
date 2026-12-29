@@ -221,6 +221,8 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
     info.op = op;
     info.args = {a, b};
     info.pointer = true;
+    if (p.isSym())
+      info.origin = u_.sym(p.id).origin;
     RegionId target = nullness(st, p) == Nullness::Null ? 0 : targetOf(p);
     if (target) {
       const Region r = u_.get(target);
@@ -488,6 +490,12 @@ bool Engine::restrict(State& st, const Value& v, long long lo, long long hi, boo
     f.openLow = openLow;
   if (r.hi < current->hi)
     f.openHigh = openHigh;
+  // A negative descriptor: the open failed, there is nothing to close. 0 is
+  // standard input's number, and `if (fd > 0) close(fd)` relies on that.
+  if (r.hi <= 0 && u_.sym(v.id).op == "handle") {
+    if (Object* o = st.objects.find(u_.sym(v.id).region))
+      o->status = Object::Status::None;
+  }
   if (!(r == *current) || f.range) {
     f.range = r;
     if (zeroCheck && r.contains(0) && !contains(f.excluded, 0LL))
@@ -669,21 +677,21 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
     v.id = p.region;
     return v;
   }
-  const bool uninitialised = std::any_of(st.uninit.begin(), st.uninit.end(),
-                                         [&](RegionId r) { return u_.within(p.region, r); });
-  if (!u_.get(p.region).weak) {
-    if (const Value* v = st.store.find(p.region)) {
-      if (v->kind != Value::Kind::Uninit)
-        return *v;
-    } else if (!uninitialised) {
-      const Value v = fresh(p.name, p.type);
-      st.store[p.region] = v;
-      return v;
-    }
-  } else if (!uninitialised) {
+  // Which element is read at an unknown index is not known either.
+  if (u_.get(p.region).weak)
     return fresh(p.name, p.type);
+  if (const Value* v = st.store.find(p.region)) {
+    if (v->kind != Value::Kind::Uninit)
+      return *v;
+  } else if (!unwritten(st, p.region)) {
+    const Value v = fresh(p.name, p.type);
+    st.store[p.region] = v;
+    return v;
   }
-  emit(st, &Hooks::onUninitRead, UninitEvent{at, p.name, p.refs});
+  // Reading a freed block is USE_AFTER_FREE, whatever it held.
+  const Object* object = st.objects.find(u_.rootOf(p.region));
+  if (!object || object->status != Object::Status::Freed)
+    emit(st, &Hooks::onUninitRead, UninitEvent{at, p.name, p.refs, p.type, p.region});
   std::string name = p.name;
   const Region r = u_.get(p.region);
   if (r.kind == RegionKind::Field) {
@@ -694,9 +702,18 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
       name = "(" + object->second + "." + field->second + ")";
   }
   const Value v = fresh(name, p.type);
-  if (!u_.get(p.region).weak)
-    st.store[p.region] = v; // reported once per path
+  st.store[p.region] = v; // reported once per path
   return v;
+}
+
+bool Engine::unwritten(const State& st, RegionId region) const {
+  for (RegionId r = region; r; r = u_.get(r).parent) {
+    if (contains(st.uninit, r))
+      return true;
+    if (st.store.find(r)) // a value assigned to the whole
+      return false;
+  }
+  return false;
 }
 
 void Engine::escapeRegion(State& st, RegionId region) {
@@ -708,9 +725,13 @@ void Engine::escapeRegion(State& st, RegionId region) {
     return;
   o.escaped = true;
   std::erase_if(st.uninit, [&](RegionId r) { return u_.rootOf(r) == root; });
+  escapeContents(st, root);
+}
+
+void Engine::escapeContents(State& st, RegionId region) {
   std::vector<Value> inside;
   for (const auto& [r, v] : st.store) {
-    if (u_.rootOf(r) == root)
+    if (u_.within(r, region))
       inside.push_back(v);
   }
   for (const Value& v : inside)
@@ -721,8 +742,10 @@ void Engine::escapeRegion(State& st, RegionId region) {
 void Engine::escape(State& st, const Value& v) {
   switch (v.kind) {
   case Value::Kind::Addr:
-  case Value::Kind::Aggregate:
     escapeRegion(st, v.id);
+    break;
+  case Value::Kind::Aggregate: // a copy: only what it points to is shared
+    escapeContents(st, v.id);
     break;
   case Value::Kind::Sym: {
     const SymInfo info = u_.sym(v.id);
@@ -761,6 +784,8 @@ void Engine::store(State& st, const Place& p, Value v) {
     return;
   }
   const Region target = u_.get(p.region);
+  if (p.unionMember)
+    havoc(st, target.parent); // the other members share the bytes
   if (!isPrivate(st, p.region)) {
     escape(st, v);
     // A write through an unknown pointer or to a global may alias other
@@ -796,7 +821,7 @@ void Engine::store(State& st, const Place& p, Value v) {
         path.push_back(x);
       copy.emplace_back(std::move(path), value);
     }
-    const bool sourceUninit = contains(st.uninit, v.id);
+    const bool sourceUninit = unwritten(st, v.id);
     overwrite(st, p.region);
     for (const auto& [path, value] : copy) {
       RegionId to = p.region;
@@ -808,6 +833,8 @@ void Engine::store(State& st, const Place& p, Value v) {
     }
     if (sourceUninit)
       insertSorted(st.uninit, p.region);
+    else if (unwritten(st, p.region))
+      st.store[p.region] = fresh("(copy)", p.type); // inside an unwritten record
     return;
   }
   if (v.kind == Value::Kind::Null) {
@@ -830,14 +857,17 @@ bool Engine::deref(State& st, const Value& pointer, const ir::Node* node, const 
   declRefs(expr, e.decls);
   e.byCall = byCall;
   const Nullness n = nullness(st, pointer);
+  // Passing an unchecked result to a callee that reads it: one report.
+  const SymId origin = pointer.isSym() ? u_.sym(pointer.id).origin : 0;
+  const bool unchecked = byCall && origin && u_.sym(origin).mayBeNull;
   if (pointer.kind == Value::Kind::Uninit) {
-    emit(st, &Hooks::onUninitRead, UninitEvent{node, e.name, e.decls});
+    emit(st, &Hooks::onUninitRead, UninitEvent{node, e.name, e.decls, typeOf(expr)});
     return true;
   }
   if (n != Nullness::Null)
     e.target = targetOf(pointer);
   emit(st, &Hooks::onDeref, e);
-  if (byCall)
+  if (byCall && !(unchecked && n == Nullness::Unknown))
     return true; // the callee may cope with it (memcpy of 0 bytes)
   if (n == Nullness::Null) {
     lostObjects(st, node);
@@ -860,6 +890,10 @@ void Engine::release(State& st, const Value& pointer, Family family, const ir::N
   const RegionKind kind = u_.get(target).kind;
   if (kind != RegionKind::Heap && kind != RegionKind::Pointee)
     return; // &x, p + 1, an array: not something we track
+  // A descriptor is closed, not freed: the release checkers do not apply.
+  const bool descriptor = !isPointerValue(pointer);
+  if (descriptor && u_.sym(pointer.id).op != "handle")
+    return;
   ReleaseEvent e;
   e.node = node;
   e.pointer = pointer;
@@ -869,7 +903,8 @@ void Engine::release(State& st, const Value& pointer, Family family, const ir::N
   declRefs(expr, e.decls);
   if (const Object* o = st.objects.find(target))
     e.before = *o;
-  emit(st, &Hooks::onRelease, e);
+  if (!descriptor)
+    emit(st, &Hooks::onRelease, e);
   Object& o = st.objects[target];
   o.status = Object::Status::Freed;
   o.freeNode = node;
@@ -914,7 +949,19 @@ Value Engine::allocate(State& st, const ir::Node* site, Family family, bool nonN
   info.op = "alloc";
   info.pointer = true;
   info.region = region;
+  info.source = site;
+  info.mayBeNull = !nonNull;
+  const ir::Type* type = typeOf(site);
+  if (type && !isPointerType(type)) {
+    if (const auto t = midend::intTypeOf(type)) { // open()
+      info.op = "handle";
+      info.pointer = false;
+      info.mayBeNull = false;
+      info.type = *t;
+    }
+  }
   const SymId s = u_.newSym(std::move(info));
+  u_.sym(s).origin = s;
   if (nonNull)
     st.facts[s].nullness = Nullness::NonNull;
   return Value::sym(s);

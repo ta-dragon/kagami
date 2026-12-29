@@ -191,6 +191,11 @@ CREATE TABLE IF NOT EXISTS unit_info(
   PRIMARY KEY(snapshot_id, unit_id),
   FOREIGN KEY(snapshot_id, unit_id) REFERENCES compilation_unit(snapshot_id, id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS truncated_function(
+  snapshot_id TEXT NOT NULL REFERENCES snapshot(id) ON DELETE CASCADE,
+  function_id INTEGER NOT NULL,
+  PRIMARY KEY(snapshot_id, function_id)
+);
 CREATE TABLE IF NOT EXISTS unit_diagnostic(
   snapshot_id TEXT NOT NULL,
   unit_id TEXT NOT NULL,
@@ -523,8 +528,13 @@ bool Store::insertResult(const ResultRecord& record) {
           .integer(record.ordinal)
           .text(record.function)
           .text(record.file)
-          .run())
-    return true;
+          .run()) {
+    if (!record.truncated)
+      return true;
+    Stmt cut(db_, "INSERT INTO truncated_function(snapshot_id,function_id) VALUES(?,?)");
+    if (cut.text(record.snapshotId).integer(record.ordinal).run())
+      return true;
+  }
   setDbError(db_, "insert function failed: ", error);
   return false;
 }
@@ -641,12 +651,15 @@ std::vector<ResultRecord> Store::listResults(const std::string& snapshotId) {
     error = "store is not open";
     return rows;
   }
-  Stmt stmt(db_, "SELECT snapshot_id,id,demangled_name,loc_start FROM \"function\" "
-                 "WHERE ?1='' OR snapshot_id=?1 ORDER BY snapshot_id,id");
+  Stmt stmt(db_, "SELECT f.snapshot_id,f.id,demangled_name,loc_start,t.function_id IS NOT NULL "
+                 "FROM \"function\" f LEFT JOIN truncated_function t "
+                 "ON t.snapshot_id=f.snapshot_id AND t.function_id=f.id "
+                 "WHERE ?1='' OR f.snapshot_id=?1 ORDER BY f.snapshot_id,f.id");
   stmt.text(snapshotId);
   int rc = SQLITE_OK;
   while ((rc = stmt.step()) == SQLITE_ROW)
-    rows.push_back({stmt.column(0), stmt.columnInt(1), stmt.column(2), stmt.column(3)});
+    rows.push_back({stmt.column(0), stmt.columnInt(1), stmt.column(2), stmt.column(3),
+                    stmt.columnInt(4) != 0});
   if (rc != SQLITE_DONE)
     setDbError(db_, "list functions failed: ", error);
   return rows;

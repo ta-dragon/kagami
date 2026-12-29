@@ -639,6 +639,8 @@ std::string Engine::fingerprint(const State& st) const {
     const SymId s = d.numbers.order[i];
     const SymInfo& info = u_.sym(s);
     d.facts(s);
+    d.key.put(info.mayBeNull ? static_cast<std::uint64_t>(info.source->id) + 1 : 0);
+    d.key.put(info.origin && info.origin != s ? 1 + d.numbers.of(info.origin) : 0);
     d.key.put(info.args.size());
     if (!info.args.empty()) {
       d.key.bytes += info.op;
@@ -859,7 +861,7 @@ void Engine::logCondition(const State& before, const ir::Node* cond, const ir::N
 }
 
 void Engine::finishConditions() {
-  if (truncated_)
+  if (truncated_ || options_.incomplete)
     return; // "on every path" cannot be claimed
   std::vector<std::pair<int, ConditionLog*>> ordered;
   for (auto& [node, log] : conditions_) {

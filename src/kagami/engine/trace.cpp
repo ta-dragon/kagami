@@ -128,6 +128,10 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
     const PathEvent& e = *path[i];
     if (e.kind == PathEvent::Kind::Branch)
       continue;
+    if (e.kind == PathEvent::Kind::Decl) { // only an uninitialised read cares
+      keep[i] = r.eventKind == "uninit" && seen.count(e.target) != 0;
+      continue;
+    }
     const bool object = e.region && objects.count(e.region);
     const bool variable = e.target >= 0 && wanted.count(e.target);
     if (e.kind == PathEvent::Kind::Free || e.kind == PathEvent::Kind::Escape) {
@@ -189,7 +193,7 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
       d.symbol = e.sources.empty() ? "" : nameOf(e.sources.front());
       break;
     case PathEvent::Kind::Alloc:
-      d.kind = "alloc";
+      d.kind = allocationKind(st, e.region);
       d.symbol = nameOf(e.target);
       d.value = u_.get(e.region).kind == RegionKind::Heap ? tokens_[e.region] : "";
       allocated.insert(e.region);
@@ -198,6 +202,10 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
       d.kind = "free";
       d.symbol = e.text;
       d.value = tokens_.count(e.region) ? tokens_[e.region] : "";
+      break;
+    case PathEvent::Kind::Decl:
+      d.kind = "decl";
+      d.symbol = nameOf(e.target);
       break;
     case PathEvent::Kind::Escape:
       d.kind = "escape";
@@ -220,7 +228,7 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
   if (r.region && u_.get(r.region).kind == RegionKind::Heap && !allocated.count(r.region)) {
     if (const Object* o = st.objects.find(r.region); o && o->allocNode) {
       analysis::DefectEvent d;
-      d.kind = "alloc";
+      d.kind = allocationKind(st, r.region);
       d.value = tokens_[r.region];
       d.loc = location(o->allocNode);
       out.insert(out.begin(), std::move(d));
@@ -272,6 +280,7 @@ void Engine::report(const State& st, size_t checker, Context::Report r) {
 const State& Context::state() const { return *state_; }
 const Universe& Context::universe() const { return engine_->u_; }
 const ir::Node& Context::function() const { return engine_->fn_; }
+bool Context::incomplete() const { return engine_->options_.incomplete; }
 Nullness Context::nullness(const Value& v) const { return engine_->nullness(*state_, v); }
 std::optional<midend::IntRange> Context::range(const Value& v) const {
   return engine_->range(*state_, v);

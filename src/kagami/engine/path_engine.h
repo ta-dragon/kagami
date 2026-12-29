@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -70,6 +71,8 @@ struct UninitEvent {
   const ir::Node* node = nullptr;
   std::string name;
   std::vector<int> decls;
+  const ir::Type* type = nullptr; ///< type of the place read
+  RegionId region = 0;            ///< place read (0: the pointer itself)
 };
 
 /// Binary / unary / ++ / -- operator, or a conversion to another type, before
@@ -94,6 +97,21 @@ struct CallEvent {
   const ir::Node* node = nullptr;
   std::string name;
   std::vector<Value> args;
+};
+
+/// `+`, `-`, `++`, `--` on a pointer by a non-zero amount, or the address of a
+/// member or element of one (`&p->m`, `&p[i]`).
+struct PointerArithEvent {
+  const ir::Node* node = nullptr; ///< the operation
+  Value pointer;
+  std::string name;       ///< source text of the pointer
+  std::vector<int> decls; ///< variables the pointer expression reads
+};
+
+/// A return statement with a value, before the value leaves the function.
+struct ReturnEvent {
+  const ir::Node* node = nullptr;
+  Value value;
 };
 
 /// An object still allocated and unreachable for callers when a path ends.
@@ -128,6 +146,10 @@ class Context {
   const State& state() const;
   const Universe& universe() const;
   const ir::Node& function() const;
+  /// The function did not parse completely: "on every path", "null on this
+  /// path", "never written" and "never released" rest on statements that may
+  /// be missing.
+  bool incomplete() const;
   Nullness nullness(const Value& v) const;
   std::optional<midend::IntRange> range(const Value& v) const;
   /// Only what the path established, not the range of the type.
@@ -172,6 +194,8 @@ class Hooks {
   virtual void onCall(Context&, const CallEvent&) {}
   virtual void onLeak(Context&, const LeakEvent&) {}
   virtual void onCondition(Context&, const ConditionSummary&) {}
+  virtual void onPointerArith(Context&, const PointerArithEvent&) {}
+  virtual void onReturn(Context&, const ReturnEvent&) {}
 };
 
 struct RunOptions {
@@ -181,6 +205,9 @@ struct RunOptions {
   /// Callee name → definition: calls are followed one level (executor only).
   const std::map<std::string, const ir::Node*>* inlineCallees = nullptr;
   bool keepExitStates = false; ///< keep variables and collect exit states
+  /// declIds of functions of this TU that may return null.
+  const std::set<int>* nullReturners = nullptr;
+  bool incomplete = false; ///< see Context::incomplete
 };
 
 struct RunResult {
@@ -199,6 +226,10 @@ struct RunResult {
   /// Exit states keep the returned value under this region key.
   static constexpr int kReturnSlot = -2;
 };
+
+/// declIds of the functions of `fns` with a pointer result that return null
+/// on some path: a literal, or the unchecked result of a call that may.
+std::set<int> nullReturningFunctions(const std::vector<ir::Node*>& fns, const RunOptions& options);
 
 /// Explore `cfg` (of Function node `fn`) once for all hooks.
 RunResult run(const midend::Cfg& cfg, const ir::Node& fn, const std::vector<Hooks*>& hooks,

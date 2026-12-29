@@ -48,6 +48,30 @@ TEST(R01, AnalyzePersistsAndEveryCommandSeesTheSnapshot) {
   EXPECT_NE(rep.out.find("a.c"), std::string::npos) << "DB 経由でも位置が残ること: " << rep.out;
 }
 
+// T-79a: "analyzed only in part" survives the database, also without a defect.
+TEST(R01, TruncatedFunctionsAreNamedByEveryReport) {
+  TempDir t;
+  std::string src = "int c(void);\nint wide(void) {\n  int s = 0;\n";
+  for (int i = 0; i < 12; ++i)
+    src += "  int v" + std::to_string(i) + " = 0; if (c()) v" + std::to_string(i) + " = 1;\n";
+  for (int i = 0; i < 12; ++i)
+    src += "  s += v" + std::to_string(i) + ";\n";
+  t.write("src/a.c", src + "  return s;\n}\nint small(void) { return 0; }\n");
+  const std::string db = " --db \"" + t.path("k.db") + "\"";
+  const auto a =
+      runCli("analyze \"" + t.path("src") + "\" --out \"" + t.path("r.json") + "\"" + db);
+  ASSERT_EQ(a.code, 0) << a.out;
+  expectContains(a.out, "in 1 functions: wide");
+  const std::string row = "\"function\": \"wide\"";
+  const std::string direct = slurp(t.path("r.json"));
+  const auto stored = runCli("report --format json" + db);
+  for (const std::string& json : {direct, stored.out}) {
+    expectContains(json, row);
+    expectContains(json, "\"truncated\": true");
+    EXPECT_EQ(json.find("\"small\""), std::string::npos) << json;
+  }
+}
+
 TEST(R01, UnknownSnapshotIsAnError) {
   TempDir t;
   EXPECT_NE(runCli("report no-such-snapshot --format json --db \"" + t.path("k.db") + "\"").code,

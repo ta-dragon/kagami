@@ -20,7 +20,7 @@ using NodeSet = std::unordered_set<const ir::Node*>;
 
 /// One step recorded on a path; the chain is a tree in an arena.
 struct PathEvent {
-  enum class Kind { Assign, Alloc, Branch, Free, Escape, Havoc };
+  enum class Kind { Assign, Alloc, Branch, Free, Escape, Havoc, Decl };
   Kind kind = Kind::Assign;
   const ir::Node* node = nullptr; ///< where it happened
   const ir::Node* stmt = nullptr; ///< Branch: the controlling statement
@@ -40,6 +40,7 @@ struct Place {
   int decl = -1; ///< set when it is a variable itself
   std::string name;
   std::vector<int> refs; ///< variables naming it
+  bool unionMember = false;
 };
 
 struct Out {
@@ -135,6 +136,7 @@ class Engine {
   /// Store and record the write; `rhs` is the expression the value came from.
   void assign(State& st, const Place& p, Value v, const ir::Node* node, const ir::Node* rhs,
               bool accumulates);
+  void pointerArith(const State& st, const ir::Node* n, const ir::Node* expr, const Value& pointer);
   void divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d);
   Conds condition(State st, const ir::Node* n, const ir::Node* stmt);
   Conds branchValue(State st, const Value& v, const ir::Node* n, const ir::Node* stmt);
@@ -146,6 +148,9 @@ class Engine {
   Outs evalCall(State st, const ir::Node* n);
   Outs evalOperatorCall(State st, const ir::Node* n, const ir::Node* op);
   void handOver(State& st, RegionId object);
+  /// `arg` bound to a reference or only discarded: evaluated without reading
+  /// a variable that was never written.
+  Outs evalUnread(State st, const ir::Node* arg);
   Outs applyCall(State st, const ir::Node* call, const ir::Node* callee, std::vector<Value> args,
                  const std::vector<Place>& refs);
   Outs evalNew(State st, const ir::Node* n);
@@ -190,7 +195,10 @@ class Engine {
   void store(State& st, const Place& p, Value v);
   void escape(State& st, const Value& v);
   void escapeRegion(State& st, RegionId region);
+  void escapeContents(State& st, RegionId region);
   void clobber(State& st);
+  /// Nothing was ever written to `region`.
+  bool unwritten(const State& st, RegionId region) const;
   void havoc(State& st, RegionId region);
   void overwrite(State& st, RegionId region);
   /// Returns false when the path ends here (certain null dereference).
@@ -206,6 +214,10 @@ class Engine {
   // --- reports (trace.cpp) --------------------------------------------------
   void record(State& st, PathEvent e);
   void report(const State& st, size_t checker, Context::Report r);
+  const char* allocationKind(const State& st, RegionId region) const {
+    const Object* o = st.objects.find(region);
+    return o && o->family == Family::File ? "acquire" : "alloc";
+  }
   std::vector<analysis::DefectEvent> trace(const State& st, const Context::Report& r);
   void declRefs(const ir::Node* n, std::vector<int>& out) const;
   std::string nameOf(int decl) const;
