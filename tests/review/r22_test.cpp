@@ -311,28 +311,69 @@ TEST(R22, SnapshotIdOrDirectoryIsExplicit) {
             0);
 }
 
-#ifdef _WIN32
 namespace {
+
+#ifdef _WIN32
+/// A build script in the project: it runs there, whatever the caller's
+/// directory is.
+std::string writeScript(const Project& p, const std::string& body) {
+  return p.t.write("build.cmd", "@echo off\r\ncd /d \"%~dp0\"\r\n" + body);
+}
+std::string compile(const std::string& args) { return "call gcc " + args + "\r\n"; }
+std::string removeFile(const std::string& file) { return "del " + file + "\r\n"; }
+std::string exitWith(int code) { return "exit /b " + std::to_string(code) + "\r\n"; }
+const char* const kResponseFile = "-DBAD";
+const char* const kWaitASecond = "ping -n 2 127.0.0.1 >nul";
+#else
+void makeExecutable(const std::string& file) {
+  fs::permissions(file, fs::perms::owner_exec, fs::perm_options::add);
+}
+std::string writeScript(const Project& p, const std::string& body) {
+  const std::string file =
+      p.t.write("build.sh", "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\n" + body);
+  makeExecutable(file);
+  return file;
+}
+std::string compile(const std::string& args) { return "gcc " + args + "\n"; }
+std::string removeFile(const std::string& file) { return "rm " + file + "\n"; }
+std::string exitWith(int code) { return "exit " + std::to_string(code) + "\n"; }
+// Quoted as only the POSIX rules understand it.
+const char* const kResponseFile = "'-DBAD'";
+const char* const kWaitASecond = "sleep 1";
+#endif
 
 /// A directory with a compiler that does nothing, put on PATH of this process.
 struct FakeCompiler {
   TempDir t;
   std::string old = std::getenv("PATH") ? std::getenv("PATH") : "";
   FakeCompiler() {
+#ifdef _WIN32
     t.write("gcc.cmd", "@exit /b 0\r\n");
     _putenv_s("PATH", (t.root.string() + ";" + old).c_str());
+#else
+    // A link, as distributions install compilers: the name must survive.
+    makeExecutable(t.write("real-driver", "#!/bin/sh\nexit 0\n"));
+    fs::create_symlink(t.root / "real-driver", t.root / "gcc");
+    setenv("PATH", (t.root.string() + ":" + old).c_str(), 1);
+#endif
   }
-  ~FakeCompiler() { _putenv_s("PATH", old.c_str()); }
+  ~FakeCompiler() {
+#ifdef _WIN32
+    _putenv_s("PATH", old.c_str());
+#else
+    setenv("PATH", old.c_str(), 1);
+#endif
+  }
 };
 
-/// build.cmd compiling `source` several times, each with its own macro.
+/// A script compiling `source` several times, each with its own macro.
 std::string buildScript(const Project& p, const std::string& macro, int times,
                         const std::string& tail = "") {
-  std::string script = "@echo off\r\ncd /d \"%~dp0\"\r\n";
+  std::string script;
   for (int i = 0; i < times; ++i)
-    script += "call gcc -D" + macro + " -DN=" + std::to_string(i) + " -c a.c -o a" +
-              std::to_string(i) + ".o\r\n";
-  return p.t.write("build.cmd", script + tail);
+    script += compile("-D" + macro + " -DN=" + std::to_string(i) + " -c a.c -o a" +
+                      std::to_string(i) + ".o");
+  return writeScript(p, script + tail);
 }
 
 CliRun buildCli(const Project& p, const std::string& script, const std::string& id,
@@ -346,21 +387,25 @@ TEST(R22, BuildCapturesCompilerCallsAndAnalyzesThem) {
   FakeCompiler compiler;
   Project p;
   p.t.write("a.c", guarded("BAD", "f"));
-  p.t.write("flags.rsp", "-DBAD");
+  p.t.write("flags.rsp", kResponseFile);
   const std::string script =
-      p.t.write("build.cmd", "@echo off\r\ncd /d \"%~dp0\"\r\ncall gcc @flags.rsp -c a.c -o a.o\r\n"
-                             "del flags.rsp\r\n");
+      writeScript(p, compile("@flags.rsp -c a.c -o a.o") + removeFile("flags.rsp"));
   const auto b = buildCli(p, script, "s1", p.db);
   ASSERT_EQ(b.code, 0) << b.out;
   const auto r = p.analyze();
   EXPECT_TRUE(has(slurp(p.t.path("r.json")), "KGM-NUL-001")) << r.out;
+  backend::Store store;
+  ASSERT_TRUE(store.open(p.t.path("k.db"))) << store.error;
+  const auto units = store.listUnitDetails("s1");
+  ASSERT_EQ(units.size(), 1u);
+  EXPECT_FALSE(has(units[0].command, "real-driver")) << units[0].command;
 }
 
 TEST(R22, FailingBuildForwardsItsExitCode) {
   FakeCompiler compiler;
   Project p;
   p.t.write("a.c", "int a;\n");
-  const std::string script = buildScript(p, "X", 1, "exit /b 7\r\n");
+  const std::string script = buildScript(p, "X", 1, exitWith(7));
   const auto b = buildCli(p, script, "s1", p.db);
   EXPECT_EQ(b.code, 7) << b.out;
   EXPECT_FALSE(fs::exists(p.t.root / "k.db")) << "nothing stored";
@@ -394,11 +439,20 @@ TEST(R22, WrapperDirectoryMayHaveAnyUnicodeName) {
   TempDir t;
   const fs::path dir = t.root / core::toFsPath("道具 é");
   fs::create_directories(dir);
+  capture::BuildOptions options;
+  // The command is found only if PATH has the wrapper program's directory.
+#ifdef _WIN32
   std::ofstream(dir / "kagami.exe") << "x";
   std::ofstream(dir / "kagami_probe.cmd") << "@exit /b 5\n";
-  capture::BuildOptions options;
   options.wrapperProgram = core::fromFsPath(dir / "kagami.exe");
-  options.buildCommand = "kagami_probe.cmd"; // found only if PATH has the directory
+  options.buildCommand = "kagami_probe.cmd";
+#else
+  std::ofstream(dir / "kagami") << "x";
+  std::ofstream(dir / "kagami_probe") << "#!/bin/sh\nexit 5\n";
+  makeExecutable((dir / "kagami_probe").string());
+  options.wrapperProgram = core::fromFsPath(dir / "kagami");
+  options.buildCommand = "kagami_probe";
+#endif
   EXPECT_EQ(capture::runBuild(options).exitCode, 5);
 }
 
@@ -407,11 +461,10 @@ TEST(R22, RunBuildLeavesTheParentEnvironmentAlone) {
   capture::BuildOptions options;
   const std::string before = std::getenv("PATH");
   options.wrapperDir = p.t.root.string();
-  options.buildCommand = "ping -n 2 127.0.0.1 >nul";
+  options.buildCommand = kWaitASecond;
   std::thread run([&] { capture::runBuild(options); });
   std::this_thread::sleep_for(std::chrono::milliseconds(300)); // while the build is running
   EXPECT_EQ(std::getenv("KAGAMI_BUILD_LOG"), nullptr);
   EXPECT_EQ(std::string(std::getenv("PATH")), before);
   run.join();
 }
-#endif
