@@ -13,6 +13,9 @@ A case (one line of cases.jsonl) is
            "juliet"  a report outside every good* function/file is on the defect
            "lines"   a report on one of `lines` ({file: [line, ...]}) is
            "file"    any report in the case is
+           "function" a report within `range` (first, last line) is, unless the
+                     case's `pair` (the fixed function) has one of the same
+                     checker too; "near" when not within 2 lines of `lines`
   split  "tune" or "holdout"
 
 Only reports whose CWE family equals that of the case are judged; others are
@@ -87,6 +90,14 @@ def load_cases(root, pattern=None, split=None):
     return cases
 
 
+def linux_env():
+    """The environment without the Windows directories WSL adds to PATH: clang
+    looks for a tool chain in each of them for every file, which is slow."""
+    path = os.environ.get("PATH", "").split(os.pathsep)
+    return {**os.environ,
+            "PATH": os.pathsep.join(p for p in path if not p.startswith("/mnt/"))}
+
+
 def run_batch(kagami, root, work, index, cases, timeout, extra):
     """Analyse a batch; one that fails or times out is halved to find the case."""
     tmp = os.path.join(work, f"b{index}")
@@ -114,7 +125,7 @@ def run_batch(kagami, root, work, index, cases, timeout, extra):
                     [kagami, "analyze", "--captured", "s", *store, "--allow-partial",
                      "--format", "json", "--out", out]):
             p = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                               timeout=timeout, cwd=tmp)
+                               timeout=timeout, cwd=tmp, env=linux_env())
             log += p.stdout + p.stderr
             code = p.returncode
             if code not in (0, 1):
@@ -147,6 +158,12 @@ def run_batch(kagami, root, work, index, cases, timeout, extra):
                      "incomplete": sum(status.get(os.path.normpath(f)) != "complete"
                                        for f in c["files"])} for c in cases}
     for fn in report:
+        # Errors of a partly parsed file: KAGAMI is silent in the functions hit.
+        for d in fn.get("diagnostics", []):
+            path = d["file"]
+            path = os.path.normpath(os.path.relpath(path, root) if os.path.isabs(path) else path)
+            for case in owner.get(os.path.normpath(fn["file"]), []):
+                res[case].setdefault("diagnostics", []).append([path, d["line"], d["message"][:100]])
         for d in fn.get("defects", []):
             path = d["location"]["file"]
             absolute = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
@@ -288,6 +305,33 @@ def judge(case, defect):
     return "tp"
 
 
+def judge_function(case, defects, fixed_defects):
+    """Verdicts for the "function" match. A report that the other version of
+    the function has too ("same") says nothing about the defect."""
+    fams = {family(c) for c in case["cwes"]}
+    (path, lines), = case["lines"].items()
+    first, last = case["range"]
+
+    def distance(d):
+        return min((abs(d["line"] - n) for n in lines), default=last)
+
+    mine = [d for d in defects if fams & {family(c) for c in d["cwe"]} and d["file"] == path
+            and first <= d["line"] <= last]
+    verdicts = [("other", d) for d in defects if d not in mine]
+    if not case["bad"]:
+        return verdicts + [("fp", d) for d in mine]
+    theirs = collections.Counter(
+        d["checker"] for d in fixed_defects
+        if fams & {family(c) for c in d["cwe"]} and d["in_range"])
+    for d in sorted(mine, key=distance, reverse=True):
+        if theirs[d["checker"]]:
+            theirs[d["checker"]] -= 1
+            verdicts.append(("same", d))
+        else:
+            verdicts.append(("tp" if distance(d) <= 2 else "near", d))
+    return verdicts
+
+
 def pct(a, b):
     return f"{100 * a / b:5.1f}%" if b else "    -"
 
@@ -299,14 +343,24 @@ def cmd_score(a):
     missed, wrong = [], []
     others = collections.Counter()
     with open(os.path.join(a.out, "results.jsonl"), encoding="utf-8") as f:
-        for line in f:
-            r = json.loads(line)
+        results = {r["id"]: r for r in map(json.loads, f)}
+        for r in results.values():
             c = cases[r["id"]]
             if a.filter and a.filter not in c["id"] and a.filter != c["group"]:
                 continue
-            verdicts = [(judge(c, d), d) for d in r.get("defects", [])]
+            if c["match"] == "function":
+                other = cases[c["pair"]]
+                (path, _), = other["lines"].items()
+                lo, hi = other["range"]
+                fixed = [{**d, "in_range": d["file"] == path and lo <= d["line"] <= hi}
+                         for d in results.get(c["pair"], {}).get("defects", [])]
+                verdicts = judge_function(c, r.get("defects", []), fixed)
+            else:
+                verdicts = [(judge(c, d), d) for d in r.get("defects", [])]
             n = collections.Counter(v for v, _ in verdicts)
-            for key in ((c["split"], c["group"]), (c["split"], "TOTAL")):
+            # "area/kind" groups are also summed per area.
+            area = {c["group"].split("/")[0], c["group"], "TOTAL"}
+            for key in ((c["split"], g) for g in area):
                 t = rows[key]
                 t["errors"] += "error" in r
                 partial = r.get("incomplete", 0) > 0
@@ -319,6 +373,7 @@ def cmd_score(a):
                 # Juliet cases hold good functions next to the bad one.
                 t["clean"] += not c["bad"] or c["match"] == "juliet"
                 t["dirty"] += (not c["bad"] or c["match"] == "juliet") and n["fp"] > 0
+                t["same"] += c["bad"] and n["same"] > 0
                 t["tp"] += n["tp"]
                 t["fp"] += n["fp"]
                 t["other"] += n["other"]
@@ -341,6 +396,10 @@ def cmd_score(a):
             if t["partial"]:
                 print(f"{'  without cases that parse only in part':44} "
                       f"{pct(t['whole_hit'], t['whole_bad'])} {t['whole_hit']:>5}/{t['whole_bad']:<5}")
+    for split in ("tune", "holdout"):
+        if rows[split, "TOTAL"]["same"]:
+            print(f"[{split}] cases with a report that is there before and after the fix: "
+                  f"{rows[split, 'TOTAL']['same']}")
     if a.list:
         print("\n[tune] missed:")
         print("\n".join(sorted(missed)[:a.list]))
