@@ -170,6 +170,7 @@ std::vector<State> Engine::exec(Frame& f, State st, const ir::Node* s) {
         if (isPointerType(type))
           o.value = asPointer(o.value, expr);
         o.value = convert(o.state, o.value, type);
+        emit(o.state, &Hooks::onReturn, ReturnEvent{s, o.value});
         escape(o.state, o.value);
       }
       if (options_.keepExitStates && expr) {
@@ -285,7 +286,8 @@ void Engine::assign(State& st, const Place& p, Value v, const ir::Node* node, co
       const ir::Node* source = strip(rhs);
       while (source && source->kind == K::Cast && !source->kids.empty())
         source = strip(source->kids.back());
-      if (info.op == "alloc" && source && (source->kind == K::Call || source->kind == K::New))
+      if ((info.op == "alloc" || info.op == "handle") && source &&
+          (source->kind == K::Call || source->kind == K::New))
         e.kind = PathEvent::Kind::Alloc;
     }
   }
@@ -368,6 +370,8 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
       for (Out& o : eval(std::move(st), n->kids.front())) {
         if (access && !deref(o.state, o.value, n, base))
           continue;
+        if (!access)
+          pointerArith(o.state, n, base, o.value);
         const bool null = nullness(o.state, o.value) == Nullness::Null;
         member(std::move(o.state), null ? 0 : targetOf(o.value), refs);
       }
@@ -418,6 +422,8 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
         for (Out& b : eval(i.state, base)) {
           if (access && !deref(b.state, b.value, n, base))
             continue;
+          if (!access && at != 0)
+            pointerArith(b.state, n, base, b.value);
           const bool null = nullness(b.state, b.value) == Nullness::Null;
           element(std::move(b.state), null ? 0 : targetOf(b.value));
         }
@@ -651,6 +657,8 @@ Outs Engine::evalUnary(State st, const ir::Node* n) {
     for (PlaceOut& p : place(std::move(st), kid, true)) {
       const Value old = load(p.state, p.place, n);
       const ir::Type* type = typeOf(kid);
+      if (isPointerType(type))
+        pointerArith(p.state, n, kid, old);
       const Value next = arithmetic(p.state, op.substr(0, 1), old, Value::integer(1, kInt), type);
       assign(p.state, p.place, next, n, n, true);
       const Value result = prefix ? convert(p.state, next, type) : old;
@@ -736,12 +744,36 @@ Outs Engine::evalBinary(State st, const ir::Node* n) {
       }
       if (op == "/" || op == "%")
         divide(s, n, n->kids[1], b);
+      if (op == "+" || op == "-") {
+        // p + n, n + p, p - n, p - q: a null pointer operand with a non-zero other.
+        const auto zero = [&](const Value& x) {
+          const auto r = isPointerValue(x) ? std::nullopt : knownRange(s, x);
+          return r && r->lo == 0 && r->hi == 0;
+        };
+        const bool both = nullness(s, a) == Nullness::Null && nullness(s, b) == Nullness::Null;
+        if (isPointerType(typeOf(n->kids[0])) && !zero(b) && !both)
+          pointerArith(s, n, n->kids[0], a);
+        if (isPointerType(typeOf(n->kids[1])) && !zero(a) && !both)
+          pointerArith(s, n, n->kids[1], b);
+      }
       const Value v = arithmetic(s, op, a, b, n->type);
       out.push_back({std::move(s), v});
     }
     cap(out);
   }
   return out;
+}
+
+void Engine::pointerArith(const State& st, const ir::Node* n, const ir::Node* expr,
+                          const Value& pointer) {
+  if (ir::isNullConstant(expr))
+    return; // offsetof and similar idioms spell the null out
+  PointerArithEvent e;
+  e.node = n;
+  e.pointer = pointer;
+  e.name = exprText(expr);
+  declRefs(expr, e.decls);
+  emit(st, &Hooks::onPointerArith, e);
 }
 
 /// Reports through the hook. A certain trap does not end the path, so that
@@ -790,6 +822,8 @@ Outs Engine::evalAssign(State st, const ir::Node* n) {
             v = arithmetic(p.state, op, old, v, computed);
           }
         } else {
+          if (!(v.kind == Value::Kind::Int && v.bits == 0))
+            pointerArith(p.state, n, lhs, old);
           v = arithmetic(p.state, op, old, v, p.place.type);
         }
       }
@@ -827,6 +861,16 @@ Outs Engine::evalCall(State st, const ir::Node* n) {
   const ir::Node* calleeExpr = n->kids.front();
   const ir::Node* callee = strip(calleeExpr);
   const ir::Type* type = functionType(callee);
+
+  // A constructor call has no callee: every child is an argument, handed over.
+  if (isRecordType(n->type) && !type && !(callee && callee->kind == K::MemberRef)) {
+    for (Out& o : evalAll(std::move(st), n->kids)) {
+      escape(o.state, o.value);
+      clobber(o.state);
+      out.push_back({std::move(o.state), fresh("(object)", n->type)});
+    }
+    return out;
+  }
 
   std::vector<Arguments> paths;
   const bool named = callee && callee->kind == K::DeclRef && callee->type &&
@@ -977,7 +1021,16 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   };
   const auto result = [&](const std::string& op) {
     const Value v = fresh(op, call->type);
-    u_.sym(v.id).args = args;
+    SymInfo& info = u_.sym(v.id);
+    info.args = args;
+    info.source = call;
+    info.origin = v.id;
+    // strchr(s, '\0') finds the terminator.
+    const bool found = (name == "strchr" || name == "strrchr") && args.size() > 1 &&
+                       args[1].kind == Value::Kind::Int && args[1].bits == 0;
+    const bool summary =
+        callee && options_.nullReturners && options_.nullReturners->count(callee->declId);
+    info.mayBeNull = info.pointer && !found && ((model && model->mayReturnNull) || summary);
     return v;
   };
   if ((model && model->noReturn) || (callee && callee->isNoReturn))
@@ -995,7 +1048,13 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   };
 
   if (model) {
+    if (model->stream >= 0 && static_cast<size_t>(model->stream) < args.size() &&
+        isPointerValue(args[model->stream]))
+      deref(st, args[model->stream], call, argExpr(model->stream), true);
     if (model->releases != Family::None) {
+      if (!args.empty() && !model->handle && model->releases == Family::File &&
+          isPointerValue(args[0]))
+        deref(st, args[0], call, argExpr(0), true);
       if (!args.empty())
         release(st, args[0], model->releases, call, argExpr(0));
       return done(std::move(st), result(name));
@@ -1042,8 +1101,13 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
             escape(st, args[1]); // pointers inside are copied
         }
       }
-      if (model->returnsFirst && !args.empty())
-        return done(std::move(st), args[0]);
+      if (model->returnsFirst && !args.empty()) {
+        if (!model->mayReturnNull)
+          return done(std::move(st), args[0]);
+        const Value v = result(name); // fgets: the buffer or null
+        u_.sym(v.id).region = isPointerValue(args[0]) ? targetOf(args[0]) : 0;
+        return done(std::move(st), v);
+      }
       if (name == "abs" && args.size() == 1 && args[0].kind == Value::Kind::Int) {
         const long long x = midend::normalizeInt(static_cast<std::uint64_t>(args[0].bits), kInt);
         const auto f = midend::foldUnary("-", x, kInt);

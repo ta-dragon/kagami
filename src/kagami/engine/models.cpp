@@ -3,6 +3,7 @@
 #include "engine/models.h"
 
 #include <map>
+#include <utility>
 
 namespace kagami::engine {
 
@@ -24,13 +25,21 @@ FunctionModel releaser(Family f) {
 
 std::map<std::string, FunctionModel> buildModels() {
   std::map<std::string, FunctionModel> m;
-  for (const char* n : {"malloc", "calloc", "strdup", "_strdup", "strndup"})
+  for (const char* n : {"malloc", "calloc", "aligned_alloc", "strdup", "_strdup", "strndup"})
     m[n] = allocator(Family::Malloc);
   m["strdup"].readsArguments = m["_strdup"].readsArguments = m["strndup"].readsArguments = true;
-  for (const char* n : {"fopen", "fdopen", "tmpfile", "popen", "_popen"})
+  for (const char* n : {"fopen", "fdopen", "tmpfile", "popen", "_popen", "opendir"})
     m[n] = allocator(Family::File);
+  for (const char* n : {"open", "_open"}) {
+    m[n] = allocator(Family::File);
+    m[n].handle = true;
+  }
+  for (const char* n : {"close", "_close"}) {
+    m[n] = releaser(Family::File);
+    m[n].handle = true;
+  }
   m["free"] = releaser(Family::Malloc);
-  for (const char* n : {"fclose", "pclose", "_pclose"})
+  for (const char* n : {"fclose", "pclose", "_pclose", "closedir"})
     m[n] = releaser(Family::File);
   m["realloc"].reallocates = true;
   m["realloc"].keepsArguments = false;
@@ -41,7 +50,7 @@ std::map<std::string, FunctionModel> buildModels() {
 
   // Read their arguments and write nothing the caller can see.
   for (const char* n : {"strlen", "strcmp", "strncmp", "memcmp", "strchr", "strrchr", "strstr",
-                        "atoi", "atol", "atof"}) {
+                        "strpbrk", "memchr", "getenv", "atoi", "atol", "atof"}) {
     m[n].keepsArguments = false;
     m[n].pure = true;
     m[n].readsArguments = true;
@@ -66,6 +75,34 @@ std::map<std::string, FunctionModel> buildModels() {
                         "read", "recv", "strtol", "strtoul", "strtod"})
     m[n].keepsArguments = false;
   m["fgets"].returnsFirst = true;
+
+  // Streams are used, not kept.
+  for (const auto& [n, argument] : {std::pair<const char*, int>{"fgetc", 0},
+                                    {"getc", 0},
+                                    {"fgets", 2},
+                                    {"fputc", 1},
+                                    {"putc", 1},
+                                    {"fputs", 1},
+                                    {"fread", 3},
+                                    {"fwrite", 3},
+                                    {"fprintf", 0},
+                                    {"fscanf", 0},
+                                    {"fseek", 0},
+                                    {"ftell", 0},
+                                    {"rewind", 0},
+                                    {"ferror", 0},
+                                    {"feof", 0},
+                                    {"fileno", 0},
+                                    {"ungetc", 1},
+                                    {"clearerr", 0},
+                                    {"readdir", 0}}) {
+    m[n].keepsArguments = false;
+    m[n].stream = argument;
+  }
+  // strtok and bsearch keep or call back what they are given: unknown code.
+  for (const char* n : {"getenv", "strchr", "strrchr", "strstr", "strpbrk", "memchr", "strtok",
+                        "strtok_r", "bsearch", "localtime", "gmtime", "fgets", "readdir"})
+    m[n].mayReturnNull = true;
   return m;
 }
 

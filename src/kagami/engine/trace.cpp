@@ -191,7 +191,7 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
       d.symbol = e.sources.empty() ? "" : nameOf(e.sources.front());
       break;
     case PathEvent::Kind::Alloc:
-      d.kind = "alloc";
+      d.kind = allocationKind(st, e.region);
       d.symbol = nameOf(e.target);
       d.value = u_.get(e.region).kind == RegionKind::Heap ? tokens_[e.region] : "";
       allocated.insert(e.region);
@@ -222,7 +222,7 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
   if (r.region && u_.get(r.region).kind == RegionKind::Heap && !allocated.count(r.region)) {
     if (const Object* o = st.objects.find(r.region); o && o->allocNode) {
       analysis::DefectEvent d;
-      d.kind = "alloc";
+      d.kind = allocationKind(st, r.region);
       d.value = tokens_[r.region];
       d.loc = location(o->allocNode);
       out.insert(out.begin(), std::move(d));

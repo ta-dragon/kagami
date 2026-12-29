@@ -133,6 +133,7 @@ class Engine {
   /// Store and record the write; `rhs` is the expression the value came from.
   void assign(State& st, const Place& p, Value v, const ir::Node* node, const ir::Node* rhs,
               bool accumulates);
+  void pointerArith(const State& st, const ir::Node* n, const ir::Node* expr, const Value& pointer);
   void divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d);
   Conds condition(State st, const ir::Node* n, const ir::Node* stmt);
   Conds branchValue(State st, const Value& v, const ir::Node* n, const ir::Node* stmt);
@@ -200,6 +201,10 @@ class Engine {
   // --- reports (trace.cpp) --------------------------------------------------
   void record(State& st, PathEvent e);
   void report(const State& st, size_t checker, Context::Report r);
+  const char* allocationKind(const State& st, RegionId region) const {
+    const Object* o = st.objects.find(region);
+    return o && o->family == Family::File ? "acquire" : "alloc";
+  }
   std::vector<analysis::DefectEvent> trace(const State& st, const Context::Report& r);
   void declRefs(const ir::Node* n, std::vector<int>& out) const;
   std::string nameOf(int decl) const;

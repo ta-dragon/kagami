@@ -90,7 +90,8 @@ std::vector<DefectEvent> causalEvents(const Defect& d, std::set<std::string> nam
   size_t sink = d.events.size();
   for (size_t i = 0; i < d.events.size(); ++i) {
     const std::string& kind = d.events[i].kind;
-    if (atSink(d.events[i]) && kind != "assign" && kind != "decl" && kind != "alloc")
+    if (atSink(d.events[i]) && kind != "assign" && kind != "decl" && kind != "alloc" &&
+        kind != "acquire")
       sink = i; // the last reporting event at the position
   }
   const size_t end = sink < d.events.size() ? sink + 1 : d.events.size();
@@ -250,6 +251,15 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
   engine::RunOptions run;
   run.limits = engine::limitsForLevel(options.level);
   run.tu = &tu;
+  run.incomplete = std::any_of(tu.diagnostics.begin(), tu.diagnostics.end(), [](const auto& d) {
+    return d.severity == ir::Diagnostic::Severity::Error ||
+           d.severity == ir::Diagnostic::Severity::Fatal;
+  });
+  std::set<int> nullReturners;
+  if (!hooks.empty()) {
+    nullReturners = engine::nullReturningFunctions(fns, run);
+    run.nullReturners = &nullReturners;
+  }
   if (options.budget.steps != 0)
     run.budget = &budget; // an explicit budget bounds everything
 

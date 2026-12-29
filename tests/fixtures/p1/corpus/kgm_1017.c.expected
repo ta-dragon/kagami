@@ -1,2 +1,3 @@
 # T-70 corpus seed labels; <checker-id> <positive-line> or # comment.
 # good case: no expected defects.
+KGM-NUL-002 13

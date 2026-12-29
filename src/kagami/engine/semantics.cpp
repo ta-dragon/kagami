@@ -221,6 +221,8 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
     info.op = op;
     info.args = {a, b};
     info.pointer = true;
+    if (p.isSym())
+      info.origin = u_.sym(p.id).origin;
     RegionId target = nullness(st, p) == Nullness::Null ? 0 : targetOf(p);
     if (target) {
       const Region r = u_.get(target);
@@ -465,6 +467,11 @@ bool Engine::restrict(State& st, const Value& v, long long lo, long long hi, boo
     --r.hi;
   if (r.lo == r.hi && contains(f.excluded, r.lo))
     return false;
+  // A negative descriptor: the open failed, there is nothing to close.
+  if (r.hi < 0 && u_.sym(v.id).op == "handle") {
+    if (Object* o = st.objects.find(u_.sym(v.id).region))
+      o->status = Object::Status::None;
+  }
   if (!(r == *current) || f.range) {
     f.range = r;
     if (zeroCheck && r.contains(0) && !contains(f.excluded, 0LL))
@@ -784,6 +791,9 @@ bool Engine::deref(State& st, const Value& pointer, const ir::Node* node, const 
   declRefs(expr, e.decls);
   e.byCall = byCall;
   const Nullness n = nullness(st, pointer);
+  // Passing an unchecked result to a callee that reads it: one report.
+  const SymId origin = pointer.isSym() ? u_.sym(pointer.id).origin : 0;
+  const bool unchecked = byCall && origin && u_.sym(origin).mayBeNull;
   if (pointer.kind == Value::Kind::Uninit) {
     emit(st, &Hooks::onUninitRead, UninitEvent{node, e.name, e.decls});
     return true;
@@ -791,7 +801,7 @@ bool Engine::deref(State& st, const Value& pointer, const ir::Node* node, const 
   if (n != Nullness::Null)
     e.target = targetOf(pointer);
   emit(st, &Hooks::onDeref, e);
-  if (byCall)
+  if (byCall && !(unchecked && n == Nullness::Unknown))
     return true; // the callee may cope with it (memcpy of 0 bytes)
   if (n == Nullness::Null) {
     lostObjects(st, node);
@@ -814,6 +824,10 @@ void Engine::release(State& st, const Value& pointer, Family family, const ir::N
   const RegionKind kind = u_.get(target).kind;
   if (kind != RegionKind::Heap && kind != RegionKind::Pointee)
     return; // &x, p + 1, an array: not something we track
+  // A descriptor is closed, not freed: the release checkers do not apply.
+  const bool descriptor = !isPointerValue(pointer);
+  if (descriptor && u_.sym(pointer.id).op != "handle")
+    return;
   ReleaseEvent e;
   e.node = node;
   e.pointer = pointer;
@@ -823,7 +837,8 @@ void Engine::release(State& st, const Value& pointer, Family family, const ir::N
   declRefs(expr, e.decls);
   if (const Object* o = st.objects.find(target))
     e.before = *o;
-  emit(st, &Hooks::onRelease, e);
+  if (!descriptor)
+    emit(st, &Hooks::onRelease, e);
   Object& o = st.objects[target];
   o.status = Object::Status::Freed;
   o.freeNode = node;
@@ -868,7 +883,19 @@ Value Engine::allocate(State& st, const ir::Node* site, Family family, bool nonN
   info.op = "alloc";
   info.pointer = true;
   info.region = region;
+  info.source = site;
+  info.mayBeNull = !nonNull;
+  const ir::Type* type = typeOf(site);
+  if (type && !isPointerType(type)) {
+    if (const auto t = midend::intTypeOf(type)) { // open()
+      info.op = "handle";
+      info.pointer = false;
+      info.mayBeNull = false;
+      info.type = *t;
+    }
+  }
   const SymId s = u_.newSym(std::move(info));
+  u_.sym(s).origin = s;
   if (nonNull)
     st.facts[s].nullness = Nullness::NonNull;
   return Value::sym(s);
