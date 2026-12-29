@@ -100,6 +100,7 @@ Impact/Integrity は既定値。`Phase` は初提供 Phase。
 | KGM-LOG-009 | IDENTICAL_BRANCHES | 同一の then/else 本文 | 4 | Medium | 482 | P3 |
 | KGM-LOG-010 | INFINITE_LOOP | 脱出不能なループ | 3 | Medium | 835 | P3 |
 | KGM-LOG-011 | UNREACHABLE_BRANCH | 条件の矛盾による到達不能分岐 | 4 | Medium | 570 | P3 |
+| KGM-LOG-012 | EMPTY_ERROR_BRANCH | 失敗を検査して何もしない(`if (p == NULL) {}`) | 3 | Medium | 390 | P2 |
 
 ### 2.7 API 誤用
 
@@ -109,9 +110,17 @@ Impact/Integrity は既定値。`Phase` は初提供 Phase。
 | KGM-API-002 | STRCMP_RETURN_VALUE | strcmp/strncmp 戻り値の誤った使い方 | 4 | Medium | 253 | P2 |
 | KGM-API-003 | SCANF_RETURN_UNCHECKED | scanf 系戻り値未検査 | 3 | Medium | 252 | P2 |
 | KGM-API-004 | REALLOC_MISUSE | realloc 失敗時のポインタ消失 | 3 | High | 665 | P2 |
-| KGM-API-005 | MEMCPY_OVERLAP | memcpy の領域重複 | 3 | High | 129 | P2 |
+| KGM-API-005 | MEMCPY_OVERLAP | 重なる領域への memcpy/strcpy、書き込み先を読む sprintf | 4 | High | 475 | P2 |
 | KGM-API-006 | STAT_UNCHECKED | stat/open 等の失敗未検査 | 3 | Medium | 252 | P3 |
 | KGM-API-007 | VA_LIST_MISUSE | va_list 初期化/コピー誤り | 3 | High | 628 | P3 |
+| KGM-API-008 | UNCHECKED_RETURN | 失敗が重要な戻り値の破棄(権限変更・chroot・fgets/fread/recv・lock・rename)。`(void)` で抑止 | 1–4 | High–Low | 252/273 | P2 |
+| KGM-API-009 | WRONG_RETURN_CHECK | 戻り値を誤った値と比較(`fgets == EOF`、`fputs == 0`、size_t `< 0`、`open != 0`) | 2–4 | Medium/Low | 253 | P2 |
+| KGM-API-010 | SIZEOF_POINTER | ポインタの sizeof をバッファ長に使う、`sizeof(sizeof)` | 4 | Medium | 467 | P2 |
+| KGM-API-011 | POINTER_SCALING | バイト数を要素ポインタに加算(二重スケーリング) | 3 | High | 468 | P2 |
+| KGM-API-012 | FORMAT_ARGUMENT_MISMATCH | printf/scanf 系の引数の数・型の不一致 | 3–4 | High/Low | 685/686/688 | P2 |
+| KGM-API-013 | CALL_SIGNATURE_MISMATCH | 引数の数が異なる関数型へキャストして呼ぶ | 4 | High | 685 | P2 |
+| KGM-API-014 | MEMSET_ARGUMENTS | memset の値と長さの取り違え | 3–4 | High/Medium | 628 | P2 |
+| KGM-API-015 | PATH_BUFFER_SIZE | realpath / Path* の出力先が PATH_MAX・MAX_PATH 未満 | 4 | High | 785 | P2 |
 
 ### 2.8 並行(Concurrency)
 
@@ -134,6 +143,9 @@ Impact/Integrity は既定値。`Phase` は初提供 Phase。
 | KGM-CXX-006 | EXCEPTION_SAFETY_LEAK | throw 経路での解放漏れ(RAW new) | 3 | High | 401 | P3 |
 | KGM-CXX-007 | SHALLOW_COPY_OWNER | 所有権オブジェクトの shallow copy(二重解放等) | 3 | High | 672 | P3 |
 | KGM-CXX-008 | RETURN_REF_LOCAL | 局所参照/参照メンバの返却 | 4 | High | 562 | P3 |
+| KGM-CXX-009 | BROAD_CATCH | `catch(...)` / `std::exception` の握りつぶし(再送出・main は除く) | 1 | Low | 396 | P2 |
+| KGM-CXX-010 | EMPTY_CATCH | 空の catch | 1–3 | Medium/Low | 390/391 | P2 |
+| KGM-CXX-011 | GENERIC_THROW | `std::exception` そのものの送出 | 2 | Low | 397 | P2 |
 
 ### 2.10 テイント(セキュリティ) — 詳細は §3
 
@@ -145,6 +157,31 @@ Impact/Integrity は既定値。`Phase` は初提供 Phase。
 | KGM-TNT-004 | SQL_INJECTION | 文字列連結 SQL へのテイント | 89 | P3 |
 | KGM-TNT-005 | UNTRUSTED_COPY | バッファ関数へのテイント(長さ検証なし) | 120/788 | P2 |
 | KGM-TNT-006 | DYNAMIC_ALLOCATION_UNBOUNDED | サイズ検証なしの alloc/memcpy | 770 | P3 |
+
+### 2.11 セキュリティ設定・危険な API
+
+| ID | Name | 説明 | Integrity | Impact | CWE | Phase |
+|---|---|---|---|---|---|---|
+| KGM-SEC-001 | DANGEROUS_FUNCTION | gets、tmpnam/mktemp/tempnam、getlogin、DNS 名による判断 | 2–4 | High–Low | 242/377/558/247 | P2 |
+| KGM-SEC-002 | INSECURE_PERMISSIONS | mode なしの O_CREAT、全員書込可の mode、umask(0)、Win32 の全権限要求 | 2–4 | High–Low | 732/560/272/284 | P2 |
+| KGM-SEC-003 | SIGNAL_UNSAFE_HANDLER | シグナルハンドラ(と同一 TU の呼び先)の async-signal-safe でない呼び出し | 3 | Medium | 479/364 | P2 |
+| KGM-SEC-004 | WEAK_CRYPTO | DES/3DES/RC2/RC4/ECB、MD5/SHA-1、2048 bit 未満の鍵、パディングなし RSA | 2–4 | Medium/Low | 327/328/326/780 | P2 |
+| KGM-SEC-005 | WEAK_RANDOM | rand() の値が鍵・IV・salt になる | 4 | High | 338 | P2 |
+| KGM-SEC-006 | HARDCODED_SECRET | 認証・暗号 API に届くリテラル、password 等の名の変数のリテラル | 2–4 | High/Medium | 259/321/798 | P2 |
+| KGM-SEC-007 | CLEARTEXT_SECRET | 受信・ファイル読込したまま復号せずに使うパスワード | 3 | Medium | 319/256 | P2 |
+| KGM-SEC-008 | MISSING_CRYPTO_STEP | 作成していない/データを入れていないハッシュからの鍵導出 | 4 | Medium | 325 | P2 |
+
+### 2.12 ポインタと型
+
+| ID | Name | 説明 | Integrity | Impact | CWE | Phase |
+|---|---|---|---|---|---|---|
+| KGM-PTR-001 | POINTER_DIFFERENT_OBJECTS | 別オブジェクトを指すポインタの減算・大小比較 | 4 | Medium | 469 | P2 |
+| KGM-PTR-002 | FIXED_ADDRESS | volatile でないポインタへの固定アドレス代入 | 3 | Medium | 587 | P2 |
+| KGM-PTR-003 | OBJECT_TYPE_CAST | オブジェクトより大きい型・非互換な型へのキャスト | 3–4 | High/Low | 588/843 | P2 |
+| KGM-PTR-004 | LAYOUT_ASSUMPTION | スカラーの番地からの演算で隣を参照 | 3 | High | 188 | P2 |
+
+2.7–2.12 の T-93 分(API-002/003/005/008–015、LOG-004(符号なしと 0 の比較)・012、CXX-001・009–011、CG-007、SEC、PTR)は
+経路を追わず AST と定数値で判定する(`src/kagami/checkers/ast_checker.h`)。
 
 ---
 

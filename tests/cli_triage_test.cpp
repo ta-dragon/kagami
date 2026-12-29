@@ -377,13 +377,13 @@ TEST(CliRules, ListShowSetAndErrors) {
 TEST(CliRules, DefaultRegistryAndToggle) {
   CheckerRegistry registry;
   ASSERT_TRUE(registerDefaultCheckers(registry));
-  ASSERT_EQ(registry.size(), 25u);
+  ASSERT_EQ(registry.size(), 55u);
 
   RulesOptions list;
   list.command = "list";
   auto all = rules(registry, list);
   EXPECT_EQ(all.exitCode, 0);
-  EXPECT_NE(all.output.find("rules: 25"), std::string::npos);
+  EXPECT_NE(all.output.find("rules: 55"), std::string::npos);
 
   RulesOptions show;
   show.command = "show";

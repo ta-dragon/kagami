@@ -11,6 +11,7 @@
 #include "report/json.h"
 #include "report/sarif.h"
 
+#include "checkers/api_checkers.h"
 #include "checkers/backward_buffer_overflow.h"
 #include "checkers/compare_before_assign.h"
 #include "checkers/dead_code.h"
@@ -457,7 +458,8 @@ bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
       kagami::checkers::TruncatedConversionChecker, kagami::checkers::UninitMemberChecker,
       kagami::checkers::UninitPtrChecker, kagami::checkers::UninitScalarChecker,
       kagami::checkers::UseAfterFreeChecker, kagami::checkers::UnusedVariableChecker,
-      kagami::checkers::UnusedFunctionChecker>(registry);
+      kagami::checkers::UnusedFunctionChecker>(registry) &&
+         kagami::checkers::addApiCheckers(registry);
 }
 
 AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerRegistry& registry) {
