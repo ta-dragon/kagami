@@ -211,6 +211,22 @@ CREATE TABLE IF NOT EXISTS defect_unit(
   PRIMARY KEY(snapshot_id, defect_id, ordinal),
   FOREIGN KEY(snapshot_id, defect_id) REFERENCES defect(snapshot_id, id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS unit_capture(
+  snapshot_id TEXT NOT NULL,
+  unit_id TEXT NOT NULL,
+  directory TEXT NOT NULL,
+  output TEXT,
+  PRIMARY KEY(snapshot_id, unit_id),
+  FOREIGN KEY(snapshot_id, unit_id) REFERENCES compilation_unit(snapshot_id, id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS unit_arg(
+  snapshot_id TEXT NOT NULL,
+  unit_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  arg TEXT NOT NULL,
+  PRIMARY KEY(snapshot_id, unit_id, ordinal),
+  FOREIGN KEY(snapshot_id, unit_id) REFERENCES compilation_unit(snapshot_id, id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS rule_setting(checker_id TEXT NOT NULL PRIMARY KEY,
   enabled INTEGER NOT NULL);
 )SQL";
@@ -741,6 +757,18 @@ bool Store::insertUnitDetail(const CompilationUnitRecord& record) {
     diagnostic.text(record.snapshotId).text(record.id).integer(ordinal++).text(d.severity);
     ok = ok && diagnostic.text(d.file).integer(d.line).integer(d.column).text(d.message).run();
   }
+  if (!record.arguments.empty()) {
+    Stmt capture(db_,
+                 "INSERT INTO unit_capture(snapshot_id,unit_id,directory,output) VALUES(?,?,?,?)");
+    capture.text(record.snapshotId).text(record.id).text(record.directory);
+    ok = ok && capture.text(record.output).run();
+    Stmt argument(db_, "INSERT INTO unit_arg(snapshot_id,unit_id,ordinal,arg) VALUES(?,?,?,?)");
+    ordinal = 0;
+    for (const std::string& arg : record.arguments) {
+      argument.text(record.snapshotId).text(record.id).integer(ordinal++);
+      ok = ok && argument.text(arg).run();
+    }
+  }
   if (!ok)
     setDbError(db_, "insert unit failed: ", error);
   return ok;
@@ -753,7 +781,19 @@ std::vector<CompilationUnitRecord> Store::listUnitDetails(const std::string& sna
   Stmt info(db_, "SELECT status,includes FROM unit_info WHERE snapshot_id=? AND unit_id=?");
   Stmt diagnostics(db_, "SELECT severity,file,line,col,message FROM unit_diagnostic "
                         "WHERE snapshot_id=? AND unit_id=? ORDER BY ordinal");
+  Stmt capture(db_, "SELECT directory,output FROM unit_capture WHERE snapshot_id=? AND unit_id=?");
+  Stmt arguments(db_, "SELECT arg FROM unit_arg WHERE snapshot_id=? AND unit_id=? "
+                      "ORDER BY ordinal");
   for (CompilationUnitRecord& row : rows) {
+    capture.rewind();
+    if (capture.text(row.snapshotId).text(row.id).step() == SQLITE_ROW) {
+      row.directory = capture.column(0);
+      row.output = capture.column(1);
+      arguments.rewind();
+      arguments.text(row.snapshotId).text(row.id);
+      while (arguments.step() == SQLITE_ROW)
+        row.arguments.push_back(arguments.column(0));
+    }
     info.rewind();
     info.text(row.snapshotId).text(row.id);
     int rc = info.step();
@@ -808,6 +848,40 @@ std::string Store::latestSnapshotId() {
     return stmt.column(0);
   if (rc != SQLITE_DONE)
     setDbError(db_, "latest snapshot failed: ", error);
+  return "";
+}
+
+namespace {
+const char* kCapturedOnly =
+    "IFNULL(s.stats_json,'')='' AND EXISTS (SELECT 1 FROM unit_capture u WHERE u.snapshot_id=s.id)";
+} // namespace
+
+bool Store::isCapturedOnly(const std::string& id) {
+  if (!db_) {
+    error = "store is not open";
+    return false;
+  }
+  const std::string sql = std::string("SELECT 1 FROM snapshot s WHERE s.id=? AND ") + kCapturedOnly;
+  Stmt stmt(db_, sql.c_str());
+  const int rc = stmt.text(id).step();
+  if (rc != SQLITE_ROW && rc != SQLITE_DONE)
+    setDbError(db_, "read snapshot failed: ", error);
+  return rc == SQLITE_ROW;
+}
+
+std::string Store::latestCapturedId() {
+  if (!db_) {
+    error = "store is not open";
+    return "";
+  }
+  const std::string sql = std::string("SELECT s.id FROM snapshot s WHERE ") + kCapturedOnly +
+                          " ORDER BY s.rowid DESC LIMIT 1";
+  Stmt stmt(db_, sql.c_str());
+  const int rc = stmt.step();
+  if (rc == SQLITE_ROW)
+    return stmt.column(0);
+  if (rc != SQLITE_DONE)
+    setDbError(db_, "latest capture failed: ", error);
   return "";
 }
 

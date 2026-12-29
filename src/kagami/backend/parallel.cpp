@@ -51,14 +51,14 @@ WorkerResult runDirect(const ir::TranslationUnit* tu, const analysis::CheckerReg
   return out;
 }
 
-WorkerResult runDir(const std::string& path, const ParallelOptions& options,
+WorkerResult runDir(const std::string& path, const std::vector<std::string>& clangArgs,
                     const analysis::CheckerRegistry& registry,
                     const analysis::DriverOptions& driverOptions) {
   WorkerResult out;
 #ifdef KAGAMI_HAVE_CLANG
   frontend::ClangFrontend frontend;
   frontend::ParseOptions parseOptions;
-  parseOptions.clangArgs = options.clangArgs;
+  parseOptions.clangArgs = clangArgs;
   parseOptions.skipSystemHeaderBodies = !driverOptions.systemHeaders;
   auto parsed = frontend.parse(path, parseOptions);
   out.tu.status = parsed.status;
@@ -77,7 +77,7 @@ WorkerResult runDir(const std::string& path, const ParallelOptions& options,
   }
 #else
   (void)path;
-  (void)options;
+  (void)clangArgs;
   (void)registry;
   (void)driverOptions;
   out.error = "built without libclang frontend";
@@ -210,8 +210,11 @@ ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& o
     }
     if (worker.tu.status != core::TuStatus::Complete) {
       worker.tu.file = items[i].path;
-      out.incompleteTus.push_back(std::move(worker.tu));
+      out.incompleteTus.push_back(worker.tu);
     }
+    worker.tu.file = items[i].path;
+    out.units.push_back(worker.tu.status == core::TuStatus::Complete ? core::TuRecord{items[i].path}
+                                                                     : out.incompleteTus.back());
     out.unitFiles.push_back(worker.files); // items are in tus order
     out.files.push_back(items[i].path);
     for (std::string& file : worker.files)
@@ -287,6 +290,28 @@ ParallelResult parallelAnalyze(const std::vector<ir::TranslationUnit>& tus,
   return runParallel(std::move(items), options);
 }
 
+ParallelResult parallelAnalyzeUnits(std::vector<UnitInput> units, const ParallelOptions& options,
+                                    const analysis::CheckerRegistry& registry,
+                                    const analysis::DriverOptions& driverOptions) {
+  std::sort(units.begin(), units.end(), [](const UnitInput& a, const UnitInput& b) {
+    return std::tie(a.path, a.args) < std::tie(b.path, b.args);
+  });
+  std::vector<WorkItem> items;
+  for (const UnitInput& unit : units) {
+    items.push_back({unit.path, [&unit, &options, &registry, &driverOptions]() {
+                       std::vector<std::string> args = unit.args;
+                       args.insert(args.end(), options.clangArgs.begin(), options.clangArgs.end());
+                       WorkerResult out = runDir(unit.path, args, registry, driverOptions);
+                       out.tu.configuration = unit.configuration;
+                       return out;
+                     }});
+  }
+  ParallelResult out = runParallel(std::move(items), options);
+  for (const UnitInput& unit : units)
+    out.unitIds.push_back(unit.id);
+  return out;
+}
+
 ParallelResult parallelAnalyzeDir(const ParallelOptions& options,
                                   const analysis::CheckerRegistry& registry,
                                   const analysis::DriverOptions& driverOptions) {
@@ -317,7 +342,7 @@ ParallelResult parallelAnalyzeDir(const ParallelOptions& options,
   std::vector<WorkItem> items;
   for (const std::string& path : paths) {
     items.push_back({path, [path, &options, &registry, &rooted]() {
-                       return runDir(path, options, registry, rooted);
+                       return runDir(path, options.clangArgs, registry, rooted);
                      }});
   }
   return runParallel(std::move(items), options);

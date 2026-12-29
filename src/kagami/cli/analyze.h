@@ -106,7 +106,9 @@ DiffAwareResult validateDiffAware(const DiffAwareOptions& options);
 DiffAwareResult filterDiffAware(kagami::report::Report& report, const DiffAwareOptions& options);
 
 struct AnalyzeOptions {
-  std::string dir;             ///< required T-43 scan root
+  std::string dir;             ///< T-43 scan root (or captured)
+  std::string captured;        ///< T-82: captured snapshot id or "latest-captured"
+  std::string capturedDb;      ///< database that holds `captured`
   std::string out;             ///< exact report path; optional when db is set
   std::string db;              ///< database to store the snapshot in; empty = none
   std::string snapshotId;      ///< new snapshot id; empty = generated
@@ -143,6 +145,7 @@ struct AnalyzeResult {
   std::string diffOutput;                    ///< deterministic diff-aware summary; empty for no-op
   std::vector<core::TuRecord> incompleteTus; ///< partial/failed TUs (T-75)
   std::string tuOutput;                      ///< one block per incomplete TU
+  std::string notes; ///< T-82: ignored compiler options, sources changed since capture
 };
 
 AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerRegistry& registry);

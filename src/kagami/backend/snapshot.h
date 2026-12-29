@@ -38,6 +38,13 @@ struct SnapshotDiff {
 bool createSnapshot(Store& store, const SnapshotRecord& snapshot,
                     const std::vector<DefectRecord>& defects);
 
+/// T-82: analyze a captured snapshot in place, in one transaction. Its units
+/// are replaced by `units`, and it becomes the newest snapshot. Fails when it
+/// is not (or no longer) captured-only.
+bool fillSnapshot(Store& store, const SnapshotRecord& snapshot,
+                  const std::vector<analysis::AnalysisResult>& results,
+                  const std::vector<CompilationUnitRecord>& units);
+
 /// Store the result of one analysis as a snapshot, atomically.
 bool saveSnapshot(Store& store, const SnapshotRecord& snapshot,
                   const std::vector<analysis::AnalysisResult>& results,

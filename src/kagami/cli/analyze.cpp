@@ -3,6 +3,7 @@
 #include "cli/analyze.h"
 
 #include "backend/parallel.h"
+#include "capture/command.h"
 #include "cli/database.h"
 #include "cli/git_diff.h"
 #include "core/path.h"
@@ -65,7 +66,8 @@ template <typename... Checkers> bool addDefaultCheckers(analysis::CheckerRegistr
 std::string tuSummary(const std::vector<core::TuRecord>& tus) {
   std::string out;
   for (const core::TuRecord& tu : tus) {
-    out += "TU " + std::string(core::tuStatusName(tu.status)) + ": " + tu.file + "\n";
+    out += "TU " + std::string(core::tuStatusName(tu.status)) + ": " + tu.file;
+    out += tu.configuration.empty() ? "\n" : " [" + tu.configuration + "]\n";
     if (!tu.diagnostics.empty())
       out += "  " + core::formatDiagnostic(tu.diagnostics.front()) + "\n";
     if (tu.diagnostics.size() > 1)
@@ -145,6 +147,40 @@ std::string resolveHunkFiles(std::vector<DiffHunk>& hunks, const std::string& ro
       return hunk.file;
   }
   return {};
+}
+
+/// T-82: the units of a captured snapshot as frontend inputs.
+std::vector<backend::UnitInput> unitInputs(const CapturedSnapshot& captured,
+                                           const std::string& root, std::string& notes) {
+  std::map<std::string, int> configurations;
+  for (const backend::CompilationUnitRecord& unit : captured.units)
+    ++configurations[unit.sourcePath];
+  std::set<std::string> ignored;
+  size_t changed = 0;
+  std::vector<backend::UnitInput> inputs;
+  for (size_t i = 0; i < captured.units.size(); ++i) {
+    const backend::CompilationUnitRecord& unit = captured.units[i];
+    capture::FrontendCommand command = capture::toFrontend(unit.arguments, unit.directory);
+    ignored.insert(command.ignored.begin(), command.ignored.end());
+    backend::UnitInput input;
+    input.path = core::absolutePath(unit.sourcePath, root);
+    input.args = std::move(command.args);
+    if (configurations[unit.sourcePath] > 1)
+      input.configuration = unit.output.empty() ? unit.id : unit.output;
+    input.id = i;
+    if (fileHash(input.path) != unit.contentHash)
+      ++changed;
+    inputs.push_back(std::move(input));
+  }
+  if (!ignored.empty()) {
+    notes += "ignored compiler options:";
+    for (const std::string& option : ignored)
+      notes += " " + option;
+    notes += "\n";
+  }
+  if (changed)
+    notes += std::to_string(changed) + " source(s) changed since the capture\n";
+  return inputs;
 }
 
 } // namespace
@@ -426,7 +462,8 @@ bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
 
 AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerRegistry& registry) {
   AnalyzeResult out;
-  if (options.dir.empty()) {
+  const bool isCaptured = !options.captured.empty();
+  if (options.dir.empty() && !isCaptured) {
     out.exitCode = 3;
     out.error = "scan directory required";
     return out;
@@ -471,20 +508,33 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     return out;
   }
 
+  CapturedSnapshot captured;
   std::error_code ec;
-  if (!std::filesystem::is_directory(core::toFsPath(options.dir), ec) || ec) {
+  if (isCaptured) {
+    out.exitCode = loadCaptured(options.capturedDb, options.captured, captured, out.error);
+    if (out.exitCode != 0)
+      return out;
+  } else if (!std::filesystem::is_directory(core::toFsPath(options.dir), ec) || ec) {
     out.exitCode = 3;
     out.error = "scan directory is not a directory: " + options.dir;
     return out;
   }
+  // A captured snapshot is filled once; --snapshot analyzes it into a new one.
+  const bool inPlace = isCaptured && !options.db.empty() && options.snapshotId.empty();
+  if (inPlace && captured.analyzed) {
+    out.exitCode = 3;
+    out.error = "snapshot is already analyzed: " + captured.snapshot.id +
+                " (capture again, or pass --snapshot <new id> or --no-store)";
+    return out;
+  }
 
-  if (!options.db.empty()) {
+  if (!options.db.empty() && !inPlace) {
     out.exitCode = checkNewSnapshotId(options.db, options.snapshotId, out.error);
     if (out.exitCode != 0)
       return out;
   }
 
-  const std::string root = core::absolutePath(options.dir);
+  const std::string root = core::absolutePath(isCaptured ? captured.snapshot.project : options.dir);
   if (fromGit) {
     GitDiffResult git = gitDiffHunks(root, diffAware.ref);
     if (!git.error.empty()) {
@@ -503,7 +553,14 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   analysis::DriverOptions driver;
   driver.styleOnly = options.styleOnly;
   driver.systemHeaders = options.systemHeaders;
-  auto analyzed = backend::parallelAnalyzeDir(parallel, registry, driver);
+  backend::ParallelResult analyzed;
+  if (isCaptured) {
+    driver.projectRoot = root;
+    analyzed = backend::parallelAnalyzeUnits(unitInputs(captured, root, out.notes), parallel,
+                                             registry, driver);
+  } else {
+    analyzed = backend::parallelAnalyzeDir(parallel, registry, driver);
+  }
   out.functionsAnalyzed = analyzed.functionsAnalyzed;
   out.budgetExhausted = analyzed.budgetExhausted;
   if (!analyzed.error.empty()) {
@@ -563,7 +620,8 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     full.incompleteTus = analyzed.incompleteTus;
     relativizeReport(full, root);
     std::string storeError;
-    out.snapshotId = storeAnalysis(options, root, registry, analyzed, full, report, storeError);
+    out.snapshotId = storeAnalysis(options, root, registry, analyzed, full,
+                                   isCaptured ? &captured : nullptr, report, storeError);
     if (out.snapshotId.empty()) {
       out.exitCode = 2;
       out.error = "cannot save snapshot: " + storeError;
