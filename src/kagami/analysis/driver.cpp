@@ -207,6 +207,29 @@ bool hasBody(const ir::Node& fn) {
                      [](const ir::Node* k) { return k && k->kind == ir::Node::Kind::Compound; });
 }
 
+/// Functions whose IR may lack statements: those with a compile error inside,
+/// or all of them when an error lies outside every function (missing header).
+std::set<const ir::Node*> incompleteFunctions(const ir::TranslationUnit& tu,
+                                              const std::vector<ir::Node*>& fns) {
+  std::set<const ir::Node*> out;
+  for (const ir::Diagnostic& d : tu.diagnostics) {
+    if (d.severity != ir::Diagnostic::Severity::Error &&
+        d.severity != ir::Diagnostic::Severity::Fatal)
+      continue;
+    bool inside = false;
+    for (const ir::Node* fn : fns) {
+      if (fn && fn->loc.offset <= d.loc.offset && d.loc.offset <= fn->endOffset &&
+          fn->loc.file == d.loc.file) {
+        inside = true;
+        out.insert(fn);
+      }
+    }
+    if (!inside || d.severity == ir::Diagnostic::Severity::Fatal)
+      return {fns.begin(), fns.end()};
+  }
+  return out;
+}
+
 } // namespace
 
 DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& registry,
@@ -251,10 +274,7 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
   engine::RunOptions run;
   run.limits = engine::limitsForLevel(options.level);
   run.tu = &tu;
-  run.incomplete = std::any_of(tu.diagnostics.begin(), tu.diagnostics.end(), [](const auto& d) {
-    return d.severity == ir::Diagnostic::Severity::Error ||
-           d.severity == ir::Diagnostic::Severity::Fatal;
-  });
+  const std::set<const ir::Node*> incomplete = incompleteFunctions(tu, fns);
   std::set<int> nullReturners;
   if (!hooks.empty()) {
     nullReturners = engine::nullReturningFunctions(fns, run);
@@ -272,6 +292,7 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
     engine::RunResult explored;
     if (!hooks.empty()) {
       if (const auto cfg = midend::buildCfg(fn)) {
+        run.incomplete = incomplete.count(fn) != 0;
         explored = engine::run(*cfg, *fn, hooks, run);
         r.truncated = explored.truncated;
         if (explored.truncated)

@@ -99,3 +99,12 @@ KAGAMI_REVIEW_CASES(
          "void f(struct S*s){ s->fd=open(\"a\",0); }"});
 
 } // namespace
+
+// `return UNKNOWN(p);` is not in the IR, so the transfer cannot be seen.
+KAGAMI_REVIEW_CASES(R08Incomplete,
+                    Case{"incomplete_unit", "c", "LEAK", false,
+                         "#include \"no_such_header.h\"\nextern void* malloc(unsigned long long);\n"
+                         "void* f(void){ void* p=malloc(4); return UNKNOWN(p); }"},
+                    Case{"complete_unit", "c", "LEAK", true,
+                         "extern void* malloc(unsigned long long);\n"
+                         "void f(void){ void* p=malloc(4); }"});

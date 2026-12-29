@@ -71,6 +71,8 @@ struct UninitEvent {
   const ir::Node* node = nullptr;
   std::string name;
   std::vector<int> decls;
+  const ir::Type* type = nullptr; ///< type of the place read
+  RegionId region = 0;            ///< place read (0: the pointer itself)
 };
 
 /// Binary / unary integer operator, before its result is used.
@@ -134,8 +136,9 @@ class Context {
   const State& state() const;
   const Universe& universe() const;
   const ir::Node& function() const;
-  /// The TU did not parse completely: "on every path" and "null on this path"
-  /// claims rest on statements that may be missing.
+  /// The function did not parse completely: "on every path", "null on this
+  /// path", "never written" and "never released" rest on statements that may
+  /// be missing.
   bool incomplete() const;
   Nullness nullness(const Value& v) const;
   std::optional<midend::IntRange> range(const Value& v) const;
@@ -187,7 +190,7 @@ struct RunOptions {
   bool keepExitStates = false; ///< keep variables and collect exit states
   /// declIds of functions of this TU that may return null.
   const std::set<int>* nullReturners = nullptr;
-  bool incomplete = false; ///< the TU has errors, see Context::incomplete
+  bool incomplete = false; ///< see Context::incomplete
 };
 
 struct RunResult {

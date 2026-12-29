@@ -631,21 +631,21 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
     v.id = p.region;
     return v;
   }
-  const bool uninitialised = std::any_of(st.uninit.begin(), st.uninit.end(),
-                                         [&](RegionId r) { return u_.within(p.region, r); });
-  if (!u_.get(p.region).weak) {
-    if (const Value* v = st.store.find(p.region)) {
-      if (v->kind != Value::Kind::Uninit)
-        return *v;
-    } else if (!uninitialised) {
-      const Value v = fresh(p.name, p.type);
-      st.store[p.region] = v;
-      return v;
-    }
-  } else if (!uninitialised) {
+  // Which element is read at an unknown index is not known either.
+  if (u_.get(p.region).weak)
     return fresh(p.name, p.type);
+  if (const Value* v = st.store.find(p.region)) {
+    if (v->kind != Value::Kind::Uninit)
+      return *v;
+  } else if (!unwritten(st, p.region)) {
+    const Value v = fresh(p.name, p.type);
+    st.store[p.region] = v;
+    return v;
   }
-  emit(st, &Hooks::onUninitRead, UninitEvent{at, p.name, p.refs});
+  // Reading a freed block is USE_AFTER_FREE, whatever it held.
+  const Object* object = st.objects.find(u_.rootOf(p.region));
+  if (!object || object->status != Object::Status::Freed)
+    emit(st, &Hooks::onUninitRead, UninitEvent{at, p.name, p.refs, p.type, p.region});
   std::string name = p.name;
   const Region r = u_.get(p.region);
   if (r.kind == RegionKind::Field) {
@@ -656,9 +656,18 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
       name = "(" + object->second + "." + field->second + ")";
   }
   const Value v = fresh(name, p.type);
-  if (!u_.get(p.region).weak)
-    st.store[p.region] = v; // reported once per path
+  st.store[p.region] = v; // reported once per path
   return v;
+}
+
+bool Engine::unwritten(const State& st, RegionId region) const {
+  for (RegionId r = region; r; r = u_.get(r).parent) {
+    if (contains(st.uninit, r))
+      return true;
+    if (st.store.find(r)) // a value assigned to the whole
+      return false;
+  }
+  return false;
 }
 
 void Engine::escapeRegion(State& st, RegionId region) {
@@ -729,6 +738,8 @@ void Engine::store(State& st, const Place& p, Value v) {
     return;
   }
   const Region target = u_.get(p.region);
+  if (p.unionMember)
+    havoc(st, target.parent); // the other members share the bytes
   if (!isPrivate(st, p.region)) {
     escape(st, v);
     // A write through an unknown pointer or to a global may alias other
@@ -764,7 +775,7 @@ void Engine::store(State& st, const Place& p, Value v) {
         path.push_back(x);
       copy.emplace_back(std::move(path), value);
     }
-    const bool sourceUninit = contains(st.uninit, v.id);
+    const bool sourceUninit = unwritten(st, v.id);
     overwrite(st, p.region);
     for (const auto& [path, value] : copy) {
       RegionId to = p.region;
@@ -776,6 +787,8 @@ void Engine::store(State& st, const Place& p, Value v) {
     }
     if (sourceUninit)
       insertSorted(st.uninit, p.region);
+    else if (unwritten(st, p.region))
+      st.store[p.region] = fresh("(copy)", p.type); // inside an unwritten record
     return;
   }
   if (v.kind == Value::Kind::Null) {
@@ -802,7 +815,7 @@ bool Engine::deref(State& st, const Value& pointer, const ir::Node* node, const 
   const SymId origin = pointer.isSym() ? u_.sym(pointer.id).origin : 0;
   const bool unchecked = byCall && origin && u_.sym(origin).mayBeNull;
   if (pointer.kind == Value::Kind::Uninit) {
-    emit(st, &Hooks::onUninitRead, UninitEvent{node, e.name, e.decls});
+    emit(st, &Hooks::onUninitRead, UninitEvent{node, e.name, e.decls, typeOf(expr)});
     return true;
   }
   if (n != Nullness::Null)

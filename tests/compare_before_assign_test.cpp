@@ -7,6 +7,7 @@
 
 #include "analysis/budget.h"
 #include "checkers/compare_before_assign.h"
+#include "checkers/uninit_ptr.h"
 #include "checkers/uninit_scalar.h"
 #include "frontend/clang_frontend.h"
 #include "ir/ir.h"
@@ -133,9 +134,8 @@ TEST(CompareBeforeAssign, CondBranchBadDetects) {
 }
 
 TEST(CompareBeforeAssign, UninitScalarOverlap) {
-  // Documented overlap: T-29 (UNINIT_SCALAR) also reports the
-  // underlying DeclRef read in the condition — distinct defect
-  // classes at the same location (pinned).
+  // The condition also reads the uninitialized pointer: UNINIT_PTR reports
+  // it, and UNINIT_SCALAR leaves pointers to it (R11: one report per read).
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
   ir::Node* fn = findFn(res.tu, "cmpBad");
@@ -143,15 +143,18 @@ TEST(CompareBeforeAssign, UninitScalarOverlap) {
 
   CompareBeforeAssignChecker cba;
   UninitScalarChecker sc;
-  AnalysisBudget b1, b2;
+  UninitPtrChecker pc;
+  AnalysisBudget b1, b2, b3;
   auto cbaDefects = cba.analyzeFunction(*fn, b1);
   auto scDefects = sc.analyzeFunction(*fn, b2);
   ASSERT_EQ(cbaDefects.size(), 1u);
   EXPECT_EQ(cbaDefects[0].checker.id, "KGM-NUL-005");
   EXPECT_EQ(cbaDefects[0].location.line, 5);
-  ASSERT_EQ(scDefects.size(), 1u);
-  EXPECT_EQ(scDefects[0].checker.id, "KGM-UNINIT-001");
-  EXPECT_EQ(scDefects[0].location.line, 5);
+  EXPECT_TRUE(scDefects.empty());
+  auto pcDefects = pc.analyzeFunction(*fn, b3);
+  ASSERT_EQ(pcDefects.size(), 1u);
+  EXPECT_EQ(pcDefects[0].checker.id, "KGM-UNINIT-002");
+  EXPECT_EQ(pcDefects[0].location.line, 5);
 }
 
 TEST(CompareBeforeAssign, Determinism) {
