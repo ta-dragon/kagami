@@ -115,6 +115,10 @@ TEST(R22, GccStyleCommandKeepsMeaningAndReportsUnknownOptions) {
             (Args{"-DA", "-DB=1", "-UC", "-I", "-isystem"}));
   EXPECT_TRUE(has(c.args[4], "/w/inc")) << c.args[4];
   EXPECT_TRUE(capture::toFrontend({"g++", "-c", "a.c"}, "/w").cxx);
+  const auto wrapped = capture::toFrontend(
+      {"cc", "-Wp,-MD,x.d,-DA", "-Xpreprocessor", "-DB", "-ffunction-sections", "a.c"}, "/w");
+  EXPECT_EQ(wrapped.args, (Args{"-DA", "-DB"}));
+  EXPECT_TRUE(wrapped.ignored.empty());
 }
 
 TEST(R22, ClStyleCommandUsesTheClDriver) {

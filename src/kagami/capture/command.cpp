@@ -286,8 +286,34 @@ bool gnuIrrelevant(const std::string& a) {
                 "-fno-color-diagnostics",
                 "-fsyntax-only"}))
     return true;
-  return anyPrefix(a, {"-g", "-W", "-l", "-L", "-fdiagnostics-", "-fno-diagnostics-", "-save-temps",
-                       "-MF", "-MT", "-MQ"});
+  return anyPrefix(a, {"-g",
+                       "-W",
+                       "-l",
+                       "-L",
+                       "-fdiagnostics-",
+                       "-fno-diagnostics-",
+                       "-save-temps",
+                       "-MF",
+                       "-MT",
+                       "-MQ",
+                       "-ffunction-sections",
+                       "-fdata-sections",
+                       "-fomit-frame-pointer",
+                       "-fno-omit-frame-pointer",
+                       "-fstrict-aliasing",
+                       "-fno-strict-aliasing",
+                       "-fstack-protector",
+                       "-fno-stack-protector",
+                       "-fvisibility",
+                       "-fcommon",
+                       "-fno-common",
+                       "-funroll",
+                       "-finline",
+                       "-fno-inline",
+                       "-flto",
+                       "-ffile-prefix-map=",
+                       "-fdebug-prefix-map=",
+                       "-fmacro-prefix-map="});
 }
 
 struct Translator {
@@ -358,10 +384,16 @@ struct Translator {
     } else if (a == "-target") {
       out.args.push_back(a);
       out.args.push_back(next());
+    } else if (startsWith(a, "-Wp,")) {
+      wrapped(a.substr(4));
+    } else if (a == "-Xpreprocessor") {
+      const std::string inner = next();
+      if (startsWith(inner, "-D") || startsWith(inner, "-U"))
+        out.args.push_back(inner);
     } else if (a == "-Xclang") {
       xclang();
-    } else if (oneOf(a, {"-MF", "-MT", "-MQ", "-Xlinker", "-Xassembler", "-Xpreprocessor", "-arch",
-                         "-T", "-u", "-z", "-l", "-L", "--serialize-diagnostics"})) {
+    } else if (oneOf(a, {"-MF", "-MT", "-MQ", "-Xlinker", "-Xassembler", "-arch", "-T", "-u", "-z",
+                         "-l", "-L", "--serialize-diagnostics"})) {
       next();
     } else if (gnuSemantic(a)) {
       out.args.push_back(a);
@@ -369,6 +401,17 @@ struct Translator {
         out.standard = a.substr(a.find('=') + 1);
     } else if (!gnuIrrelevant(a)) {
       out.ignored.push_back(a);
+    }
+  }
+
+  /// "-Wp,-DA,-UB": macros passed to the preprocessor.
+  void wrapped(const std::string& list) {
+    for (size_t start = 0; start < list.size();) {
+      const size_t comma = std::min(list.find(',', start), list.size());
+      const std::string item = list.substr(start, comma - start);
+      if (item.size() > 2 && (startsWith(item, "-D") || startsWith(item, "-U")))
+        out.args.push_back(item);
+      start = comma + 1;
     }
   }
 
