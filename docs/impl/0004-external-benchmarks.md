@@ -54,6 +54,8 @@ python3 tools/bench/kbench.py score --root ~/kagami-bench/castle --out ~/kagami-
   analyses only those.
 - Tests go to `tests/bench/t<task>_test.cpp`, with self-written code: for every new
   detection one test that it is reported and one that the corrected code is silent.
+- CI checks the format: run `clang-format -i` (23.1, `C:\Program Files\LLVM\bin`) on
+  the changed C++ files before a commit.
 - Everything of the acceptance values stays: all existing tests, the seed corpus at
   100% / 0%, the evaluation corpus not worse.
 - A checker must name what it knows. If the evidence is only "could be", it is not
