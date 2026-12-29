@@ -3,11 +3,15 @@
 split(key) must be called with a key shared by near-identical cases, so that
 one half of a family is never tuned on while the other half is held out.
 """
+import collections
 import concurrent.futures
 import glob
+import hashlib
+import itertools
 import json
 import os
 import re
+import zlib
 
 
 def castle(root, split):
@@ -59,19 +63,6 @@ def juliet(root, split):
                 yield {**case, "split": split(JULIET_VARIANT.sub("", stem))}
 
 
-SV_PROPERTIES = {
-    "valid-memsafety": [119, 476, 416, 457, 401],
-    "valid-deref": [119, 476, 416, 457],
-    "valid-free": [415, 590],
-    "valid-memtrack": [401],
-    "valid-memcleanup": [401],
-    "no-overflow": [190, 191],
-    "no-data-race": [362],
-    "termination": [835],
-    "def-behavior": [758],
-}
-
-
 def _sv_scalar(value):
     return value.strip().strip("'\"")
 
@@ -110,43 +101,202 @@ def _sv_task(path):
     return inputs, properties, model
 
 
+# The .set files of the categories SV-COMP 2026 runs for a property
+# (bench-defs, tag svcomp26, benchmark-defs/*.xml). Left out: the Juliet set
+# (measured by the `juliet` suite) and the demo category of Huawei challenges.
+_SV_REACH = ["Arrays", "BitVectors", "ControlFlow", "ECA", "Floats", "Heap", "Loops",
+             "Recursive", "Sequentialized"]
+SV_SETS = {
+    "valid-memsafety": [
+        "Arrays", "Heap-Termination", "VerifyThis-Loops", "VerifyThis-Recursive", "Heap",
+        "LinkedLists", "Loops", "ControlFlow", "ControlFlow-Termination", "Recursive",
+        "SoftwareSystems-coreutils", "SoftwareSystems-DeviceDriversLinux64",
+        "SoftwareSystems-BusyBox", "SoftwareSystems-OpenBSD", "SoftwareSystems-uthash",
+        "Concurrency"],
+    "valid-memcleanup": [
+        "Heap", "LinkedLists", "VerifyThis-Loops", "VerifyThis-Recursive",
+        "SoftwareSystems-uthash"],
+    "no-overflow": [
+        *_SV_REACH, "BitVectors-Termination", "ControlFlow-Termination", "Heap-Termination",
+        "LinkedLists", "VerifyThis-Loops", "VerifyThis-Recursive", "XCSP",
+        "SoftwareSystems-AWS-C-Common", "SoftwareSystems-DeviceDriversLinux64",
+        "SoftwareSystems-BusyBox", "SoftwareSystems-coreutils", "SoftwareSystems-uthash",
+        "Concurrency"],
+    "termination": [
+        *_SV_REACH, "BitVectors-Termination", "ControlFlow-Termination", "Heap-Termination",
+        "ProductLines", "SoftwareSystems-DeviceDriversLinux64", "SoftwareSystems-uthash"],
+    "no-data-race": ["Concurrency"],
+}
+# property -> (group prefix, CWEs of a violation, CWEs judged on a correct program)
+SV_JUDGED = {
+    "valid-memsafety": ("MemSafety", None, [119, 476, 416, 401]),
+    "valid-memcleanup": ("MemSafety", [401], [401]),
+    "no-overflow": ("NoOverflow", [190, 191], [190, 191]),
+    "termination": ("Termination", [835], [835]),
+    "no-data-race": ("NoDataRace", [362], [362]),
+}
+# Reading an uninitialized pointer is a dereference violation, but reading an
+# uninitialized scalar is none, so 457 is not judged on correct programs.
+SV_SUBPROPERTY = {
+    "valid-deref": [119, 476, 416, 457],
+    "valid-free": [415, 590],
+    "valid-memtrack": [401],
+}
+
+# --- families of one program, for the split ------------------------------
+
+_SV_VERDICT_WORDS = {
+    "true", "false", "safe", "unsafe", "bad", "good", "buggy", "bug", "incorrect", "correct",
+    "fixed", "ok", "racy", "race", "racefree", "negated", "harness", "incomplete", "nt", "t",
+    "both", "alloca", "ll", "recursified", "unwindbound", "valuebound", "bounded",
+    "unbounded", "nondet", "alt", "simplified", "usafe",
+}
+
+
+def sv_family(rel):
+    """A name shared by the variants of one program (rel: path of the .yml)."""
+    directory, name = rel.split("/")[-2], os.path.splitext(rel.split("/")[-1])[0]
+    if directory.startswith("eca-"):
+        m = re.match(r"Problem(\d+)", name)
+        if m:
+            return "eca:" + m.group(1)
+    if directory == "product-lines":
+        return "product-lines:" + name.split("_")[0]
+    if directory == "pthread-wmm":
+        return "wmm:" + re.match(r"[a-z]*", name).group(0)
+    if directory.startswith(("ldv-", "ddv-")):
+        # One kernel module, checked for several rules and kernel versions.
+        m = re.search(r"(?:drivers|sound|(?<![a-z])fs|(?<![a-z])net)[-_]{1,2}[a-z].*", name)
+        if m:
+            path = re.split(r"\.ko|-ko(?![a-z])|\.cil|---|--\d|\.tar", m.group(0))[0]
+            return "module:" + re.split(r"-+", path.rstrip("-"))[-1].lower()
+    if name.startswith("s3_"):  # one OpenSSL state machine, in three directories
+        return "openssl-s3"
+    if "coreutils" in directory or directory.startswith("busybox"):
+        words = [w for w in re.split(r"[-_]", name) if w not in ("instrumented", "interval")]
+        return "utility:" + words[0]
+    name = re.sub(r"\.(?:c|i)\.[pv]\+[a-z-]+-reducer|\+[a-z-]+-reducer", "", name)
+    name = re.sub(r"\.(?:cil|out|ko|pals|ufo|opt|oepc|wvr|c|i|v|p)(?![a-z])|-amalgamation", "",
+                  name).lower()
+    name = re.sub(r"(?:unwind|value)bound\d+|bounded-?\d+", "", name)
+    # Numbers of up to two digits number variants; longer ones name a program.
+    name = re.sub(r"(?<!\d)\d{1,2}[a-z]?(?![\da-z])|(?<!\d)\d{1,2}(?!\d)", " ", name)
+    words = [w for w in re.split(r"[-_. +]+", name) if w and w not in _SV_VERDICT_WORDS]
+    if words[:1] == ["pals"]:
+        words = [w for w in words if w not in ("opt", "var", "start", "time")][:2]
+    if not any(len(w) > 1 for w in words):
+        words = [directory, *words]
+    return "-".join(words)
+
+
+_C_TOKEN = re.compile(rb"""//[^\n]*|/\*.*?\*/|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')""", re.S)
+_LINE_MARKER = re.compile(rb"^[ \t]*#[ \t]*(?:line[ \t]+)?\d+[^\n]*", re.M)
+
+
+def sv_signature(path):
+    """(hash of the text, hashes of its lines), both without comments, line
+    markers and white space."""
+    with open(path, "rb") as f:
+        text = f.read()
+    text = _C_TOKEN.sub(lambda m: m.group(1) or b" ", _LINE_MARKER.sub(b"", text))
+    lines = {zlib.crc32(b"".join(line.split()))
+             for line in text.split(b"\n") if len(line.strip()) > 6}
+    return hashlib.sha256(b"".join(text.split())).hexdigest(), lines
+
+
+def sv_near_pairs(lines, threshold=0.7, common=40):
+    """Pairs of files that share most of their distinctive lines (those in at
+    most `common` files, which leaves preprocessed headers out)."""
+    count = collections.Counter(h for hs in lines.values() for h in hs)
+    rare = {f: [h for h in hs if count[h] <= common] for f, hs in lines.items()}
+    holders = collections.defaultdict(list)
+    for f in sorted(rare):
+        for h in rare[f]:
+            holders[h].append(f)
+    shared = collections.Counter(pair for fs in holders.values()
+                                 for pair in itertools.combinations(fs, 2))
+    return [(a, b) for (a, b), n in shared.items()
+            if n >= 10 and n >= threshold * (len(rare[a]) + len(rare[b]) - n)]
+
+
+def sv_split_keys(tasks):
+    """{yml: key}; tasks is {yml: [source files]}. Tasks of one family name, or
+    holding the same or nearly the same source, get the same key."""
+    parent = {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def join(a, b):
+        a, b = find(a), find(b)
+        if a != b:
+            parent[max(a, b)] = min(a, b)
+
+    files = sorted({f for fs in tasks.values() for f in fs})
+    with concurrent.futures.ProcessPoolExecutor(4) as pool:
+        signatures = dict(zip(files, pool.map(sv_signature, files, chunksize=16)))
+    for yml, sources in tasks.items():
+        for f in sources:
+            join("name:" + sv_family(yml), "text:" + signatures[f][0])
+    for a, b in sv_near_pairs({f: s[1] for f, s in signatures.items()}):
+        join("text:" + signatures[a][0], "text:" + signatures[b][0])
+    return {yml: find("name:" + sv_family(yml)) for yml in tasks}
+
+
+def _sv_members(croot):
+    """{property: set of .yml paths relative to croot's parent}."""
+    listed = {}
+    for name in sorted({s for sets in SV_SETS.values() for s in sets}):
+        paths = listed[name] = set()
+        try:
+            with open(os.path.join(croot, name + ".set"), encoding="utf-8") as f:
+                patterns = [line.strip() for line in f]
+        except FileNotFoundError:
+            continue
+        for pattern in patterns:
+            if pattern and not pattern.startswith("#"):
+                found = glob.glob(os.path.join(croot, pattern))
+                paths.update("c/" + os.path.relpath(p, croot).replace("\\", "/")
+                             for p in found if p.endswith(".yml"))
+    return {prop: set().union(*(listed[s] for s in sets)) for prop, sets in SV_SETS.items()}
+
+
 def svcomp(root, split):
-    """SV-COMP tasks in checked-out directories selected by the suite .set files."""
-    croot = os.path.join(root, "c")
-    tasks = set()
-    for setfile in sorted(glob.glob(os.path.join(croot, "*.set"))):
-        if os.path.basename(setfile).startswith("Unused_"):
-            continue
-        with open(setfile, encoding="utf-8") as f:
-            for line in f:
-                pattern = line.strip()
-                if pattern and not pattern.startswith("#") and not pattern.startswith("!"):
-                    tasks.update(glob.glob(os.path.join(croot, pattern), recursive=True))
-    for path in sorted(tasks):
-        if not path.endswith(".yml") or "/Juliet_Test/" in path.replace("\\", "/"):
-            continue
+    """SV-COMP 2026 tasks of the checked-out directories, one case per property."""
+    members = _sv_members(os.path.join(root, "c"))
+    tasks = {}
+    for rel in sorted(set().union(*members.values())):
+        path = os.path.join(root, rel)
         inputs, properties, model = _sv_task(path)
         if not inputs or model not in ("ILP32", "LP64"):
             continue
-        files = [os.path.relpath(os.path.join(os.path.dirname(path), p), root).replace("\\", "/")
+        files = [os.path.normpath(os.path.join(os.path.dirname(rel), p)).replace("\\", "/")
                  for p in inputs]
-        if not all(os.path.isfile(os.path.join(root, p)) for p in files):
-            continue
-        rel = os.path.relpath(path, root).replace("\\", "/")
-        # Keep numeric and true/false suffix variants in the same split.
-        stem = os.path.splitext(os.path.basename(path))[0]
-        stem = re.sub(r"(?:[-_](?:\d+[a-z]?|true|false|safe|unsafe|valid|invalid))+$", "", stem, flags=re.I)
+        judged = [p for p in properties
+                  if p["property"] in SV_JUDGED and rel in members[p["property"]]
+                  and p.get("expected_verdict") in ("true", "false")]
+        if judged and all(os.path.isfile(os.path.join(root, f)) for f in files):
+            tasks[rel] = (files, judged, model)
+    keys = sv_split_keys({rel: [os.path.join(root, f) for f in t[0]] for rel, t in tasks.items()})
+    for rel, (files, properties, model) in tasks.items():
         for p in properties:
-            group = p["property"]
-            verdict = p.get("expected_verdict")
-            if group not in SV_PROPERTIES or verdict not in ("true", "false"):
-                continue
-            subtype = p.get("subproperty", group) if verdict == "false" else group
-            cwes = SV_PROPERTIES.get(subtype, SV_PROPERTIES[group])
-            yield {"id": rel + "#" + group, "group": group, "cwes": cwes,
-                   "bad": verdict == "false", "files": files,
+            prop = p["property"]
+            prefix, violated, correct = SV_JUDGED[prop]
+            bad = p["expected_verdict"] == "false"
+            sub = p.get("subproperty", prop)
+            if not bad:
+                group, cwes = "correct", correct
+            elif prop == "valid-memsafety":
+                group, cwes = sub, SV_SUBPROPERTY.get(sub, correct)
+            else:
+                group, cwes = (prop if prop == "valid-memcleanup" else "violating"), violated
+            yield {"id": rel + "#" + prop, "group": f"{prefix}/{group}", "cwes": cwes,
+                   "bad": bad, "files": files,
                    "args": ["-m32" if model == "ILP32" else "-m64"], "match": "file",
-                   "split": split(os.path.dirname(rel) + "/" + stem)}
+                   "split": split(keys[rel])}
 
 
 PREPARE = {"castle": castle, "juliet": juliet, "svcomp": svcomp}
