@@ -14,6 +14,7 @@
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include <algorithm>
 #include <filesystem>
@@ -303,6 +304,114 @@ bool isFunctionCursor(CXCursorKind k) {
   return k == CXCursor_FunctionDecl || k == CXCursor_CXXMethod || k == CXCursor_FunctionTemplate;
 }
 
+// ---------------------------------------------------------------------------
+// Function identity (R16). Built from semantic parents, so a member defined
+// out of line is identified like one defined in its class, and from canonical
+// types, so it does not depend on typedef or template parameter names.
+// ---------------------------------------------------------------------------
+
+std::string canonicalSpelling(CXType t) {
+  return cxstr(clang_getTypeSpelling(clang_getCanonicalType(t)));
+}
+
+std::string functionIdentity(CXCursor c);
+
+/// "ns::Class<int>::" for the declarations that semantically contain `c`.
+std::string scopeOf(CXCursor c) {
+  const CXCursor p = clang_getCursorSemanticParent(c);
+  if (clang_Cursor_isNull(p))
+    return "";
+  const CXCursorKind kind = clang_getCursorKind(p);
+  std::string name;
+  switch (kind) {
+  case CXCursor_TranslationUnit:
+    return "";
+  case CXCursor_ClassDecl:
+  case CXCursor_StructDecl:
+  case CXCursor_UnionDecl:
+  case CXCursor_ClassTemplatePartialSpecialization:
+    // A specialization's type carries its arguments and full qualification.
+    if (kind == CXCursor_ClassTemplatePartialSpecialization ||
+        !clang_Cursor_isNull(clang_getSpecializedCursorTemplate(p)))
+      return canonicalSpelling(clang_getCursorType(p)) + "::";
+    [[fallthrough]];
+  case CXCursor_Namespace:
+  case CXCursor_ClassTemplate:
+    name = cxstr(clang_getCursorSpelling(p));
+    return scopeOf(p) + (name.empty() ? "(anonymous)" : name) + "::";
+  case CXCursor_FunctionDecl:
+  case CXCursor_CXXMethod:
+  case CXCursor_Constructor:
+  case CXCursor_Destructor:
+  case CXCursor_ConversionFunction:
+  case CXCursor_FunctionTemplate:
+    return functionIdentity(p) + "::"; // member of a local class
+  default:
+    return scopeOf(p); // extern "C" and the like
+  }
+}
+
+/// "<class,int,>" of a function template.
+std::string templateParameters(CXCursor c) {
+  std::string out = "<";
+  clang_visitChildren(
+      c,
+      +[](CXCursor child, CXCursor, CXClientData data) -> CXChildVisitResult {
+        auto& text = *static_cast<std::string*>(data);
+        switch (clang_getCursorKind(child)) {
+        case CXCursor_TemplateTypeParameter:
+          text += "class,";
+          break;
+        case CXCursor_NonTypeTemplateParameter:
+          text += canonicalSpelling(clang_getCursorType(child)) + ",";
+          break;
+        case CXCursor_TemplateTemplateParameter:
+          text += "template,";
+          break;
+        default:
+          break;
+        }
+        return CXChildVisit_Continue;
+      },
+      &out);
+  return out + ">";
+}
+
+/// Arguments of a function template specialization ("" for anything else).
+std::string specializationArguments(CXCursor c) {
+  const int n = clang_Cursor_getNumTemplateArguments(c);
+  if (n < 0)
+    return "";
+  std::string out = "<";
+  for (unsigned i = 0; i < static_cast<unsigned>(n); ++i) {
+    switch (clang_Cursor_getTemplateArgumentKind(c, i)) {
+    case CXTemplateArgumentKind_Type:
+      out += canonicalSpelling(clang_Cursor_getTemplateArgumentType(c, i));
+      break;
+    case CXTemplateArgumentKind_Integral:
+      out += std::to_string(clang_Cursor_getTemplateArgumentValue(c, i));
+      break;
+    default: { // packs, templates, declarations: only the USR names them
+      const std::string usr = cxstr(clang_getCursorUSR(c));
+      out += usr.substr(std::min(usr.find('@'), usr.size())); // no file name
+      break;
+    }
+    }
+    out += ",";
+  }
+  return out + ">";
+}
+
+std::string functionIdentity(CXCursor c) {
+  std::string out = scopeOf(c) + cxstr(clang_getCursorSpelling(c));
+  if (clang_getCursorKind(c) == CXCursor_FunctionTemplate)
+    out += templateParameters(c);
+  out += specializationArguments(c);
+  // The canonical function type lists the parameter types (without their
+  // top-level const) and the const/ref qualifiers of a method.
+  return out + "|" + canonicalSpelling(clang_getCursorType(c));
+}
+
 bool isExprOrStmt(CXCursorKind k) { return clang_isExpression(k) || clang_isStatement(k); }
 
 /// Identity of an expression/statement cursor: the underlying Stmt pointer
@@ -401,27 +510,6 @@ std::string stripTagPrefix(const std::string& spelling) {
     }
   }
   return s;
-}
-
-long long parseIntegerLiteral(const std::string& text) {
-  std::string s = text;
-  while (!s.empty()) {
-    char c = s.back();
-    if (c == 'u' || c == 'U' || c == 'l' || c == 'L')
-      s.pop_back();
-    else
-      break;
-  }
-  const char* p = s.c_str();
-  unsigned long long v = std::strtoull(p, nullptr, 0);
-  return static_cast<long long>(v);
-}
-
-double parseDoubleLiteral(const std::string& text) {
-  std::string s = text;
-  if (!s.empty() && (s.back() == 'f' || s.back() == 'F'))
-    s.pop_back();
-  return std::strtod(s.c_str(), nullptr);
 }
 
 std::string firstWord(const std::string& s) {
@@ -553,6 +641,7 @@ class Lowering {
   std::unordered_set<uint32_t>* cov_;            ///< Fuzz coverage sink (may be null)
   std::unordered_map<int, ir::Node*> declNodes_; ///< declId → node (definition wins)
   std::unordered_map<const void*, int> declIds_; ///< canonical Decl* → declId
+  std::string identity_;                         ///< of the function being lowered
   std::vector<ir::Node*> refs_;                  ///< DeclRef/MemberRef awaiting refId
   std::vector<ir::Node*> functions_;             ///< Function nodes (noreturn pass)
   std::unordered_set<int> noReturn_;             ///< declIds declared noreturn
@@ -646,6 +735,79 @@ class Lowering {
     for (const std::string& t : tokensOf(c))
       out += t;
     return out;
+  }
+
+  // --- literals ------------------------------------------------------------
+
+  /// Value of a literal (or constant expression) as clang evaluates it. The
+  /// tokens of the extent are no use for literals that come from macros.
+  static void evaluate(CXCursor c, ir::Node* n) {
+    CXEvalResult result = clang_Cursor_Evaluate(c);
+    if (!result)
+      return;
+    const CXEvalResultKind kind = clang_EvalResult_getKind(result);
+    if (kind == CXEval_Int && (!n->type || n->type->bitWidth <= 64)) {
+      n->intValue = clang_EvalResult_isUnsignedInt(result)
+                        ? static_cast<long long>(clang_EvalResult_getAsUnsigned(result))
+                        : clang_EvalResult_getAsLongLong(result);
+    } else if (kind == CXEval_Float) {
+      n->floatValue = clang_EvalResult_getAsDouble(result);
+    }
+    clang_EvalResult_dispose(result);
+  }
+
+  /// The single token spelling a literal, read where it is written (the macro
+  /// definition for a macro body). Empty for scratch and built-in buffers.
+  std::string spelledToken(CXCursor c) {
+    CXFile file = nullptr;
+    unsigned offset = 0;
+    clang_getSpellingLocation(clang_getCursorLocation(c), &file, nullptr, nullptr, &offset);
+    if (!file)
+      return "";
+    // The one-character range at the spelling yields the token starting there.
+    // (clang_getToken returns nothing for some macro arguments.)
+    CXToken* tokens = nullptr;
+    unsigned count = 0;
+    clang_tokenize(tu_,
+                   clang_getRange(clang_getLocationForOffset(tu_, file, offset),
+                                  clang_getLocationForOffset(tu_, file, offset + 1)),
+                   &tokens, &count);
+    std::string out;
+    if (count > 0) {
+      const CXTokenKind kind = clang_getTokenKind(tokens[0]);
+      if (kind == CXToken_Literal || kind == CXToken_Keyword) // keyword: true/false
+        out = cxstr(clang_getTokenSpelling(tu_, tokens[0]));
+    }
+    if (tokens)
+      clang_disposeTokens(tu_, tokens, count);
+    return out;
+  }
+
+  /// A string literal may be several tokens ("a" "b").
+  std::string stringText(CXCursor c) {
+    CXFile spelled = nullptr, used = nullptr;
+    unsigned spelledAt = 0, usedAt = 0;
+    const CXSourceLocation loc = clang_getCursorLocation(c);
+    clang_getSpellingLocation(loc, &spelled, nullptr, nullptr, &spelledAt);
+    clang_getFileLocation(loc, &used, nullptr, nullptr, &usedAt);
+    if (!spelled) // __FILE__, __DATE__, #x
+      return "";
+    if (used && clang_File_isEqual(spelled, used) && spelledAt == usedAt)
+      return tokenText(c);
+    return cxstr(clang_getCursorSpelling(c)); // macro body: clang prints it
+  }
+
+  ir::Node* lowerLiteral(ir::Node::Kind k, CXCursor c) {
+    auto* n = mk(k, c);
+    n->type = lowerType(clang_getCursorType(c));
+    n->stringValue = spelledToken(c);
+    evaluate(c, n);
+    // Only __LINE__ (or a paste that happens to match) has no token and a
+    // value at or just after the line it is used on.
+    n->isLineNumber = k == ir::Node::Kind::IntegerLiteral && n->stringValue.empty() &&
+                      n->intValue && *n->intValue >= n->loc.line &&
+                      *n->intValue <= n->loc.line + 16LL;
+    return n;
   }
 
   static unsigned startOffset(CXSourceLocation loc) {
@@ -895,6 +1057,9 @@ class Lowering {
                       clang_getTemplateCursorKind(c) == CXCursor_Constructor;
     std::string member; // set by the MemberRef preceding a member initializer
     const bool declarationOnly = skipSystemBodies && inSystemHeader(c);
+    if (!declarationOnly)
+      n->identity = functionIdentity(c);
+    const std::string outer = std::exchange(identity_, n->identity);
     for (CXCursor child : childrenOf(c)) {
       CXCursorKind ck = clang_getCursorKind(child);
       if (declarationOnly && ck != CXCursor_ParmDecl)
@@ -924,6 +1089,7 @@ class Lowering {
         member.clear();
       }
     }
+    identity_ = outer;
     return n;
   }
 
@@ -938,22 +1104,12 @@ class Lowering {
         lowerUnevaluated(n, child); // arguments of a specialization
       if (isSkippedChild(ck) || !clang_isDeclaration(ck))
         continue;
-      if (auto* kid = lowerCursor(child))
-        n->kids.push_back(kid);
+      if (auto* kid = lowerCursor(child)) {
+        const bool local = !identity_.empty() && kid->kind == ir::Node::Kind::Function;
+        (local ? n->localMethods : n->kids).push_back(kid);
+      }
     }
     return n;
-  }
-
-  /// Templates: libclang may nest the inner decl as a child; adopt it when
-  /// present, otherwise build from the template cursor itself.
-  ir::Node* lowerTemplate(CXCursor c, bool asRecord) {
-    for (CXCursor child : childrenOf(c)) {
-      CXCursorKind ck = clang_getCursorKind(child);
-      CXCursorKind want = asRecord ? CXCursor_ClassDecl : CXCursor_FunctionDecl;
-      if (ck == want)
-        return lowerCursor(child);
-    }
-    return asRecord ? lowerRecord(c) : lowerFunction(c);
   }
 
   /// Var kids: the initializer (plus the size expression of a VLA). Constant
@@ -1061,6 +1217,9 @@ class Lowering {
     fn->declId = static_cast<int>(declIds_.size());
     declIds_.emplace(fn, fn->declId);
     n->lambdaFn = fn;
+    // Lambdas are identified through the enclosing function.
+    fn->identity = identity_ + "::(lambda)";
+    const std::string outer = std::exchange(identity_, fn->identity);
 
     bool defaultRef = false;
     std::unordered_set<std::string> refNames;
@@ -1084,6 +1243,7 @@ class Lowering {
       addRefCapture(n, name, clang_getCursorReferenced(ref), ref);
     if (defaultRef)
       collectImplicitRefCaptures(n, c);
+    identity_ = outer;
     return n;
   }
 
@@ -1149,7 +1309,7 @@ class Lowering {
     case CXCursor_ConversionFunction:
       return lowerFunction(c);
     case CXCursor_FunctionTemplate:
-      return lowerTemplate(c, /*asRecord=*/false);
+      return lowerFunction(c);
     case CXCursor_ParmDecl: {
       auto* n = mk(K::ParmVar, c);
       n->name = cxstr(clang_getCursorSpelling(c));
@@ -1177,7 +1337,7 @@ class Lowering {
     case CXCursor_ClassDecl:
       return lowerRecord(c);
     case CXCursor_ClassTemplate:
-      return lowerTemplate(c, /*asRecord=*/true);
+      return lowerRecord(c);
     case CXCursor_EnumDecl: {
       auto* n = mk(K::Enum, c);
       n->name = cxstr(clang_getCursorSpelling(c));
@@ -1244,9 +1404,9 @@ class Lowering {
       auto* n = mk(K::Case, c);
       for (CXCursor child : childrenOf(c)) {
         if (auto* kid = lowerCursor(child)) {
+          if (n->kids.empty() && clang_isExpression(clang_getCursorKind(child)))
+            evaluate(child, n); // `case -1:`, `case 'a':`, `case RED:`
           n->kids.push_back(kid);
-          if (kid->kind == K::IntegerLiteral && !n->intValue)
-            n->intValue = kid->intValue;
         }
       }
       return n;
@@ -1407,40 +1567,18 @@ class Lowering {
         lowerUnevaluated(n, child); // explicit template arguments
       return n;
     }
-    case CXCursor_IntegerLiteral: {
-      auto* n = mk(K::IntegerLiteral, c);
-      n->type = lowerType(clang_getCursorType(c));
-      std::string text = tokenText(c);
-      n->stringValue = text;
-      n->intValue = parseIntegerLiteral(text);
-      return n;
-    }
-    case CXCursor_FloatingLiteral: {
-      auto* n = mk(K::FloatingLiteral, c);
-      n->type = lowerType(clang_getCursorType(c));
-      std::string text = tokenText(c);
-      n->stringValue = text;
-      n->floatValue = parseDoubleLiteral(text);
-      return n;
-    }
-    case CXCursor_CharacterLiteral: {
-      auto* n = mk(K::CharacterLiteral, c);
-      n->type = lowerType(clang_getCursorType(c));
-      n->stringValue = tokenText(c);
-      return n;
-    }
+    case CXCursor_IntegerLiteral:
+      return lowerLiteral(K::IntegerLiteral, c);
+    case CXCursor_FloatingLiteral:
+      return lowerLiteral(K::FloatingLiteral, c);
+    case CXCursor_CharacterLiteral:
+      return lowerLiteral(K::CharacterLiteral, c);
+    case CXCursor_CXXBoolLiteralExpr:
+      return lowerLiteral(K::BoolLiteral, c);
     case CXCursor_StringLiteral: {
       auto* n = mk(K::StringLiteral, c);
       n->type = lowerType(clang_getCursorType(c));
-      n->stringValue = tokenText(c); // includes quotes in v0
-      return n;
-    }
-    case CXCursor_CXXBoolLiteralExpr: {
-      auto* n = mk(K::BoolLiteral, c);
-      std::string text = tokenText(c);
-      n->stringValue = text;
-      n->intValue = (text == "true") ? 1 : 0;
-      n->type = lowerType(clang_getCursorType(c));
+      n->stringValue = stringText(c); // includes quotes
       return n;
     }
     case CXCursor_CStyleCastExpr:
@@ -1509,13 +1647,17 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
   CXIndex index = clang_createIndex(0, 0);
 
   std::vector<const char*> args;
-  args.reserve(opts.clangArgs.size() + 1);
+  args.reserve(opts.clangArgs.size() + 2);
 #ifdef KAGAMI_CLANG_RESOURCE_DIR
   // First, so that a -resource-dir of the caller still wins.
   args.push_back("-resource-dir=" KAGAMI_CLANG_RESOURCE_DIR);
 #endif
   for (const auto& a : opts.clangArgs)
     args.push_back(a.c_str());
+  // For MSVC targets before C++20 clang leaves the bodies of uninstantiated
+  // templates unparsed; they would be missing from the analysis. Last, so that
+  // a captured build option cannot turn it back on.
+  args.push_back("-fno-delayed-template-parsing");
 
   unsigned flags = CXTranslationUnit_None;
   if (opts.keepGoing)

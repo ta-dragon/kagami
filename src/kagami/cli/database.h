@@ -12,6 +12,7 @@
 #include "backend/store.h"
 
 #include <string>
+#include <vector>
 
 namespace kagami::report {
 struct Report;
@@ -42,14 +43,37 @@ bool applyRuleSettings(const std::string& db, analysis::CheckerRegistry& registr
 /// reserved, 2 when the existing database cannot be read.
 int checkNewSnapshotId(const std::string& db, const std::string& id, std::string& error);
 
+/// SHA-1 of the file content, "" when it cannot be read.
+std::string fileHash(const std::string& path);
+
+/// T-82: a snapshot made by `capture` or `build`.
+struct CapturedSnapshot {
+  backend::SnapshotRecord snapshot; ///< project = root of the relative paths
+  std::vector<backend::CompilationUnitRecord> units;
+  bool analyzed = false;
+};
+
+/// Load `id` (or "latest-captured": the newest one not analyzed yet).
+/// Returns 0, 2 (database error) or 3 (no such captured snapshot).
+int loadCaptured(const std::string& db, const std::string& id, CapturedSnapshot& out,
+                 std::string& error);
+
+/// Save captured units as a new, not analyzed snapshot (empty id = generated).
+/// Unit paths are relative to root. Returns the id, or "" with `error`.
+std::string storeCapture(const std::string& db, const std::string& id, const std::string& root,
+                         std::vector<backend::CompilationUnitRecord> units, std::string& error);
+
 /// Save one analysis as a snapshot of options.db in a single transaction, then
 /// copy the carried history (state, first/last snapshot, occurrence count)
 /// into `report`, so that it equals the report built from the database.
-/// `full` is the unfiltered report with project-relative paths. Returns the
+/// `full` is the unfiltered report with project-relative paths. With
+/// `captured`, the units keep their command lines; without options.snapshotId
+/// the captured snapshot itself is filled. Returns the
 /// snapshot id, or "" with `error`.
 std::string storeAnalysis(const AnalyzeOptions& options, const std::string& root,
                           const analysis::CheckerRegistry& registry,
                           const backend::ParallelResult& analyzed, const report::Report& full,
-                          report::Report& report, std::string& error);
+                          const CapturedSnapshot* captured, report::Report& report,
+                          std::string& error);
 
 } // namespace kagami::cli

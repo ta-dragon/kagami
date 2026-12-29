@@ -64,7 +64,7 @@ Value extractValue(const ir::Node& e) {
     v.kind = Value::Kind::Literal;
     // An unreadable (macro-expanded) literal stays symbolic.
     const auto value = literalValue(e);
-    v.text = value ? std::to_string(*value) : e.stringValue;
+    v.text = e.isLineNumber ? "__LINE__" : value ? std::to_string(*value) : e.stringValue;
     break;
   }
   case ir::Node::Kind::NullLiteral:

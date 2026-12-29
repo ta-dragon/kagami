@@ -35,6 +35,11 @@ struct FunctionIndex {
 
 void collectEdges(const ir::Node& node, const ir::TranslationUnit& tu, size_t from,
                   const FunctionIndex& index, std::vector<std::vector<size_t>>& edges) {
+  if (node.kind == ir::Node::Kind::MemberRef && node.refId >= 0) {
+    auto it = index.byId.find(node.refId);
+    if (it != index.byId.end() && it->second != from)
+      edges[from].push_back(it->second);
+  }
   if (node.kind == ir::Node::Kind::DeclRef) {
     size_t to = kNone;
     if (node.refId >= 0 && tu.arena) {
@@ -64,8 +69,12 @@ void collectEdges(const ir::Node& node, const ir::TranslationUnit& tu, size_t fr
         collectEdges(*kid, tu, from, index, edges);
     }
   }
-  if (node.lambdaFn) {
-    for (ir::Node* kid : node.lambdaFn->kids) {
+  // Lambda bodies and methods of local classes count as part of the function.
+  std::vector<ir::Node*> inner = node.localMethods;
+  if (node.lambdaFn)
+    inner.push_back(node.lambdaFn);
+  for (ir::Node* fn : inner) {
+    for (ir::Node* kid : fn->kids) {
       if (kid)
         collectEdges(*kid, tu, from, index, edges);
     }

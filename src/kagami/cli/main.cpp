@@ -7,10 +7,13 @@
 
 #include "analysis/corpus.h"
 #include "backend/incremental.h"
+#include "capture/build.h"
 #include "cli/analyze.h"
+#include "cli/capture_command.h"
 #include "cli/database.h"
 #include "cli/report.h"
 #include "cli/triage.h"
+#include "core/path.h"
 #include "core/version.h"
 #include "dashboard/serve.h"
 #include "frontend/clang_frontend.h"
@@ -28,6 +31,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -86,6 +90,9 @@ void printUsage() {
                "Usage:\n"
                "  kagami version\n"
                "  kagami analyze <DIR> [--out <PATH>] [--format json|html|sarif]\n"
+               "  kagami analyze <snapshot-id|latest-captured> [...]\n"
+               "  kagami capture --compile-db <PATH> [--snapshot <ID>]\n"
+               "  kagami build [--snapshot <ID>] -- <build command...>\n"
                "  kagami corpus <DIR> [--jobs N]\n"
                "  kagami incremental <DIR> --snapshot <ID>\n"
                "  kagami report [snapshot-id] [--out <PATH>]\n"
@@ -115,6 +122,10 @@ void printUsage() {
 void printAnalyzeUsage() {
   std::cout << "Usage:\n"
                "  kagami analyze <DIR> [options]\n"
+               "  kagami analyze <snapshot-id|latest-captured> [options]\n"
+               "\n"
+               "An argument naming an existing directory is scanned; anything else is the\n"
+               "id of a captured snapshot (--captured <ID> always is).\n"
                "\n"
                "Options:\n"
                "  --dir <DIR>          scan root (or pass DIR positionally)\n"
@@ -422,6 +433,7 @@ int cmdAnalyze(int argc, char** argv) {
   std::string dbPath;
   std::string project;
   bool noStore = false;
+  bool explicitDir = false;
   auto nextValue = [&](int& i, const std::string& option, std::string& value) {
     if (i + 1 >= argc) {
       std::cerr << "kagami analyze: missing value for " << option << "\n";
@@ -439,6 +451,10 @@ int cmdAnalyze(int argc, char** argv) {
     }
     if (arg == "--dir" || arg == "--scan") {
       if (!nextValue(i, arg, options.dir))
+        return 3;
+      explicitDir = true;
+    } else if (arg == "--captured") {
+      if (!nextValue(i, arg, options.captured))
         return 3;
     } else if (arg == "--out") {
       if (!nextValue(i, arg, options.out))
@@ -549,18 +565,29 @@ int cmdAnalyze(int argc, char** argv) {
     std::cerr << "kagami analyze: --snapshot and --no-store exclude each other\n";
     return 3;
   }
+  std::error_code ec;
+  if (!explicitDir && options.captured.empty() && !options.dir.empty() &&
+      !std::filesystem::is_directory(core::toFsPath(options.dir), ec))
+    options.captured = std::move(options.dir), options.dir.clear();
+  if (!options.captured.empty() && !options.dir.empty()) {
+    std::cerr << "kagami analyze: a directory and a captured snapshot exclude each other\n";
+    return 3;
+  }
   const std::string database = cli::defaultDbPath(dbPath, project, options.dir);
-  if (!noStore && !options.dir.empty())
+  const bool hasInput = !options.dir.empty() || !options.captured.empty();
+  if (!noStore && hasInput)
     options.db = database;
+  if (!options.captured.empty())
+    options.capturedDb = database;
   std::string settingsError;
-  if (!options.dir.empty() && !cli::applyRuleSettings(database, registry, settingsError)) {
+  if (hasInput && !cli::applyRuleSettings(database, registry, settingsError)) {
     std::cerr << "kagami analyze: " << settingsError << "\n";
     return 2;
   }
   auto result = cli::analyzeDir(options, registry);
   if (!result.error.empty())
     std::cerr << "kagami analyze: " << result.error << "\n";
-  std::cout << result.tuOutput;
+  std::cout << result.notes << result.tuOutput;
   if (!result.snapshotId.empty())
     std::cout << "snapshot: " << result.snapshotId << "\n";
   if (result.completed) {
@@ -1308,6 +1335,10 @@ int run(int argc, char** argv) {
     return 3;
   }
   const std::string cmd = argv[1];
+  if (cmd == "capture")
+    return cli::cmdCapture(argc, argv);
+  if (cmd == "build")
+    return cli::cmdBuild(argc, argv);
   if (cmd == "version") {
     std::cout << KAGAMI_VERSION_STRING << "\n";
 #ifdef KAGAMI_HAVE_CLANG
@@ -1379,6 +1410,9 @@ int wmain(int argc, wchar_t** wargv) {
     arg.resize(arg.size() - 1);
     args.push_back(std::move(arg));
   }
+  // Started by `kagami build` as a compiler: record and forward, nothing else.
+  if (const auto code = capture::runCompilerWrapper(args))
+    return *code;
   std::vector<char*> argv;
   for (std::string& arg : args)
     argv.push_back(arg.data());
@@ -1393,5 +1427,9 @@ int wmain(int argc, wchar_t** wargv) {
   return code;
 }
 #else
-int main(int argc, char** argv) { return run(argc, argv); }
+int main(int argc, char** argv) {
+  if (const auto code = capture::runCompilerWrapper({argv, argv + argc}))
+    return *code;
+  return run(argc, argv);
+}
 #endif

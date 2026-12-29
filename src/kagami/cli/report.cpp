@@ -249,6 +249,11 @@ ReportCliResult report(backend::Store& store, const ReportCliOptions& options) {
     out.error = store.error;
     return out;
   }
+  if (store.isCapturedOnly(reportOptions.snapshotId)) {
+    out.exitCode = 3;
+    out.error = "snapshot is captured but not analyzed: " + reportOptions.snapshotId;
+    return out;
+  }
   if (!hasSnapshot(snapshots, reportOptions.snapshotId)) {
     out.exitCode = 3;
     out.error = reportOptions.snapshotId == "latest"
@@ -458,7 +463,10 @@ DiffCliResult diff(backend::Store& store, const DiffCliOptions& options) {
   auto compared = backend::compareSnapshots(store, resolveId(store, options.base),
                                             resolveId(store, options.target));
   if (!compared.error.empty()) {
-    out.exitCode = compared.error.rfind("snapshot not found", 0) == 0 ? 3 : 2;
+    out.exitCode = compared.error.rfind("snapshot not found", 0) == 0 ||
+                           compared.error.rfind("snapshot is captured", 0) == 0
+                       ? 3
+                       : 2;
     out.error = compared.error;
     return out;
   }

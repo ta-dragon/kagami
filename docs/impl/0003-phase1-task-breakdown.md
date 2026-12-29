@@ -181,10 +181,10 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-73 | R03: CFG の辺の修正 | `tests/review/r03_test.cpp` | — | [x] |
 | T-73a | R03 の残り: `try`→`catch`・range-for の辺、`[[noreturn]]`/`_Noreturn` の属性判定 | `tests/cfg_test.cpp` | T-73,T-74 | [x] |
 | T-74 | R04: frontend の lowering 欠落の修正 | `tests/review/r04_test.cpp` | — | [x] |
-| T-74a | R04 の残り: マクロ由来の整数リテラルの値を Clang の評価結果から取る(`true`・`INT_MAX`・別ファイルのマクロ) | `tests/review/r04_test.cpp` | T-74,T-77 | [ ] |
+| T-74a | R04 の残り: マクロ由来の整数リテラルの値を Clang の評価結果から取る(`true`・`INT_MAX`・別ファイルのマクロ) | `tests/review/r04_test.cpp` | T-74,T-77 | [x] |
 | T-75 | R05,R26: 偽の成功とパス正規化 | `tests/review/r05_test.cpp`、`tests/review/r26_test.cpp` | — | [x] |
 | T-76 | R16,R17: fingerprint v2 と DB スキーマ | `tests/review/r16_test.cpp`、`tests/review/r17_test.cpp` | — | [x] |
-| T-76a | R16 の残り: クラス外で定義したメンバ関数の所属クラスと、テンプレート実引数を関数の識別子に含める | `tests/review/r16_test.cpp` | T-74,T-76 | [ ] |
+| T-76a | R16 の残り: クラス外で定義したメンバ関数の所属クラスと、テンプレート実引数を関数の識別子に含める | `tests/review/r16_test.cpp` | T-74,T-76 | [x] |
 | T-77 | R13,R24: 整数の幅・値域と executor の修正 | `tests/review/r13_test.cpp`、`tests/review/r24_test.cpp` | — | [x] |
 | T-78 | R06: 独立コーパスと指標の是正 | `tests/review/r06_test.cpp` | — | [x] |
 | T-78a | R06 の残り: 作成者と別の確認者によるラベルの独立確認(元のラベルを見ずに判定して突き合わせ、`reviewer` を記録) | `CorpusEval.*` | T-78 | [x] |
@@ -192,7 +192,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-79 | R02,R10: 共通の経路別エンジン | `tests/review/r02_test.cpp`、`tests/review/r10_test.cpp` | T-73,T-74,T-77 | [ ] |
 | T-80 | R07,R08,R09,R11: checker の移行(型・所有権・NULL・未初期化) | `tests/review/r07_test.cpp`、`tests/review/r08_test.cpp`、`tests/review/r09_test.cpp`、`tests/review/r11_test.cpp` | T-79 | [ ] |
 | T-81 | R15: システムヘッダ・重複・位置 | `tests/review/r15_test.cpp` | T-74,T-75 | [x] |
-| T-82 | R22: ビルド情報の取り込み | `tests/review/r22_test.cpp` | T-75,T-76 | [ ] |
+| T-82 | R22: ビルド情報の取り込み | `tests/review/r22_test.cpp` | T-75,T-76 | [x] |
 | T-83 | R01: analyze 結果の保存と E2E(R05 の残り: TU の状態を保存し、失敗 TU の既存 defect を fixed にしない) | `tests/review/r01_test.cpp` | T-75,T-76 | [x] |
 
 **計 73 タスク(S: 39 / M: 34)**。checker 25 件 = defect 23(T-22…T-42)+ unused 2(T-67)。

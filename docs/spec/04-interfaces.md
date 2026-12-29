@@ -20,7 +20,7 @@ CLI・設定ファイル・suppression・レポート形式・SARIF・ダッシ�
 **既定の DB**(全コマンド共通): `--db` があればそれ。なければ `<project>/.kagami/kagami.db`。
 `<project>` は `--project`、なければ `analyze` では解析ディレクトリ、それ以外では `.kagami/` を
 持つ最も近いカレントの祖先、どれもなければカレントディレクトリ。DB を作るのは書き込む
-コマンド(`analyze`・`incremental`・`rules set`)だけで、ほかのコマンドは DB がなければ
+コマンド(`capture`・`build`・`analyze`・`incremental`・`rules set`)だけで、ほかのコマンドは DB がなければ
 エラー(終了コード 3)になり、ファイルを作らない。`.kagami/` は解析・ハッシュの対象外。
 
 **snapshot ID**: ID を受け取る所では `latest`(最後に解析した snapshot)も使える。
@@ -29,29 +29,62 @@ CLI・設定ファイル・suppression・レポート形式・SARIF・ダッシ�
 ### 1.1 `kagami build` — ビルド傍受
 
 ```
-kagami build [--snapshot <ID>] -- <ビルドコマンド…>
+kagami build [--snapshot <ID>] [--db <PATH>] [--project <DIR>] [--keep-failed] -- <ビルドコマンド…>
   --snapshot <ID>       スナップショット ID(既定: 自動採番 + タイムスタンプ)
-  --keep-failed         失敗 TU もマニフェストに含める(既定: 除外+警告)
+  --keep-failed         ビルドが失敗しても、記録できた分を snapshot にする
 ```
 
-```console
-$ kagami build -- cmake --build build -j 16
-[capture] toolchain: clang 19.1.0 (x86_64-pc-windows-msvc)
-[capture] 142 TUs captured (4 excluded: tests, generator)
-[capture] snapshot: snap-20261224-1830-a1b2
-```
+`--` 以降は引数の配列のまま起動する(シェルを介さない。`.cmd`/`.bat` だけは
+`cmd.exe` で実行し、`"`・`%`・改行を含む引数は拒否する)。子プロセスの PATH の先頭に、
+kagami 自身を `cl`・`clang-cl`・`clang`・`clang++`・`gcc`・`g++`・`cc`・`c++`
+(PATH にあるものだけ)として置く。各ラッパは引数(応答ファイルは展開済み。`cl` は
+環境変数 `CL`・`_CL_`・`INCLUDE` も)を記録して本物へそのまま渡す。親プロセスの環境は
+変更せず、記録は実行ごとの一時ディレクトリに置くので、同時に実行しても混ざらない。
+
+**制限**: コンパイラをフルパスで呼ぶビルド(CMake が生成したもの、MSBuild など)は
+傍受できない。その場合は compile_commands.json を `capture` する。
+
+**終了コード**: ビルドが失敗したら、そのビルドの終了コードをそのまま返し、snapshot は
+作らない(`--keep-failed` を除く)。コンパイラの呼び出しが 1 件も記録できなければ 2。
 
 ### 1.2 `kagami capture` — 直接取り込み
 
 ```
-kagami capture --compile-db <PATH> [--snapshot <ID>]     # compile_commands.json
-kagami capture --scan <DIR> [--languages c,c++] [--snapshot <ID>]
+kagami capture --compile-db <PATH> [--snapshot <ID>] [--db <PATH>] [--project <DIR>]
 ```
+
+解析はせず、翻訳単位(TU)の一覧だけを snapshot に保存する。内容は引数の配列、
+ディレクトリ、出力名、言語、規格、内容ハッシュ。`--scan` は未実装。
+
+- JSON は厳密に読み、誤りは `line L, column C` または `entry N` を示して終了コード 2。
+- `arguments` があればそのまま使う。`command` は、`directory` がドライブ/UNC パスか、
+  コンパイラが `cl`・`clang-cl`・`*.exe` なら Windows の規則(MSVC CRT)、
+  それ以外は POSIX シェルの引用規則で分割する。応答ファイルも同じ規則。
+- 応答ファイル `@file`(UTF-8、BOM 付き UTF-16、入れ子、`directory` 基準)は取り込み時に
+  展開する。読めなければ終了コード 2。
+- 相対パス(ソース、`-I`・`-isystem`・`-include`・`/I`・`/FI` など)は `directory` 基準。
+- 同じファイルの別構成(フロントエンド引数が異なるもの)は別の TU として保持し、両方
+  解析する。同じ defect は 1 件にまとめる。
+- C/C++ ソース(`.c .cc .cpp .cxx .c++`、または `-x`・`/TP`・`/TC` 指定)のない項目は除く。
+
+**引数の変換**: `cl`・`clang-cl` のコマンドは clang の cl ドライバ
+(`--driver-mode=cl`)で解釈する。出力・依存関係・警告・最適化などの指定は捨て、
+マクロ、インクルード、言語規格、言語・ターゲットに関わる指定は残す。どちらでもない
+指定は渡さず、`analyze` が `ignored compiler options: …` として表示する。
+コンパイラ固有の組み込みマクロやシステムインクルード(GCC、クロスコンパイラ)は
+再現しない。
+
+**プロジェクトルート**(レポートの相対パスの基準。snapshot に保存する):
+`--project`。なければ、全ソースを含む最初のもの — 既定のプロジェクト(`.kagami/` を持つ
+祖先、なければカレント)、compile_commands.json のディレクトリ、その親。どれもなければ
+全ソースの共通の祖先。
 
 ### 1.3 `kagami analyze` — 解析
 
 ```
-kagami analyze [snapshot-id]
+kagami analyze <DIR | snapshot-id | latest-captured>
+  --dir <DIR>              引数をディレクトリとして扱う
+  --captured <ID>          引数を捕捉済み snapshot として扱う
   --config <PATH>          kagami.yaml(既定: プロジェクト設定)
   --only <ID…>             対象 checker のみ(例: KGM-NUL-001,forward_null)
   --exclude <ID…>          除外
@@ -75,6 +108,17 @@ kagami analyze [snapshot-id]
   --system-headers         システムヘッダも解析・報告する
   --warnings-as-errors     指定 glob の checker を error 化(gate 反映)
 ```
+
+**入力の区別**: 位置引数は、既存のディレクトリならそのディレクトリ、そうでなければ
+`capture`/`build` が作った snapshot の ID(`latest-captured` は未解析の中で最新のもの)。
+どちらでもなければ終了コード 3。`<DIR>` の解析は compile_commands.json を自動では使わない。
+
+**捕捉済み snapshot の解析**: TU ごとの引数で解析し(`--clang-arg` は末尾に追加)、
+その snapshot に結果を 1 トランザクションで書き込む。書き込めるのは 1 回だけで、解析後の
+snapshot は `latest` になる。解析済みの ID をもう一度指定すると終了コード 3。
+`--snapshot <新ID>` は同じ TU を新しい snapshot に解析し、`--no-store` は保存せずに
+解析する。未解析の snapshot に対する `report`・`diff` は終了コード 3。
+取り込み後に内容が変わったソースは件数を表示する。
 
 **ヘッダ**: clang がシステムヘッダと判定するファイル(MSVC/SDK、`-isystem` など)は、
 既定では関数本体を解析せず、そこの defect も報告しない(`--system-headers` で有効)。

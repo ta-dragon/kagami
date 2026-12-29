@@ -36,6 +36,7 @@ struct TuRecord {
   std::string file;
   TuStatus status = TuStatus::Complete;
   std::vector<TuDiagnostic> diagnostics;
+  std::string configuration; ///< T-82: set when a file has several units
 };
 
 /// "file:line:col: severity: message" (location omitted when unknown).

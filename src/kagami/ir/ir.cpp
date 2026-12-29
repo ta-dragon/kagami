@@ -296,6 +296,8 @@ void collectDeclsRecursive(Node* n, std::vector<Node*>& out) {
     collectDeclsRecursive(k, out);
   for (Node* k : n->unevaluatedKids)
     collectDeclsRecursive(k, out);
+  for (Node* k : n->localMethods)
+    collectDeclsRecursive(k, out);
   collectDeclsRecursive(n->lambdaFn, out);
 }
 
@@ -343,6 +345,8 @@ std::vector<Node*> walkPreorder(Node* root) {
     out.push_back(n);
     if (n->lambdaFn)
       stack.push_back(n->lambdaFn);
+    for (auto it = n->localMethods.rbegin(); it != n->localMethods.rend(); ++it)
+      stack.push_back(*it);
     for (auto it = n->refCaptures.rbegin(); it != n->refCaptures.rend(); ++it)
       stack.push_back(*it);
     for (auto it = n->unevaluatedKids.rbegin(); it != n->unevaluatedKids.rend(); ++it)

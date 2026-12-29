@@ -2,7 +2,6 @@
 
 #include "midend/int_type.h"
 
-#include <cctype>
 #include <climits>
 #include <cstdlib>
 #include <string>
@@ -53,21 +52,7 @@ std::optional<IntType> intTypeOf(const ir::Type* type) {
 
 std::optional<IntType> intTypeOf(const ir::Node& node) { return intTypeOf(node.type); }
 
-std::optional<long long> literalValue(const ir::Node& literal) {
-  std::string text = literal.stringValue;
-  std::erase(text, '\''); // digit separators
-  if (!literal.intValue || text.empty() || !std::isdigit(static_cast<unsigned char>(text[0])))
-    return std::nullopt;
-  const bool binary = text.size() > 2 && text[0] == '0' && (text[1] == 'b' || text[1] == 'B');
-  const char* begin = text.c_str() + (binary ? 2 : 0);
-  char* end = nullptr;
-  const std::uint64_t value = std::strtoull(begin, &end, binary ? 2 : 0);
-  if (end == begin || std::string(end).find_first_not_of("uUlLzZ") != std::string::npos)
-    return std::nullopt;
-  if (!binary && static_cast<long long>(value) != *literal.intValue)
-    return std::nullopt;
-  return static_cast<long long>(value);
-}
+std::optional<long long> literalValue(const ir::Node& literal) { return literal.intValue; }
 
 IntType promoteType(IntType t) {
   if (t.isBool || t.width < 32)

@@ -76,6 +76,38 @@ bool analyzedCompletely(const std::string& file, const std::vector<CompilationUn
   return true;
 }
 
+std::string sqlText(const std::string& value) {
+  std::string out = "'";
+  for (const char c : value)
+    out += c == '\'' ? std::string("''") : std::string(1, c);
+  return out + "'";
+}
+
+bool insertContent(Store& store, const SnapshotRecord& snapshot,
+                   const std::vector<analysis::AnalysisResult>& results,
+                   const std::vector<CompilationUnitRecord>& units) {
+  for (CompilationUnitRecord unit : units) {
+    unit.snapshotId = snapshot.id;
+    if (!store.insertCompilationUnit(unit) || !store.insertUnitDetail(unit))
+      return false;
+  }
+  for (size_t i = 0; i < results.size(); ++i) {
+    const int ordinal = static_cast<int>(i);
+    if (!store.insertResult({snapshot.id, ordinal, results[i].function, results[i].file}))
+      return false;
+    for (const analysis::Defect& defect : results[i].defects) {
+      DefectRecord record = toRecord(defect);
+      record.resultOrdinal = ordinal;
+      record.snapshotId = snapshot.id;
+      if (!store.carryIssueHistory(record))
+        return false;
+      if (!insertInSnapshot(store, std::move(record), snapshot.id))
+        return false;
+    }
+  }
+  return true;
+}
+
 } // namespace
 
 bool createSnapshot(Store& store, const SnapshotRecord& snapshot,
@@ -95,28 +127,28 @@ bool saveSnapshot(Store& store, const SnapshotRecord& snapshot,
                   const std::vector<analysis::AnalysisResult>& results,
                   const std::vector<CompilationUnitRecord>& units) {
   return inTransaction(store, [&]() {
-    if (!store.insertSnapshot(snapshot))
+    return store.insertSnapshot(snapshot) && insertContent(store, snapshot, results, units);
+  });
+}
+
+bool fillSnapshot(Store& store, const SnapshotRecord& snapshot,
+                  const std::vector<analysis::AnalysisResult>& results,
+                  const std::vector<CompilationUnitRecord>& units) {
+  return inTransaction(store, [&]() {
+    // Checked under the write lock: another run may have filled it.
+    if (!store.isCapturedOnly(snapshot.id)) {
+      if (store.error.empty())
+        store.error = "snapshot is already analyzed: " + snapshot.id;
       return false;
-    for (CompilationUnitRecord unit : units) {
-      unit.snapshotId = snapshot.id;
-      if (!store.insertCompilationUnit(unit) || !store.insertUnitDetail(unit))
-        return false;
     }
-    for (size_t i = 0; i < results.size(); ++i) {
-      const int ordinal = static_cast<int>(i);
-      if (!store.insertResult({snapshot.id, ordinal, results[i].function, results[i].file}))
-        return false;
-      for (const analysis::Defect& defect : results[i].defects) {
-        DefectRecord record = toRecord(defect);
-        record.resultOrdinal = ordinal;
-        record.snapshotId = snapshot.id;
-        if (!store.carryIssueHistory(record))
-          return false;
-        if (!insertInSnapshot(store, std::move(record), snapshot.id))
-          return false;
-      }
-    }
-    return true;
+    const std::string id = sqlText(snapshot.id);
+    const std::string sql =
+        "DELETE FROM compilation_unit WHERE snapshot_id=" + id + ";" +
+        "UPDATE snapshot SET rowid=(SELECT MAX(rowid)+1 FROM snapshot),project=" +
+        sqlText(snapshot.project) + ",capture_hash=" + sqlText(snapshot.captureHash) +
+        ",toolchain=" + sqlText(snapshot.toolchain) + ",stats_json=" + sqlText(snapshot.statsJson) +
+        " WHERE id=" + id;
+    return store.execute(sql.c_str()) && insertContent(store, snapshot, results, units);
   });
 }
 
@@ -146,6 +178,12 @@ SnapshotDiff compareSnapshots(Store& store, const std::string& baseSnapshot,
     return diff;
   }
 
+  for (const std::string& id : {baseSnapshot, targetSnapshot}) {
+    if (store.isCapturedOnly(id)) {
+      diff.error = "snapshot is captured but not analyzed: " + id;
+      return diff;
+    }
+  }
   auto baseRows = store.listDefects(baseSnapshot);
   if (!store.error.empty()) {
     diff.error = store.error;

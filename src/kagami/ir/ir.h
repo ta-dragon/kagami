@@ -171,17 +171,24 @@ struct Node {
   SourceLocation loc;
   std::vector<Node*> kids; ///< Owned by the arena, source order
 
-  std::string name;                  ///< Decl/label/enum name; Unexposed: cursor kind
-  std::string opSpelling;            ///< Binary/Unary operator text ("+", "!"), SizeOf
-  Type* type = nullptr;              ///< Type of var/field/param/call/declref/literal/cast
-  std::optional<long long> intValue; ///< IntegerLiteral / EnumConstant / Case
-  std::optional<double> floatValue;  ///< FloatingLiteral
-  std::string stringValue;           ///< String/character literal contents
-  int refId = -1;                    ///< DeclRef target node id (-1 = unresolved)
-  bool isImplicit = false;           ///< Implicit cast, etc.
-  bool isEntry = false;              ///< Function: known program entry point
-  bool isExported = false;           ///< Function: external/public reachability root
-  bool isInternal = false;           ///< Function: static/anonymous-namespace candidate
+  std::string name; ///< Decl/label/enum name; Unexposed: cursor kind
+  /// Function: qualified name, template arguments and canonical types. Used to
+  /// identify it across runs; may hold positions of unnamed types.
+  std::string identity;
+  std::string opSpelling; ///< Binary/Unary operator text ("+", "!"), SizeOf
+  Type* type = nullptr;   ///< Type of var/field/param/call/declref/literal/cast
+  /// Integer/character/bool literal, EnumConstant, Case; empty when unknown.
+  std::optional<long long> intValue;
+  std::optional<double> floatValue; ///< FloatingLiteral
+  /// Literals: the literal's own text as spelled (in the macro definition for
+  /// a macro body); empty when clang only has it in a scratch buffer.
+  std::string stringValue;
+  bool isLineNumber = false; ///< IntegerLiteral from __LINE__ (moves with edits)
+  int refId = -1;            ///< DeclRef target node id (-1 = unresolved)
+  bool isImplicit = false;   ///< Implicit cast, etc.
+  bool isEntry = false;      ///< Function: known program entry point
+  bool isExported = false;   ///< Function: external/public reachability root
+  bool isInternal = false;   ///< Function: static/anonymous-namespace candidate
   /// Never returns: Function, and DeclRef/MemberRef naming one. Set from the
   /// declaration; midend::inferNoReturn adds same-TU inferred functions.
   bool isNoReturn = false;
@@ -199,8 +206,11 @@ struct Node {
   bool isSystemHeader = false;    ///< Declaration located in a system header (T-81)
   Node* lambdaFn = nullptr;       ///< Lambda: the body as a Function [ParmVar..., Compound]
   std::vector<Node*> refCaptures; ///< Lambda: DeclRef per by-reference capture
-  bool isArrayForm = false;       ///< New/Delete: new[] / delete[]
-  bool isPlacement = false;       ///< New: placement form (no heap allocation)
+  /// Record declared inside a function: its member functions. Like lambda
+  /// bodies they do not run where they are written, so they are not in `kids`.
+  std::vector<Node*> localMethods;
+  bool isArrayForm = false; ///< New/Delete: new[] / delete[]
+  bool isPlacement = false; ///< New: placement form (no heap allocation)
 
   const char* kindName() const;
   bool isDecl() const;
