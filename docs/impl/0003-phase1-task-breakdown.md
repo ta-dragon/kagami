@@ -198,6 +198,18 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-82 | R22: ビルド情報の取り込み | `tests/review/r22_test.cpp` | T-75,T-76 | [x] |
 | T-83 | R01: analyze 結果の保存と E2E(R05 の残り: TU の状態を保存し、失敗 TU の既存 defect を fixed にしない) | `tests/review/r01_test.cpp` | T-75,T-76 | [x] |
 
+### E14 外部ベンチマークで検出率を上げる
+
+公開ベンチマークで測り、見逃しの原因を直す。測り方と結果は [0004](0004-external-benchmarks.md)。
+評価用(holdout)のケースは、調整中は中身もケース名も見ない。
+
+| ID | 内容 | 確認 | 依存 | Status |
+|---|---|---|---|---|
+| T-84 | 評価ハーネス `tools/bench` と CASTLE・Juliet 1.3.1 の読み込み、最初の計測 | `kbench.py score` | T-80b | [ ] |
+| T-85 | SATE6(Wireshark 1.2、SQLite 3.21)の読み込みと最初の計測 | 同上 | T-84 | [ ] |
+| T-86 | SV-COMP 2026(メモリ安全・オーバーフロー・Juliet 以外)の読み込みと最初の計測 | 同上 | T-84 | [ ] |
+| T-87 | SecVulEval・LLM4Security の読み込みと最初の計測(単体で解析できる範囲を明記) | 同上 | T-84 | [ ] |
+
 **計 73 タスク(S: 39 / M: 34)**。checker 25 件 = defect 23(T-22…T-42)+ unused 2(T-67)。
 
 ## 3. マイルストーン
