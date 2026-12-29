@@ -1,5 +1,5 @@
 # docs/review/0001 の検出テスト。指摘ごとのファイルを置くだけで対象になる。
-file(GLOB KAGAMI_REVIEW_TESTS CONFIGURE_DEPENDS review/*.cpp)
+file(GLOB KAGAMI_REVIEW_TESTS CONFIGURE_DEPENDS review/*.cpp bench/*.cpp)
 
 add_executable(kagami_tests
   ${KAGAMI_REVIEW_TESTS}

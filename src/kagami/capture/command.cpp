@@ -610,7 +610,7 @@ bool isSourcePath(const std::string& path) {
   const size_t dot = path.find_last_of("./\\");
   if (dot == std::string::npos || path[dot] != '.')
     return false;
-  return oneOf(lower(path.substr(dot)), {".c", ".cc", ".cpp", ".cxx", ".c++"});
+  return oneOf(lower(path.substr(dot)), {".c", ".cc", ".cpp", ".cxx", ".c++", ".i", ".ii"});
 }
 
 FrontendCommand toFrontend(const std::vector<std::string>& args, const std::string& directory) {
