@@ -1,17 +1,19 @@
 # KAGAMI — Phase 1 handoff
 
-## 現在の位置 (2026-12-29)
+## 現在の位置 (2026-12-30)
 
-- Phase 1 の **T-01…T-71 はすべて `[x]`**。M1–M5 の受入も完了している。
-- 次は **Phase 2：関数間・テイント・標準準拠**。Phase 1 の受入値を壊さずに進める。
-- タスク Status の単一情報源は [docs/impl/0003-phase1-task-breakdown.md](docs/impl/0003-phase1-task-breakdown.md)。Phase 2 のタスクを追記してから着手する。
+- Phase 1 の T-01…T-71 は完了。レビュー([docs/review/0001-phase1-review.md](docs/review/0001-phase1-review.md))の P0 は、判定だけの T-78b を除いて修正済み。
+- いまは **外部ベンチマークで検出率を上げる作業**(0003 の E14、T-84 以降)。やり方・守る規則・基準値は [docs/impl/0004-external-benchmarks.md](docs/impl/0004-external-benchmarks.md)。
+- 作業ブランチは `phase1-review-fixes`(GitHub の ta-dragon/kagami へ push 済み)。`backup/*` と `refs/original` は push しない。
+- タスク Status の単一情報源は [docs/impl/0003-phase1-task-breakdown.md](docs/impl/0003-phase1-task-breakdown.md)。タスクを追記してから着手する。
+- 次の順番: 作業中の T-88・T-90〜T-94 を 1 件ずつ確認して取り込む → T-89 → T-95〜T-97 → T-98。取り込むたびに Windows と Linux の全テストを通し、CASTLE・Juliet・cJSON・zlib の値を前後で比べる。
 
 ## Phase 1 の確定記録
 
 | 項目 | Phase 1 の引継ぎ値 |
 |---|---|
 | checker / corpus | 25 checker（defect 23＋unused pair）。T-70 の 400 cases / 1,837 labels で `detection_rate=100.00%`、`fp_rate=0.00%`。**これは挙動の回帰テストの値で、精度ではない**(T-78/R06)。独立コーパスの実測は [docs/impl/corpus-eval-baseline.md](docs/impl/corpus-eval-baseline.md)(P1 目標は未達)。 |
-| 通常テスト | `ctest --test-dir build -C Debug -E sqlite --output-on-failure` → **534/534 passed**。 |
+| 通常テスト | `ctest --test-dir build -C Debug -E sqlite --output-on-failure` → Phase 1 完了時は 534/534、2026-12-30 は Windows 1205/1205・Linux 1187/1187。 |
 | 実プロジェクト bench | [docs/impl/acceptance-t71.csv](docs/impl/acceptance-t71.csv) を参照。zlib: full **37320 ms** / incremental **77 ms**、cJSON: full **2147 ms** / incremental **34 ms**。両行とも `full_pass=true, incremental_pass=true`。 |
 | roadmap の上限 | full **900000 ms（15 分）**、単一ファイル incremental **60000 ms（60 秒）**。 |
 | sqlite | 通常 ctest は `-E sqlite`。`sqlite3.c` は `KAGAMI_FULL_SAMPLES=1` で gate する。 |

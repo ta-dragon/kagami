@@ -274,31 +274,30 @@ bool declaredNoReturn(CXCursor decl) {
   clang_visitChildren(
       decl,
       +[](CXCursor child, CXCursor, CXClientData data) -> CXChildVisitResult {
-        if (!clang_isAttribute(clang_getCursorKind(child)))
+        // Attributes with a cursor kind of their own (dllimport, ...) are others.
+        if (clang_getCursorKind(child) != CXCursor_UnexposedAttr)
           return CXChildVisit_Continue;
         auto& found = *static_cast<Attrs*>(data);
         found.any = true;
-        const CXTranslationUnit unit = clang_Cursor_getTranslationUnit(child);
-        CXToken* tokens = nullptr;
-        unsigned n = 0;
-        // Only the first token. Under macros the extent can run from the macro
-        // definition to its use, that is over most of a header.
+        // Only the word the attribute starts with. Under macros the extent can
+        // run from the macro definition to its use, over most of a header. Read
+        // from the buffer: windows.h has some 26,000 attributes, and
+        // clang_getLocationForOffset searches the list of files each time.
         CXFile file = nullptr;
         unsigned offset = 0;
         clang_getFileLocation(clang_getRangeStart(clang_getCursorExtent(child)), &file, nullptr,
                               nullptr, &offset);
-        if (!file)
+        size_t size = 0;
+        const char* text =
+            file ? clang_getFileContents(clang_Cursor_getTranslationUnit(child), file, &size)
+                 : nullptr;
+        if (!text || offset >= size)
           return CXChildVisit_Continue;
-        clang_tokenize(unit,
-                       clang_getRange(clang_getLocationForOffset(unit, file, offset),
-                                      clang_getLocationForOffset(unit, file, offset + 1)),
-                       &tokens, &n);
-        if (n > 0) {
-          const std::string first = cxstr(clang_getTokenSpelling(unit, tokens[0]));
-          found.noreturn = found.noreturn || first == "noreturn" || first == "_Noreturn";
-        }
-        if (tokens)
-          clang_disposeTokens(unit, tokens, n);
+        const std::string_view rest(text + offset, size - offset);
+        const std::string_view first = rest.substr(
+            0, rest.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+                                      "0123456789"));
+        found.noreturn = found.noreturn || first == "noreturn" || first == "_Noreturn";
         return CXChildVisit_Continue;
       },
       &attrs);

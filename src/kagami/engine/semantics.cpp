@@ -465,20 +465,35 @@ bool Engine::setNonNull(State& st, const Value& v) {
 
 /// True when the upper (or lower) limit of `v` is not something the path showed.
 bool Engine::isOpen(const State& st, const Value& v, bool high) const {
+  const auto openSide = [&](SymId s, bool side) {
+    const Facts* f = st.facts.find(s);
+    if (!f || !f->range || (side ? f->openHigh : f->openLow))
+      return true;
+    const auto& t = u_.sym(s).type;
+    if (!t)
+      return false;
+    const IntRange type = midend::typeRange(*t);
+    return side ? f->range->hi == type.hi : f->range->lo == type.lo;
+  };
   if (!v.isSym())
     return v.kind != Value::Kind::Int;
-  const Facts* f = st.facts.find(v.id);
-  if (!f || !f->range || (high ? f->openHigh : f->openLow))
+  if (openSide(v.id, high))
     return true;
-  const SymInfo& info = u_.sym(v.id);
-  if (info.type) {
-    const IntRange type = midend::typeRange(*info.type);
-    if (high ? f->range->hi == type.hi : f->range->lo == type.lo)
-      return true;
+  // Operands count with both sides. Expressions share them: visit each once.
+  std::unordered_set<SymId> seen;
+  std::vector<SymId> todo{v.id};
+  while (!todo.empty()) {
+    const SymId s = todo.back();
+    todo.pop_back();
+    for (const Value& a : u_.sym(s).args) {
+      if (!a.isSym() || !seen.insert(a.id).second)
+        continue;
+      if (openSide(a.id, false) || openSide(a.id, true))
+        return true;
+      todo.push_back(a.id);
+    }
   }
-  return std::any_of(info.args.begin(), info.args.end(), [&](const Value& a) {
-    return a.isSym() && (isOpen(st, a, false) || isOpen(st, a, true));
-  });
+  return false;
 }
 
 /// Narrow a symbol to [lo, hi]; false when nothing remains.
@@ -742,46 +757,55 @@ bool Engine::unwritten(const State& st, RegionId region) const {
   return false;
 }
 
-void Engine::escapeRegion(State& st, RegionId region) {
-  if (!region)
-    return;
-  const RegionId root = u_.rootOf(region);
-  Object& o = st.objects[root];
-  if (o.escaped)
-    return;
-  o.escaped = true;
-  std::erase_if(st.uninit, [&](RegionId r) { return u_.rootOf(r) == root; });
-  escapeContents(st, root);
-}
+void Engine::escapeRegion(State& st, RegionId region) { escapeAll(st, {}, {region}); }
 
 void Engine::escapeContents(State& st, RegionId region) {
-  std::vector<Value> inside;
-  for (const auto& [r, v] : st.store) {
-    if (u_.within(r, region))
-      inside.push_back(v);
-  }
-  for (const Value& v : inside)
-    escape(st, v);
+  Value copy;
+  copy.kind = Value::Kind::Aggregate;
+  copy.id = region;
+  escapeAll(st, {copy}, {});
 }
 
-/// Code outside this function can now reach what `v` refers to.
-void Engine::escape(State& st, const Value& v) {
-  switch (v.kind) {
-  case Value::Kind::Addr:
-    escapeRegion(st, v.id);
-    break;
-  case Value::Kind::Aggregate: // a copy: only what it points to is shared
-    escapeContents(st, v.id);
-    break;
-  case Value::Kind::Sym: {
-    const SymInfo info = u_.sym(v.id);
-    escapeRegion(st, info.region);
-    for (const Value& a : info.args)
-      escape(st, a);
-    break;
-  }
-  default:
-    break;
+void Engine::escape(State& st, const Value& v) { escapeAll(st, {v}, {}); }
+
+/// Everything reachable from `values` and `regions`. A record can hold a copy
+/// of itself and operands are shared, so each is followed once.
+void Engine::escapeAll(State& st, std::vector<Value> values, std::vector<RegionId> regions) {
+  std::unordered_set<RegionId> copied;
+  std::unordered_set<SymId> symbols;
+  const auto contents = [&](RegionId region) {
+    for (const auto& [r, v] : st.store) {
+      if (u_.within(r, region))
+        values.push_back(v);
+    }
+  };
+  while (!values.empty() || !regions.empty()) {
+    if (!regions.empty()) {
+      const RegionId region = regions.back();
+      regions.pop_back();
+      if (!region)
+        continue;
+      const RegionId root = u_.rootOf(region);
+      Object& o = st.objects[root];
+      if (o.escaped)
+        continue;
+      o.escaped = true;
+      std::erase_if(st.uninit, [&](RegionId r) { return u_.rootOf(r) == root; });
+      contents(root);
+      continue;
+    }
+    const Value v = values.back();
+    values.pop_back();
+    if (v.kind == Value::Kind::Addr) {
+      regions.push_back(v.id);
+    } else if (v.kind == Value::Kind::Aggregate) { // a copy: only what it points to is shared
+      if (copied.insert(v.id).second)
+        contents(v.id);
+    } else if (v.kind == Value::Kind::Sym && symbols.insert(v.id).second) {
+      const SymInfo& info = u_.sym(v.id);
+      regions.push_back(info.region);
+      values.insert(values.end(), info.args.begin(), info.args.end());
+    }
   }
 }
 
