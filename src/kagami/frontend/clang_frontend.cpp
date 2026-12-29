@@ -1104,22 +1104,12 @@ class Lowering {
         lowerUnevaluated(n, child); // arguments of a specialization
       if (isSkippedChild(ck) || !clang_isDeclaration(ck))
         continue;
-      if (auto* kid = lowerCursor(child))
-        n->kids.push_back(kid);
+      if (auto* kid = lowerCursor(child)) {
+        const bool local = !identity_.empty() && kid->kind == ir::Node::Kind::Function;
+        (local ? n->localMethods : n->kids).push_back(kid);
+      }
     }
     return n;
-  }
-
-  /// Templates: libclang may nest the inner decl as a child; adopt it when
-  /// present, otherwise build from the template cursor itself.
-  ir::Node* lowerTemplate(CXCursor c, bool asRecord) {
-    for (CXCursor child : childrenOf(c)) {
-      CXCursorKind ck = clang_getCursorKind(child);
-      CXCursorKind want = asRecord ? CXCursor_ClassDecl : CXCursor_FunctionDecl;
-      if (ck == want)
-        return lowerCursor(child);
-    }
-    return asRecord ? lowerRecord(c) : lowerFunction(c);
   }
 
   /// Var kids: the initializer (plus the size expression of a VLA). Constant
@@ -1319,7 +1309,7 @@ class Lowering {
     case CXCursor_ConversionFunction:
       return lowerFunction(c);
     case CXCursor_FunctionTemplate:
-      return lowerTemplate(c, /*asRecord=*/false);
+      return lowerFunction(c);
     case CXCursor_ParmDecl: {
       auto* n = mk(K::ParmVar, c);
       n->name = cxstr(clang_getCursorSpelling(c));
@@ -1347,7 +1337,7 @@ class Lowering {
     case CXCursor_ClassDecl:
       return lowerRecord(c);
     case CXCursor_ClassTemplate:
-      return lowerTemplate(c, /*asRecord=*/true);
+      return lowerRecord(c);
     case CXCursor_EnumDecl: {
       auto* n = mk(K::Enum, c);
       n->name = cxstr(clang_getCursorSpelling(c));
@@ -1657,7 +1647,10 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
   CXIndex index = clang_createIndex(0, 0);
 
   std::vector<const char*> args;
-  args.reserve(opts.clangArgs.size());
+  args.reserve(opts.clangArgs.size() + 1);
+  // For MSVC targets before C++20 clang leaves the bodies of uninstantiated
+  // templates unparsed; they would be missing from the analysis.
+  args.push_back("-fno-delayed-template-parsing");
   for (const auto& a : opts.clangArgs)
     args.push_back(a.c_str());
 

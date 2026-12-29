@@ -100,7 +100,8 @@ void dumpNode(const Node& n, int depth, std::string& out) {
   }
   out += '\n';
 
-  for (const std::vector<Node*>* list : {&n.kids, &n.unevaluatedKids, &n.refCaptures}) {
+  for (const std::vector<Node*>* list :
+       {&n.kids, &n.unevaluatedKids, &n.refCaptures, &n.localMethods}) {
     for (const Node* k : *list) {
       if (k)
         dumpNode(*k, depth + 1, out);
@@ -219,6 +220,7 @@ void nodeJson(const Node& n, std::string& out) {
   list("kids", n.kids);
   list("unevaluated", n.unevaluatedKids);
   list("refCaptures", n.refCaptures);
+  list("localMethods", n.localMethods);
   if (n.lambdaFn) {
     out += ",\"lambdaFn\":";
     nodeJson(*n.lambdaFn, out);

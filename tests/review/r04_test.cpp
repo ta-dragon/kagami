@@ -210,3 +210,37 @@ KAGAMI_REVIEW_CASES(
          "#include <limits.h>\nint f(void){ int x=INT_MAX; return x+1; }"},
     Case{"after_endless_true_loop", "c", "DEAD_CODE", true,
          "#include <stdbool.h>\nvoid g(void); int f(void){ while(true){ g(); } return 1; }"});
+
+// Every member of a class template is analyzed, in every language standard,
+// and a method of a local class belongs to that method only.
+TEST(R04, TemplateBodiesAndMembersNextToANestedClass) {
+  for (const std::string std : {"-std=c++14", "-std=c++17", "-std=c++20"}) {
+    TempDir t;
+    t.write("a.cpp", "template <class T> int ft(T) {\n"
+                     "  int* p = 0; return *p; }\n"
+                     "template <class T> class C {\n public:\n"
+                     "  int before() { int* p = 0; return *p; }\n"
+                     "  class N { int inner() { int* p = 0; return *p; } };\n"
+                     "  int after() { int* p = 0; return *p; }\n"
+                     "};\n");
+    const auto r = runCli("analyze \"" + t.root.generic_string() + "\" --no-store --out \"" +
+                          t.path("o/r.json") + "\" --clang-arg " + std);
+    EXPECT_NE(r.out.find("analyze: 4 functions,"), std::string::npos) << std << "\n" << r.out;
+    const std::string json = slurp(t.path("o/r.json"));
+    for (const std::string line : {"2", "5", "6", "7"})
+      EXPECT_TRUE(std::regex_search(json, std::regex("\"line\":\\s*" + line + ",")))
+          << std << " line " << line;
+  }
+}
+
+TEST(R04, LocalClassMethodIsReportedOnce) {
+  TempDir t;
+  t.write("a.cpp", "int outer() {\n"
+                   "  struct L { int m() { int* p = 0; return *p; } };\n"
+                   "  L l;\n  return l.m();\n}\n");
+  runCli("analyze \"" + t.root.generic_string() + "\" --no-store --out \"" + t.path("o/r.json") +
+         "\"");
+  const std::string json = slurp(t.path("o/r.json"));
+  EXPECT_NE(json.find("\"function\": \"m\""), std::string::npos) << json;
+  EXPECT_EQ(json.find("\"function\": \"outer\""), std::string::npos) << json;
+}

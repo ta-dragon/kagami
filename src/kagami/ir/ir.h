@@ -206,8 +206,11 @@ struct Node {
   bool isSystemHeader = false;    ///< Declaration located in a system header (T-81)
   Node* lambdaFn = nullptr;       ///< Lambda: the body as a Function [ParmVar..., Compound]
   std::vector<Node*> refCaptures; ///< Lambda: DeclRef per by-reference capture
-  bool isArrayForm = false;       ///< New/Delete: new[] / delete[]
-  bool isPlacement = false;       ///< New: placement form (no heap allocation)
+  /// Record declared inside a function: its member functions. Like lambda
+  /// bodies they do not run where they are written, so they are not in `kids`.
+  std::vector<Node*> localMethods;
+  bool isArrayForm = false; ///< New/Delete: new[] / delete[]
+  bool isPlacement = false; ///< New: placement form (no heap allocation)
 
   const char* kindName() const;
   bool isDecl() const;
