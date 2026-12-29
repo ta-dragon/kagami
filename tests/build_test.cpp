@@ -27,19 +27,52 @@ void writeFile(const std::filesystem::path& path, const std::string& content) {
   out << content;
 }
 
+#ifdef _WIN32
 void writeCompiler(const std::filesystem::path& root) {
   // The wrapper log contract is: cwd<TAB>full compiler command.
   writeFile(root / "fake_clang.cmd", "@echo off\r\n"
                                      "echo %CD%\tfake_clang %*>>\"%KAGAMI_BUILD_LOG%\"\r\n");
 }
 
+/// One compiler call inside the build script.
+std::string compile(const std::string& args) { return "call fake_clang.cmd " + args + "\r\n"; }
+
+const char* const kFail = "exit /b 7\r\n";
+
 void writeBuild(const std::filesystem::path& root, const std::string& body) {
   writeFile(root / "build.cmd", "@echo off\r\n" + body);
 }
 
+std::string buildCommandFor(const std::filesystem::path& root) {
+  return "cd /d \"" + root.generic_string() + "\" && build.cmd";
+}
+#else
+void writeCompiler(const std::filesystem::path& root) {
+  // The wrapper log contract is: cwd<TAB>full compiler command.
+  writeFile(root / "fake_clang",
+            "#!/bin/sh\n"
+            "printf '%s\\tfake_clang %s\\n' \"$PWD\" \"$*\" >>\"$KAGAMI_BUILD_LOG\"\n");
+  std::filesystem::permissions(root / "fake_clang", std::filesystem::perms::owner_exec,
+                               std::filesystem::perm_options::add);
+}
+
+/// One compiler call inside the build script (found through PATH).
+std::string compile(const std::string& args) { return "fake_clang " + args + "\n"; }
+
+const char* const kFail = "exit 7\n";
+
+void writeBuild(const std::filesystem::path& root, const std::string& body) {
+  writeFile(root / "build.sh", body);
+}
+
+std::string buildCommandFor(const std::filesystem::path& root) {
+  return "cd \"" + root.generic_string() + "\" && sh ./build.sh";
+}
+#endif
+
 BuildOptions optionsFor(const std::filesystem::path& root) {
   BuildOptions opts;
-  opts.buildCommand = "cd /d \"" + root.generic_string() + "\" && build.cmd";
+  opts.buildCommand = buildCommandFor(root);
   opts.wrapperDir = root.string();
   opts.logPath = (root / "calls.log").string();
   opts.compileDbPath = (root / "compile_commands.json").string();
@@ -61,8 +94,7 @@ BuildCall call(const std::string& directory, const std::string& command, const s
 TEST(CaptureBuild, RecordsCompilerCalls) {
   auto root = makeRoot("kagami_build_records");
   writeCompiler(root);
-  writeBuild(root, "call fake_clang.cmd -c a.c -o a.o\r\n"
-                   "call fake_clang.cmd -c b.cpp -o b.o\r\n");
+  writeBuild(root, compile("-c a.c -o a.o") + compile("-c b.cpp -o b.o"));
   auto opts = optionsFor(root);
   auto result = runBuild(opts);
 
@@ -90,7 +122,7 @@ TEST(CaptureBuild, RecordsCompilerCalls) {
 TEST(CaptureBuild, SkipsNonTuCalls) {
   auto root = makeRoot("kagami_build_non_tu");
   writeCompiler(root);
-  writeBuild(root, "call fake_clang.cmd -c notes.txt -o notes.o\r\n");
+  writeBuild(root, compile("-c notes.txt -o notes.o"));
   auto opts = optionsFor(root);
   auto result = runBuild(opts);
 
@@ -129,8 +161,7 @@ TEST(CaptureBuild, EmptyBuildCommand) {
 TEST(CaptureBuild, BuildFailureStillRecords) {
   auto root = makeRoot("kagami_build_failure");
   writeCompiler(root);
-  writeBuild(root, "call fake_clang.cmd -c a.c -o a.o\r\n"
-                   "exit /b 7\r\n");
+  writeBuild(root, compile("-c a.c -o a.o") + kFail);
   auto opts = optionsFor(root);
   auto result = runBuild(opts);
 
@@ -144,7 +175,7 @@ TEST(CaptureBuild, BuildFailureStillRecords) {
 TEST(CaptureBuild, CompileDbWriteFailure) {
   auto root = makeRoot("kagami_build_write_failure");
   writeCompiler(root);
-  writeBuild(root, "call fake_clang.cmd -c a.c -o a.o\r\n");
+  writeBuild(root, compile("-c a.c -o a.o"));
   auto opts = optionsFor(root);
   opts.compileDbPath = (root / "missing" / "compile_commands.json").string();
   auto result = runBuild(opts);
@@ -158,8 +189,7 @@ TEST(CaptureBuild, CompileDbWriteFailure) {
 TEST(CaptureBuild, RoundTripWithCdb) {
   auto root = makeRoot("kagami_build_roundtrip");
   writeCompiler(root);
-  writeBuild(root, "call fake_clang.cmd -c a.c -o a.o\r\n"
-                   "call fake_clang.cmd -c b.cpp -o b.o\r\n");
+  writeBuild(root, compile("-c a.c -o a.o") + compile("-c b.cpp -o b.o"));
   auto opts = optionsFor(root);
   auto result = runBuild(opts);
   ASSERT_EQ(result.calls.size(), 2u) << result.error;
@@ -175,7 +205,11 @@ TEST(CaptureBuild, RoundTripWithCdb) {
 TEST(CaptureBuild, NoCompilerCallsIsClean) {
   auto root = makeRoot("kagami_build_no_calls");
   writeCompiler(root);
+#ifdef _WIN32
   writeBuild(root, "rem no compiler invocation\r\n");
+#else
+  writeBuild(root, "# no compiler invocation\n");
+#endif
   auto opts = optionsFor(root);
   auto result = runBuild(opts);
 

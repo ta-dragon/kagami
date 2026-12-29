@@ -14,6 +14,10 @@
 #include <tuple>
 #include <utility>
 
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
+
 namespace kagami::capture {
 
 namespace {
@@ -245,6 +249,12 @@ BuildResult runBuild(const BuildOptions& opts) {
   EnvRestorer dirGuard("KAGAMI_BUILD_DIR", cwd);
 
   result.exitCode = std::system(opts.buildCommand.c_str());
+#ifndef _WIN32
+  // std::system returns a wait status here, not the exit code.
+  if (result.exitCode != -1)
+    result.exitCode =
+        WIFEXITED(result.exitCode) ? WEXITSTATUS(result.exitCode) : 128 + WTERMSIG(result.exitCode);
+#endif
 
   std::ifstream in(log, std::ios::binary);
   if (!in) {

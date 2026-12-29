@@ -2,9 +2,9 @@
 #include "ir/ir.h"
 #include "ir/ir_dump.h"
 
-#include <gtest/gtest.h>
+#include "portable.h"
 
-#include <process.h>
+#include <gtest/gtest.h>
 
 #include <filesystem>
 #include <fstream>
@@ -89,7 +89,8 @@ ir::TranslationUnit parseSource(const std::string& src, const std::string& ext =
   static int counter = 0;
   const std::filesystem::path file =
       std::filesystem::temp_directory_path() /
-      ("kagami_fe_" + std::to_string(_getpid()) + "_" + std::to_string(counter++) + "." + ext);
+      ("kagami_fe_" + std::to_string(kagami::testing_support::processId()) + "_" +
+       std::to_string(counter++) + "." + ext);
   std::ofstream(file, std::ios::binary) << src;
   frontend::ClangFrontend fe;
   frontend::ParseOptions po;

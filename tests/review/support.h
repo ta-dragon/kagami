@@ -21,11 +21,10 @@
 #include "ir/ir_dump.h"
 #include "midend/cfg.h"
 #include "midend/range.h"
+#include "portable.h"
 #include "report/sarif.h"
 
 #include <gtest/gtest.h>
-
-#include <process.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -52,7 +51,8 @@ struct TempDir {
     std::string tag = std::string(t->test_suite_name()) + "_" + t->name();
     std::replace(tag.begin(), tag.end(), '/', '_');
     root = fs::temp_directory_path() /
-           ("kagami_" + tag + "_" + std::to_string(_getpid()) + "_" + std::to_string(n++));
+           ("kagami_" + tag + "_" + std::to_string(testing_support::processId()) + "_" +
+            std::to_string(n++));
     fs::remove_all(root);
     fs::create_directories(root);
   }
@@ -102,21 +102,14 @@ inline std::string describe(const std::vector<analysis::Defect>& ds) {
   return s.empty() ? "  (none)\n" : s;
 }
 
-/// kagami.exe を実行し、終了コードと stdout+stderr を返す。
+/// kagami を実行し、終了コードと stdout+stderr を返す。
 struct CliRun {
   int code = -1;
   std::string out;
 };
 inline CliRun runCli(const std::string& args) {
   CliRun r;
-  const std::string cmd = "\"\"" KAGAMI_EXE "\" " + args + " 2>&1\"";
-  FILE* p = _popen(cmd.c_str(), "rb");
-  if (!p)
-    return r;
-  char buf[4096];
-  while (size_t n = fread(buf, 1, sizeof buf, p))
-    r.out.append(buf, n);
-  r.code = _pclose(p);
+  r.code = testing_support::runShell("\"" KAGAMI_EXE "\" " + args + " 2>&1", r.out);
   return r;
 }
 

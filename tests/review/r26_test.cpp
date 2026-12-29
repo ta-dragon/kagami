@@ -130,7 +130,7 @@ int git(const TempDir& t, const std::string& args) {
   const std::string cmd = "git -C \"" + t.root.generic_string() +
                           "\" -c user.name=t -c user.email=t@example.invalid "
                           "-c core.autocrlf=false -c commit.gpgsign=false " +
-                          args + " >NUL 2>&1";
+                          args + " >" + testing_support::kNullDevice + " 2>&1";
   return std::system(cmd.c_str());
 }
 } // namespace

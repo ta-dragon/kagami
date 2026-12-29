@@ -16,14 +16,28 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug"
       }
+    },
+    {
+      "name": "linux",
+      "displayName": "Linux x64 (Ninja, default compiler)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-linux",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
     }
   ],
   "buildPresets": [
     { "name": "default", "configurePreset": "default", "configuration": "Debug" },
-    { "name": "release", "configurePreset": "default", "configuration": "Release" }
+    { "name": "release", "configurePreset": "default", "configuration": "Release" },
+    { "name": "linux", "configurePreset": "linux" }
   ],
   "testPresets": [
     { "name": "default", "configurePreset": "default", "configuration": "Debug",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" } },
+    { "name": "linux", "configurePreset": "linux",
       "output": { "outputOnFailure": true },
       "execution": { "noTestsAction": "error" } }
   ]

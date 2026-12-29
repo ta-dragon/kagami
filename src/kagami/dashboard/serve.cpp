@@ -426,7 +426,8 @@ bool sendAll(SocketHandle socket, const std::string& data) {
     const int chunk = static_cast<int>(remaining > 0x7fffffff ? 0x7fffffff : remaining);
     const int sent = send(socket, data.data() + offset, chunk, 0);
 #else
-    const auto sent = send(socket, data.data() + offset, remaining, 0);
+    // No SIGPIPE when the client has gone away.
+    const auto sent = send(socket, data.data() + offset, remaining, MSG_NOSIGNAL);
 #endif
     if (sent <= 0)
       return false;
