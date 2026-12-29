@@ -6,7 +6,7 @@ behaviour-regression value and says nothing about accuracy.
 
 | item | value |
 |---|---|
-| measured commit | `600a7b1` (labels after the T-78a second pass) |
+| measured commit | `d78d3bf` (labels after the T-78a second pass) |
 | date | 2026-12-29 |
 | build | Debug, VS2022 |
 | corpus | `tests/fixtures/p1/corpus_eval`: dev 259 cases, holdout 213 cases, 25 checkers, 134 C++ |
@@ -30,17 +30,17 @@ written for another checker.
 
 ### Effect of the label changes and of the engine
 
-The T-78 baseline (`8f5e474`) was measured on an older engine, so the current
-engine was also run on the old labels (`9301af6`).
+The T-78 baseline (`7bfbc0b`) was measured on an older engine, so the current
+engine was also run on the old labels (`78155e4`).
 
 | split | engine | labels | Recall | FDR | FPR |
 |---|---|---|---|---|---|
-| dev | `8f5e474` | old | 32.33% (43/133) | 78.61% (158/201) | 6.98% (9/129) |
-| dev | `600a7b1` | old | 42.11% (56/133) | 75.22% (170/226) | 8.53% (11/129) |
-| dev | `600a7b1` | reviewed | 43.28% (58/134) | 74.22% (167/225) | 8.53% (11/129) |
-| holdout | `8f5e474` | old | 25.47% (27/106) | 81.63% (120/147) | 6.54% (7/107) |
-| holdout | `600a7b1` | old | 31.13% (33/106) | 78.85% (123/156) | 5.61% (6/107) |
-| holdout | `600a7b1` | reviewed | 30.56% (33/108) | 78.71% (122/155) | 5.61% (6/107) |
+| dev | `7bfbc0b` | old | 32.33% (43/133) | 78.61% (158/201) | 6.98% (9/129) |
+| dev | `d78d3bf` | old | 42.11% (56/133) | 75.22% (170/226) | 8.53% (11/129) |
+| dev | `d78d3bf` | reviewed | 43.28% (58/134) | 74.22% (167/225) | 8.53% (11/129) |
+| holdout | `7bfbc0b` | old | 25.47% (27/106) | 81.63% (120/147) | 6.54% (7/107) |
+| holdout | `d78d3bf` | old | 31.13% (33/106) | 78.85% (123/156) | 5.61% (6/107) |
+| holdout | `d78d3bf` | reviewed | 30.56% (33/108) | 78.71% (122/155) | 5.61% (6/107) |
 
 Most of the movement since T-78 comes from the engine, not from the labels.
 
@@ -48,8 +48,8 @@ Most of the movement since T-78 comes from the engine, not from the labels.
 
 A second reviewer judged all 472 cases from shuffled copies with neutral names,
 comments removed and the `.expected` files withheld. The verdicts were committed
-(`faeaf9c`, [corpus-eval-review.csv](corpus-eval-review.csv)) before any label
-was opened, and the label changes (`6e49b2b`) before `kagami` was run.
+(`9a78e7e`, [corpus-eval-review.csv](corpus-eval-review.csv)) before any label
+was opened, and the label changes (`267fc21`) before `kagami` was run.
 
 | agreement with the original labels | cases |
 |---|---|
