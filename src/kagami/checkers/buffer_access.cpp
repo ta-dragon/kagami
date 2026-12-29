@@ -525,9 +525,7 @@ std::vector<BufferAccess> accesses(const Call& c) {
   case Transfer::StrNCopy: {
     sized(t.dst, w, true); // always `count` characters: it pads
     const engine::Length s = c.string(t.src);
-    if (!s.unterminated && !c.has(t.dst))
-      break;
-    if (!s.unterminated) {
+    if (!s.unterminated) { // at most `count` of the source are read
       const Bounds read = smaller(engine::add(atLeastZero(s.chars), {1, 1}), c.count(t.count, 1));
       add(c.access(t.src, scaled(read, w), std::nullopt, false));
     }

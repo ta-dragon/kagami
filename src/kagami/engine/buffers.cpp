@@ -438,7 +438,6 @@ std::optional<Formatted> formatted(const Context& context, const std::vector<Val
           most = most ? std::min(*most, *precision) : *precision;
         } else {
           out.strings.push_back(arg);
-          out.unboundedString = out.unboundedString || !most;
         }
       }
     } else if (std::string("diouxXp").find(c) != std::string::npos) {

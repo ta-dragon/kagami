@@ -300,7 +300,7 @@ struct State {
   FlatMap<RegionId, Object> objects; ///< keyed by root region
   FlatMap<SymId, PendingRealloc> reallocs;
   std::vector<Relation> relations;
-  FlatMap<RegionId, StringFact> strings; ///< keyed by the character object
+  FlatMap<RegionId, StringFact> strings;     ///< keyed by the character object
   std::vector<RegionId> uninit;              ///< aggregates declared without initializer
   std::vector<int> fresh;                    ///< declIds assigned and not read since
   FlatMap<const ir::Node*, int> allocations; ///< executions per site

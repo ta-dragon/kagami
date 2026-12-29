@@ -74,9 +74,8 @@ std::optional<std::string> literalText(const ir::Node& literal);
 
 /// Length of the output of a printf-style call.
 struct Formatted {
-  Bounds chars;                 ///< without the terminator
-  std::vector<size_t> strings;  ///< arguments read to their terminator
-  bool unboundedString = false; ///< %s of unknown length
+  Bounds chars;                ///< without the terminator
+  std::vector<size_t> strings; ///< arguments read to their terminator
 };
 
 /// `format`: index of the format argument; the values follow it.

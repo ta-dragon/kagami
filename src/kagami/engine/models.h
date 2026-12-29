@@ -56,7 +56,7 @@ enum class Transfer {
 struct TransferModel {
   Transfer op = Transfer::Copy;
   int dst = -1, src = -1, count = -1, times = -1; ///< argument indices
-  bool wide = false; ///< characters are wchar_t: `count` counts them
+  bool wide = false;                              ///< characters are wchar_t: `count` counts them
 };
 
 /// nullptr for a function that transfers nothing known.

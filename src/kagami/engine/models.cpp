@@ -121,8 +121,8 @@ std::map<std::string, FunctionModel> buildModels() {
     m[n].keepsArguments = false;
     m[n].readsArguments = true;
   }
-  for (const char* n : {"vsprintf", "vsnprintf", "swprintf", "vswprintf", "_snprintf",
-                        "_snwprintf", "fgetws", "wscanf", "swscanf", "fwscanf"})
+  for (const char* n : {"vsprintf", "vsnprintf", "swprintf", "vswprintf", "_snprintf", "_snwprintf",
+                        "fgetws", "wscanf", "swscanf", "fwscanf"})
     m[n].keepsArguments = false;
   m["gets"].keepsArguments = false;
   m["gets"].returnsFirst = true;
@@ -188,8 +188,8 @@ std::map<std::string, TransferModel> buildTransfers() {
   add({"fwscanf", "swscanf"}, {T::Scan, -1, 1, -1, -1, true});
   add({"strlen", "__builtin_strlen"}, {T::Length, -1, 0});
   add({"wcslen"}, {T::Length, -1, 0, -1, -1, true});
-  add({"puts", "fputs", "atoi", "atol", "atoll", "atof", "strtol", "strtoul", "strtoll",
-       "strtoull", "strtod", "strchr", "strrchr", "getenv", "system"},
+  add({"puts", "fputs", "atoi", "atol", "atoll", "atof", "strtol", "strtoul", "strtoll", "strtoull",
+       "strtod", "strchr", "strrchr", "getenv", "system"},
       {T::Strings, -1, 0});
   add({"strcmp", "strstr", "strcasecmp", "strpbrk"}, {T::Strings, 1, 0});
   add({"wcscmp", "wcsstr"}, {T::Strings, 1, 0, -1, -1, true});

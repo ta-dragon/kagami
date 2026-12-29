@@ -293,7 +293,8 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
                 element->canonicalKind == ir::Type::Kind::WChar)) {
       const ir::Node* first = s->kids.empty() ? nullptr : strip(s->kids.front());
       if (!first || (first->kind == K::IntegerLiteral && first->intValue == 0) ||
-          (first->kind == K::CharacterLiteral && first->stringValue.find("'\\0'") != std::string::npos))
+          (first->kind == K::CharacterLiteral &&
+           first->stringValue.find("'\\0'") != std::string::npos))
         text = StringFact{element->sizeBytes, 0, 0};
     }
   }
@@ -1214,8 +1215,7 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
           st.strings[block] = StringFact{0, 0, 0};
       } else if ((name == "strdup" || name == "_strdup" || name == "wcsdup") && args.size() == 1 &&
                  isPointerValue(args[0])) {
-        noteDuplicate(st, v, argExpr(0), args[0],
-                      name == "wcsdup" ? pointeeBytes(argExpr(0)) : 1);
+        noteDuplicate(st, v, argExpr(0), args[0], name == "wcsdup" ? pointeeBytes(argExpr(0)) : 1);
       }
       return done(std::move(st), v);
     }
