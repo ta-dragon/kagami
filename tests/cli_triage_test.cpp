@@ -405,7 +405,7 @@ TEST(CliRules, DefaultRegistryAndToggle) {
   enabledOnly.enabledOnly = true;
   auto remaining = rules(registry, enabledOnly);
   EXPECT_EQ(remaining.exitCode, 0);
-  EXPECT_NE(remaining.output.find("rules: 24"), std::string::npos);
+  EXPECT_NE(remaining.output.find("rules: 54"), std::string::npos);
 
   RulesOptions enable;
   enable.command = "set";
