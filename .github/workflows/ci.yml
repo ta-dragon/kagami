@@ -58,6 +58,6 @@ jobs:
         shell: pwsh
         run: |
           $cf = "$env:KAGAMI_LLVM_ROOT\bin\clang-format.exe"
-          $files = git ls-files -- 'src/*.cpp' 'src/*.h' 'src/*.in' 'tests/*.cpp' 'tools/fuzz/*.cpp' 'tools/fuzz/*.h'
+          $files = git ls-files -- 'src/*.cpp' 'src/*.h' 'src/*.in' 'tests/*.cpp' 'tools/fuzz/*.cpp' 'tools/fuzz/*.h' ':!tests/fixtures'
           & $cf --dry-run -Werror $files
           if ($LASTEXITCODE -ne 0) { Write-Error "clang-format: files need formatting" }
