@@ -198,6 +198,7 @@ struct Node {
   std::vector<Node*> refCaptures; ///< Lambda: DeclRef per by-reference capture
   bool isArrayForm = false;       ///< New/Delete: new[] / delete[]
   bool isPlacement = false;       ///< New: placement form (no heap allocation)
+  bool hasStaticStorage = false;  ///< Var: static or extern storage
 
   const char* kindName() const;
   bool isDecl() const;

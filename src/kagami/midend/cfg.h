@@ -27,10 +27,15 @@
 
 namespace kagami::midend {
 
+/// What taking an edge says about the block's condition.
+enum class EdgeKind { Plain, True, False, Case, Default, Exception };
+
 struct CfgEdge {
   unsigned target = 0;
   std::string cond; ///< Condition description ("" = unconditional)
   ir::SourceLocation condLoc;
+  EdgeKind kind = EdgeKind::Plain;
+  const ir::Node* caseStmt = nullptr; ///< Case: the case label
 };
 
 struct CfgBlock {
@@ -40,6 +45,10 @@ struct CfgBlock {
   ir::SourceLocation startLoc;
   std::vector<CfgEdge> succs;
   bool closed = false; ///< Terminated (no fallthrough out)
+  /// Controlling expression evaluated at the end of this block (the switch
+  /// selector for a switch) and the statement it belongs to.
+  ir::Node* cond = nullptr;
+  ir::Node* branch = nullptr;
 };
 
 struct Cfg {

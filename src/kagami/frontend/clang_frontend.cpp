@@ -1128,6 +1128,8 @@ class Lowering {
       n->name = cxstr(clang_getCursorSpelling(c));
       n->type = lowerType(clang_getCursorType(c));
       declare(c, n);
+      const CX_StorageClass storage = clang_Cursor_getStorageClass(c);
+      n->hasStaticStorage = storage == CX_SC_Static || storage == CX_SC_Extern;
       lowerVarChildren(n, c);
       return n;
     }

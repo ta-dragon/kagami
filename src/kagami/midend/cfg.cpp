@@ -174,9 +174,15 @@ class Builder {
     blk.stmts.push_back(s);
   }
 
-  void edge(unsigned from, unsigned to, std::string cond, const ir::SourceLocation& loc) {
-    B(from).succs.push_back({to, std::move(cond), loc});
+  void edge(unsigned from, unsigned to, std::string cond, const ir::SourceLocation& loc,
+            EdgeKind kind = EdgeKind::Plain) {
+    B(from).succs.push_back({to, std::move(cond), loc, kind});
     B(from).closed = true;
+  }
+
+  void setCondition(unsigned block, ir::Node* cond, ir::Node* branch) {
+    B(block).cond = cond;
+    B(block).branch = branch;
   }
 
   void link(Flow from, unsigned to, const char* cond = "", const ir::SourceLocation& loc = {}) {
@@ -330,20 +336,21 @@ class Builder {
     const ir::SourceLocation condLoc = locOf(cond);
     raise(head, cond);
 
+    setCondition(head, cond, s);
     const unsigned t = newBlock("then");
-    edge(head, t, condText(cond), condLoc);
+    edge(head, t, condText(cond), condLoc, EdgeKind::True);
     const Flow thenEnd = build(thn, t);
 
     Flow elseEnd;
     if (els) {
       const unsigned e = newBlock("else");
-      edge(head, e, "else", condLoc);
+      edge(head, e, "else", condLoc, EdgeKind::False);
       elseEnd = build(els, e);
     }
 
     const unsigned after = newBlock("after-if");
     if (!els)
-      edge(head, after, "else", condLoc); // false → after-if
+      edge(head, after, "else", condLoc, EdgeKind::False); // false → after-if
     link(thenEnd, after, "", locOf(thn));
     link(elseEnd, after, "", locOf(els));
     return after;
@@ -374,15 +381,16 @@ class Builder {
     const unsigned test = open(buildPrelude(s, n >= 2 ? n - 2 : 0, h));
     raise(test, cond);
 
+    setCondition(test, cond, s);
     const unsigned bodyB = newBlock("while.body");
-    edge(test, bodyB, condText(cond), condLoc);
+    edge(test, bodyB, condText(cond), condLoc, EdgeKind::True);
     scopes_.push_back({});
     link(build(body, bodyB), h, "", locOf(body)); // back edge to cond
     linkContinues(h);
 
     const unsigned after = newBlock("after-while");
     if (literalCondition(cond) != true)
-      edge(test, after, "exit", condLoc);
+      edge(test, after, "exit", condLoc, EdgeKind::False);
     closeScope(after);
     return after;
   }
@@ -403,12 +411,13 @@ class Builder {
     linkContinues(h);
     raise(h, cond);
     const std::optional<bool> constant = literalCondition(cond);
+    setCondition(h, cond, s);
     if (constant != false)
-      edge(h, bodyB, condText(cond), condLoc);
+      edge(h, bodyB, condText(cond), condLoc, EdgeKind::True);
 
     const unsigned after = newBlock("after-do");
     if (constant != true)
-      edge(h, after, "exit", condLoc);
+      edge(h, after, "exit", condLoc, EdgeKind::False);
     closeScope(after);
     return after;
   }
@@ -438,8 +447,9 @@ class Builder {
     edge(pre, h, condText(cond), condLoc);
     raise(h, cond);
 
+    setCondition(h, cond, s);
     const unsigned bodyB = newBlock("for.body");
-    edge(h, bodyB, condText(cond), condLoc);
+    edge(h, bodyB, condText(cond), condLoc, cond ? EdgeKind::True : EdgeKind::Plain);
     scopes_.push_back({});
     const Flow end = build(body, bodyB);
 
@@ -452,7 +462,7 @@ class Builder {
 
     const unsigned after = newBlock("after-for");
     if (cond && literalCondition(cond) != true)
-      edge(h, after, "exit", condLoc); // else only break leaves
+      edge(h, after, "exit", condLoc, EdgeKind::False); // else only break leaves
     closeScope(after);
     return after;
   }
@@ -468,6 +478,7 @@ class Builder {
     const unsigned d = newBlock("switch");
     edge(pre, d, condText(cond), condLoc);
     raise(d, cond);
+    setCondition(d, cond, s);
 
     Scope scope;
     scope.isSwitch = true;
@@ -479,7 +490,7 @@ class Builder {
 
     const unsigned after = newBlock("after-switch");
     if (!hasDefault)
-      edge(d, after, "no case", condLoc);
+      edge(d, after, "no case", condLoc, EdgeKind::Default);
     link(end, after, "fallthrough");
     closeScope(after);
     return after;
@@ -544,7 +555,7 @@ class Builder {
 
     for (unsigned from : sources) {
       for (unsigned h : handlers)
-        B(from).succs.push_back({h, "exception", {}});
+        B(from).succs.push_back({h, "exception", {}, EdgeKind::Exception});
     }
     if (!catchAll && !tries_.empty()) {
       auto& outer = tries_.back().sources;
@@ -574,7 +585,8 @@ class Builder {
       label = "case " + (s->intValue ? std::to_string(*s->intValue) : "?");
     sw->hasDefault = sw->hasDefault || isDefault;
     // Not edge(): the dispatch block is closed already.
-    B(sw->head).succs.push_back({cb, std::move(label), s->loc});
+    B(sw->head).succs.push_back(
+        {cb, std::move(label), s->loc, isDefault ? EdgeKind::Default : EdgeKind::Case, s});
     link(cur, cb, "fallthrough");
     return build(sub, cb);
   }
