@@ -119,6 +119,7 @@ Report makeReport(const std::vector<analysis::AnalysisResult>& input,
     analysis::AnalysisResult result;
     result.function = source.function;
     result.file = source.file;
+    result.truncated = source.truncated;
     for (const analysis::Defect& defect : source.defects) {
       if (defect.integrity < options.minIntegrity) {
         ++out.defectsFiltered;
@@ -155,6 +156,7 @@ Report makeReport(backend::Store& store, const ReportOptions& options) {
   for (const backend::ResultRecord& function : functions) {
     byFunction[{function.snapshotId, function.ordinal}] = out.results.size();
     out.results.push_back({function.function, function.file, {}});
+    out.results.back().truncated = function.truncated;
   }
 
   analysis::AnalysisResult flat; // rows stored without a function result
@@ -190,7 +192,8 @@ std::string reportToJson(const Report& report) {
     return "";
   std::vector<std::string> rows;
   for (const analysis::AnalysisResult& result : report.results) {
-    if (!result.defects.empty()) // T-81: clean functions are only counted
+    // T-81: clean functions are only counted, unless their analysis was cut.
+    if (!result.defects.empty() || result.truncated)
       rows.push_back(analysis::resultToJson(result));
   }
   for (const core::TuRecord& tu : report.incompleteTus)

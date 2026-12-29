@@ -79,6 +79,7 @@ struct ResultRecord {
   int ordinal = 0;
   std::string function;
   std::string file;
+  bool truncated = false; ///< its analysis was cut by a limit
 };
 
 struct CompilationUnitRecord {

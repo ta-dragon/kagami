@@ -93,7 +93,8 @@ bool insertContent(Store& store, const SnapshotRecord& snapshot,
   }
   for (size_t i = 0; i < results.size(); ++i) {
     const int ordinal = static_cast<int>(i);
-    if (!store.insertResult({snapshot.id, ordinal, results[i].function, results[i].file}))
+    if (!store.insertResult(
+            {snapshot.id, ordinal, results[i].function, results[i].file, results[i].truncated}))
       return false;
     for (const analysis::Defect& defect : results[i].defects) {
       DefectRecord record = toRecord(defect);
