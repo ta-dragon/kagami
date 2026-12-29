@@ -21,6 +21,10 @@ std::optional<midend::IntType> typeOfExpr(const ir::Node* n) {
   return n ? midend::intTypeOf(n->type) : std::nullopt;
 }
 
+bool isComparison(const std::string& op) {
+  return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
+}
+
 /// The first corner of the operand bounds whose result leaves `type`.
 std::optional<midend::IntRange> overflow(const std::string& op, const Bounds& a, const Bounds& b,
                                          midend::IntType type) {
@@ -55,6 +59,8 @@ void IntOverflowChecker::onOperator(engine::Context& context, const engine::Oper
   if (event.convertTo || !n || n->kids.empty())
     return;
   std::string op = n->opSpelling;
+  if (isComparison(op))
+    return;
   Bounds a = boundsOf(context, event.lhs), b;
   std::optional<midend::IntType> type;
   if (n->kind == K::Binary && n->kids.size() == 2) {
