@@ -128,6 +128,40 @@ void Engine::collectDeclarations(const ir::Node& fn) {
   });
 }
 
+/// The natural loop of every back edge. A jump into a loop makes the walk
+/// reach further back, which only forgets more.
+void Engine::findLoops(Frame& f) {
+  const std::vector<CfgBlock>& blocks = f.cfg->blocks;
+  std::vector<std::vector<unsigned>> preds(blocks.size());
+  for (const CfgBlock& b : blocks) {
+    for (const CfgEdge& e : b.succs)
+      preds[e.target].push_back(b.id);
+  }
+  std::map<unsigned, std::set<unsigned>> bodies;
+  for (const auto& [latch, header] : f.backEdges) {
+    std::set<unsigned>& body = bodies[header];
+    body.insert(header);
+    std::vector<unsigned> todo{latch};
+    while (!todo.empty()) {
+      const unsigned b = todo.back();
+      todo.pop_back();
+      if (body.insert(b).second)
+        todo.insert(todo.end(), preds[b].begin(), preds[b].end());
+    }
+  }
+  for (const auto& [header, body] : bodies) {
+    std::vector<const ir::Node*>& code = f.loopBodies[header];
+    for (const unsigned b : body) {
+      code.insert(code.end(), blocks[b].stmts.begin(), blocks[b].stmts.end());
+      if (blocks[b].cond)
+        code.push_back(blocks[b].cond);
+      // The range-for variable is declared by the statement itself.
+      if (blocks[b].branch && blocks[b].branch->kind == K::ForRange)
+        code.push_back(blocks[b].branch);
+    }
+  }
+}
+
 void Engine::prepare(Frame& f) {
   const std::vector<CfgBlock>& blocks = f.cfg->blocks;
   const size_t n = blocks.size();
@@ -161,6 +195,7 @@ void Engine::prepare(Frame& f) {
   }
   for (size_t i = 0; i < postorder.size(); ++i)
     f.order[postorder[i]] = static_cast<int>(postorder.size() - i);
+  findLoops(f);
 
   for (const CfgBlock& b : blocks) {
     const auto use = [&](const ir::Node& node) {
@@ -336,14 +371,7 @@ void Engine::follow(Frame& f, unsigned from, const CfgEdge& e, State state) {
       // Two iterations were explored as they are; from here on whatever the
       // loop modifies is unknown, which covers any number of further ones.
       count = 2;
-      const ir::Node* loop = f.cfg->blocks[from].branch;
-      const auto isLoop = [](const ir::Node* n) {
-        return n && (n->kind == K::While || n->kind == K::DoWhile || n->kind == K::For ||
-                     n->kind == K::ForRange);
-      };
-      if (!isLoop(loop))
-        loop = f.cfg->blocks[e.target].branch;
-      widen(state, isLoop(loop) ? loop : f.fn, f);
+      widen(state, f.loopBodies[e.target]);
       result_.widened = true;
     }
   }
@@ -351,10 +379,10 @@ void Engine::follow(Frame& f, unsigned from, const CfgEdge& e, State state) {
                  std::make_pair(e.target, std::move(state)));
 }
 
-void Engine::widen(State& st, const ir::Node* loop, const Frame&) {
+void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
   std::set<int> written;
   bool memory = false;
-  walkNodes(*loop, [&](const ir::Node& n) {
+  const auto note = [&](const ir::Node& n) {
     const bool write = (n.kind == K::Binary && isAssignOp(n.opSpelling)) ||
                        (n.kind == K::Unary && (n.opSpelling == "++" || n.opSpelling == "--"));
     if (write && !n.kids.empty()) {
@@ -374,7 +402,9 @@ void Engine::widen(State& st, const ir::Node* loop, const Frame&) {
     if (n.kind == K::Call || n.kind == K::New || n.kind == K::Delete || n.kind == K::Construct ||
         n.kind == K::Lambda)
       memory = true;
-  });
+  };
+  for (const ir::Node* n : code)
+    walkNodes(*n, note);
 
   std::vector<RegionId> gone;
   for (const auto& [region, value] : st.store) {
@@ -450,7 +480,7 @@ void Engine::collect(State& st, const std::set<int>* live) {
     if (syms.count(s))
       return true;
     const SymInfo& info = u_.sym(s);
-    if (info.args.empty() || depth > 6)
+    if (!info.interned || info.args.empty() || depth > 6)
       return false;
     return std::all_of(info.args.begin(), info.args.end(),
                        [&](const Value& a) { return !a.isSym() || self(self, a.id, depth + 1); });

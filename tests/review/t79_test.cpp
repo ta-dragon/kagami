@@ -196,6 +196,24 @@ TEST(T79, TruncationNamesTheFunction) {
   EXPECT_TRUE(marked);
 }
 
+/// Loops must settle: facts about values no longer held are dropped, and a
+/// loop is everything on its cycle, not the statement ending the latch.
+TEST(T79, LoopsSettleInsteadOfRunningOutOfBudget) {
+  TempDir t;
+  frontend::ClangFrontend fe;
+  auto parsed = fe.parse(t.write(
+      "a.c", "extern int g(int);\n"
+             "int f(unsigned have, unsigned n){ for(;;){ if(n) break; have=g(0); "
+             "if(have==0) return 0; } return 1; }\n"
+             "int h(int n){ int x=0, y=0; for(;;){ if(n) break; x+=g(1); do { y++; } while(0); } "
+             "return x+y; }\n"));
+  ASSERT_TRUE(parsed.ok);
+  analysis::CheckerRegistry registry;
+  ASSERT_TRUE(cli::registerDefaultCheckers(registry));
+  const auto result = analysis::runAnalysis(parsed.tu, registry);
+  EXPECT_EQ(result.truncatedFunctions, std::vector<std::string>{});
+}
+
 TEST(T79, SameReportsWithOneAndFourJobs) {
   TempDir t;
   const std::string body =

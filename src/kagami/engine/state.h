@@ -134,6 +134,8 @@ struct SymInfo {
   std::vector<Value> args; ///< operands of an interned expression
   std::optional<midend::IntType> type;
   bool pointer = false;
+  /// A pure operation: the same operands give this symbol again.
+  bool interned = false;
   RegionId region = 0; ///< object pointed to (0: not created yet)
 };
 

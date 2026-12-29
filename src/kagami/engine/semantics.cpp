@@ -66,6 +66,7 @@ SymId Universe::intern(const std::string& op, const std::vector<Value>& args,
   info.op = op;
   info.args = args;
   info.type = type;
+  info.interned = true;
   const SymId s = newSym(std::move(info));
   interned_[key] = s;
   return s;

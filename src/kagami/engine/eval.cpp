@@ -184,7 +184,7 @@ std::vector<State> Engine::exec(Frame& f, State st, const ir::Node* s) {
 /// Statement expressions and other constructs with control flow inside:
 /// nothing they may write is known afterwards.
 Outs Engine::havocExpression(State st, const ir::Node* n) {
-  widen(st, n, Frame{});
+  widen(st, {n});
   Outs out;
   out.push_back({std::move(st), fresh("(opaque)", typeOf(n))});
   return out;

@@ -75,6 +75,8 @@ struct Frame {
   const ir::Node* fn = nullptr;
   std::vector<int> order; ///< reverse postorder number per block
   std::set<std::pair<unsigned, unsigned>> backEdges;
+  /// Per loop header: everything that can run between two visits of it.
+  std::map<unsigned, std::vector<const ir::Node*>> loopBodies;
   std::vector<std::set<int>> live; ///< declIds referenced from each block on
   std::vector<std::unordered_set<std::string>> visited;
   std::map<std::pair<int, std::uint64_t>, std::pair<unsigned, State>> work;
@@ -107,11 +109,12 @@ class Engine {
   // --- setup (path_engine.cpp) ----------------------------------------------
   void collectDeclarations(const ir::Node& fn);
   void prepare(Frame& f);
+  static void findLoops(Frame& f);
   void explore(Frame& f, State initial);
   void processBlock(Frame& f, unsigned block, State state);
   void leaveBlock(Frame& f, unsigned block, State state);
   void follow(Frame& f, unsigned from, const midend::CfgEdge& e, State state);
-  void widen(State& st, const ir::Node* loop, const Frame& f);
+  void widen(State& st, const std::vector<const ir::Node*>& code);
   void collect(State& st, const std::set<int>* live);
   std::string fingerprint(const State& st) const;
   void exitPath(const Frame& f, State st, ExitKind kind, const ir::Node* node);
