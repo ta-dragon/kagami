@@ -15,17 +15,20 @@
 #include "checkers/compare_before_assign.h"
 #include "checkers/dead_code.h"
 #include "checkers/dead_error_check.h"
+#include "checkers/delete_mismatch.h"
 #include "checkers/deref_after_null.h"
 #include "checkers/div_by_zero.h"
 #include "checkers/double_free.h"
 #include "checkers/forward_buffer_overflow.h"
 #include "checkers/int_overflow.h"
+#include "checkers/invalid_free.h"
 #include "checkers/leak.h"
 #include "checkers/null_arith.h"
 #include "checkers/null_assign_then_check.h"
 #include "checkers/null_forward.h"
 #include "checkers/null_returns.h"
 #include "checkers/off_by_one.h"
+#include "checkers/realloc_misuse.h"
 #include "checkers/resource_leak.h"
 #include "checkers/self_assignment.h"
 #include "checkers/shift_problem.h"
@@ -457,7 +460,8 @@ bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
       kagami::checkers::TruncatedConversionChecker, kagami::checkers::UninitMemberChecker,
       kagami::checkers::UninitPtrChecker, kagami::checkers::UninitScalarChecker,
       kagami::checkers::UseAfterFreeChecker, kagami::checkers::UnusedVariableChecker,
-      kagami::checkers::UnusedFunctionChecker>(registry);
+      kagami::checkers::UnusedFunctionChecker, kagami::checkers::InvalidFreeChecker,
+      kagami::checkers::DeleteMismatchChecker, kagami::checkers::ReallocMisuseChecker>(registry);
 }
 
 AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerRegistry& registry) {
