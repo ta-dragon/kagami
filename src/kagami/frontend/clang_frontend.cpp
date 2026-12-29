@@ -281,7 +281,18 @@ bool declaredNoReturn(CXCursor decl) {
         const CXTranslationUnit unit = clang_Cursor_getTranslationUnit(child);
         CXToken* tokens = nullptr;
         unsigned n = 0;
-        clang_tokenize(unit, clang_getCursorExtent(child), &tokens, &n);
+        // Only the first token. Under macros the extent can run from the macro
+        // definition to its use, that is over most of a header.
+        CXFile file = nullptr;
+        unsigned offset = 0;
+        clang_getFileLocation(clang_getRangeStart(clang_getCursorExtent(child)), &file, nullptr,
+                              nullptr, &offset);
+        if (!file)
+          return CXChildVisit_Continue;
+        clang_tokenize(unit,
+                       clang_getRange(clang_getLocationForOffset(unit, file, offset),
+                                      clang_getLocationForOffset(unit, file, offset + 1)),
+                       &tokens, &n);
         if (n > 0) {
           const std::string first = cxstr(clang_getTokenSpelling(unit, tokens[0]));
           found.noreturn = found.noreturn || first == "noreturn" || first == "_Noreturn";
@@ -980,7 +991,8 @@ class Lowering {
       }
       if (queryable) {
         long long sz = clang_Type_getSizeOf(t);
-        long long al = clang_Type_getAlignOf(t);
+        // The alignment of an array of an incomplete record crashes libclang.
+        long long al = sz > 0 ? clang_Type_getAlignOf(t) : 0;
         if (sz > 0)
           type->sizeBytes = static_cast<unsigned>(sz);
         if (al > 0)
@@ -1670,7 +1682,7 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
   CXIndex index = clang_createIndex(0, 0);
 
   std::vector<const char*> args;
-  args.reserve(opts.clangArgs.size() + 2);
+  args.reserve(opts.clangArgs.size() + 8);
 #ifdef KAGAMI_CLANG_RESOURCE_DIR
   // First, so that a -resource-dir of the caller still wins.
   args.push_back("-resource-dir=" KAGAMI_CLANG_RESOURCE_DIR);
@@ -1681,6 +1693,13 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
   // templates unparsed; they would be missing from the analysis. Last, so that
   // a captured build option cannot turn it back on.
   args.push_back("-fno-delayed-template-parsing");
+  // Old C that other compilers accept with a warning. Clang makes these errors,
+  // and an error would silence most checkers in the function (R08).
+  for (const char* a :
+       {"-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int",
+        "-Wno-error=int-conversion", "-Wno-error=incompatible-pointer-types",
+        "-Wno-error=incompatible-function-pointer-types", "-Wno-error=return-mismatch"})
+    args.push_back(a);
 
   unsigned flags = CXTranslationUnit_None;
   if (opts.keepGoing)
