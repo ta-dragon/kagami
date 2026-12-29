@@ -450,20 +450,35 @@ bool Engine::setNonNull(State& st, const Value& v) {
 
 /// True when the upper (or lower) limit of `v` is not something the path showed.
 bool Engine::isOpen(const State& st, const Value& v, bool high) const {
+  const auto openSide = [&](SymId s, bool side) {
+    const Facts* f = st.facts.find(s);
+    if (!f || !f->range || (side ? f->openHigh : f->openLow))
+      return true;
+    const auto& t = u_.sym(s).type;
+    if (!t)
+      return false;
+    const IntRange type = midend::typeRange(*t);
+    return side ? f->range->hi == type.hi : f->range->lo == type.lo;
+  };
   if (!v.isSym())
     return v.kind != Value::Kind::Int;
-  const Facts* f = st.facts.find(v.id);
-  if (!f || !f->range || (high ? f->openHigh : f->openLow))
+  if (openSide(v.id, high))
     return true;
-  const SymInfo& info = u_.sym(v.id);
-  if (info.type) {
-    const IntRange type = midend::typeRange(*info.type);
-    if (high ? f->range->hi == type.hi : f->range->lo == type.lo)
-      return true;
+  // Operands count with both sides. Expressions share them: visit each once.
+  std::unordered_set<SymId> seen;
+  std::vector<SymId> todo{v.id};
+  while (!todo.empty()) {
+    const SymId s = todo.back();
+    todo.pop_back();
+    for (const Value& a : u_.sym(s).args) {
+      if (!a.isSym() || !seen.insert(a.id).second)
+        continue;
+      if (openSide(a.id, false) || openSide(a.id, true))
+        return true;
+      todo.push_back(a.id);
+    }
   }
-  return std::any_of(info.args.begin(), info.args.end(), [&](const Value& a) {
-    return a.isSym() && (isOpen(st, a, false) || isOpen(st, a, true));
-  });
+  return false;
 }
 
 /// Narrow a symbol to [lo, hi]; false when nothing remains.

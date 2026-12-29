@@ -350,7 +350,9 @@ def cmd_score(a):
             else:
                 verdicts = [(judge(c, d), d) for d in r.get("defects", [])]
             n = collections.Counter(v for v, _ in verdicts)
-            for key in ((c["split"], c["group"]), (c["split"], "TOTAL")):
+            # "area/kind" groups are also summed per area.
+            area = {c["group"].split("/")[0], c["group"], "TOTAL"}
+            for key in ((c["split"], g) for g in area):
                 t = rows[key]
                 t["errors"] += "error" in r
                 partial = r.get("incomplete", 0) > 0
