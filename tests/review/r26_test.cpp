@@ -209,13 +209,14 @@ TEST(R26, DiffAwareRefIsNeverTreatedAsOptionOrShell) {
   EXPECT_EQ(shell.out.find("\nINJECTED"), std::string::npos) << shell.out;
 }
 
-#ifdef _WIN32
 TEST(R26, NonAsciiDirectoryArgumentAndOutputAreUtf8) {
   TempDir t;
   const fs::path dir = t.root / fs::path(u8"\u65e5\u672c \u8a9e");
   fs::create_directories(dir);
   std::ofstream(dir / fs::path(u8"\u6e2c\u8a66.c")) << kBug;
   const fs::path out = dir / fs::path(u8"\u51fa\u529b.sarif");
+#ifdef _WIN32
+  // The wide API, so that the arguments do not pass through the ANSI codepage.
   const std::wstring cmd = L"\"\"" + fs::path(KAGAMI_EXE).wstring() + L"\" analyze \"" +
                            dir.wstring() + L"\" --format sarif --out \"" + out.wstring() +
                            L"\" 2>&1\"";
@@ -226,6 +227,12 @@ TEST(R26, NonAsciiDirectoryArgumentAndOutputAreUtf8) {
   while (size_t n = fread(buf, 1, sizeof buf, pipe))
     text.append(buf, n);
   EXPECT_EQ(_pclose(pipe), 0) << text;
+#else
+  const CliRun run =
+      runCli("analyze \"" + dir.string() + "\" --format sarif --out \"" + out.string() + "\"");
+  EXPECT_EQ(run.code, 0) << run.out;
+  const std::string& text = run.out;
+#endif
   const std::u8string utf8 = u8"\u51fa\u529b.sarif";
   EXPECT_NE(text.find(std::string(utf8.begin(), utf8.end())), std::string::npos) << text;
   ASSERT_TRUE(fs::exists(out)) << text;
@@ -233,4 +240,3 @@ TEST(R26, NonAsciiDirectoryArgumentAndOutputAreUtf8) {
   const std::string sarif{std::istreambuf_iterator<char>(in), {}};
   EXPECT_NE(sarif.find("\"uri\":\"%E6%B8%AC%E8%A9%A6.c\""), std::string::npos) << sarif;
 }
-#endif
