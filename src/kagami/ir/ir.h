@@ -171,7 +171,10 @@ struct Node {
   SourceLocation loc;
   std::vector<Node*> kids; ///< Owned by the arena, source order
 
-  std::string name;       ///< Decl/label/enum name; Unexposed: cursor kind
+  std::string name; ///< Decl/label/enum name; Unexposed: cursor kind
+  /// Function: qualified name, template arguments and canonical types. Used to
+  /// identify it across runs; may hold positions of unnamed types.
+  std::string identity;
   std::string opSpelling; ///< Binary/Unary operator text ("+", "!"), SizeOf
   Type* type = nullptr;   ///< Type of var/field/param/call/declref/literal/cast
   /// Integer/character/bool literal, EnumConstant, Case; empty when unknown.
