@@ -61,7 +61,8 @@ bool onlyBreaks(const Group& g) {
 bool saysFallThrough(std::string text) {
   std::transform(text.begin(), text.end(), text.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  for (const char* word : {"fallthrough", "fall_through", "fallthru", "fall_thru", "[[fallthrough"}) {
+  for (const char* word :
+       {"fallthrough", "fall_through", "fallthru", "fall_thru", "[[fallthrough"}) {
     if (text.find(word) != std::string::npos)
       return true;
   }
@@ -97,7 +98,8 @@ const ir::Node* assignedVariable(const ir::Node& s) {
 }
 
 bool mentions(const ir::Node& n, int declId) {
-  return flow::any(n, [&](const ir::Node& k) { return k.kind == K::DeclRef && k.declId == declId; });
+  return flow::any(n,
+                   [&](const ir::Node& k) { return k.kind == K::DeclRef && k.declId == declId; });
 }
 
 /// The variable `from` assigns last and `to` assigns again before reading it.
@@ -184,8 +186,7 @@ void MissingBreakChecker::check(const flow::Function& fn, std::vector<analysis::
     for (const size_t i : falling) {
       const ir::Node& next = *cases[i + 1].labels.front();
       const ir::Node& last = *cases[i].stmts.back();
-      if (saysFallThrough(fn.between(last.loc.offset, next.loc.offset)) ||
-          onlyBreaks(cases[i + 1]))
+      if (saysFallThrough(fn.between(last.loc.offset, next.loc.offset)) || onlyBreaks(cases[i + 1]))
         continue;
       ++silent;
       unexplained.push_back(i);

@@ -66,8 +66,8 @@ bool noReturnCall(const ir::Node& n) {
     return false;
   if (callee->isNoReturn)
     return true;
-  static const std::set<std::string> names{"exit",    "abort",        "_Exit",
-                                           "_exit",   "quick_exit",   "longjmp",
+  static const std::set<std::string> names{"exit",       "abort",        "_Exit",
+                                           "_exit",      "quick_exit",   "longjmp",
                                            "siglongjmp", "pthread_exit", "__assert_fail"};
   return names.count(callee->name) != 0;
 }
@@ -79,9 +79,8 @@ bool jumpsOut(const ir::Node& n, K jump, bool switchCounts) {
   if (n.kind == K::For || n.kind == K::While || n.kind == K::DoWhile || n.kind == K::ForRange ||
       (switchCounts && n.kind == K::Switch))
     return false;
-  return std::any_of(n.kids.begin(), n.kids.end(), [&](const ir::Node* k) {
-    return k && jumpsOut(*k, jump, switchCounts);
-  });
+  return std::any_of(n.kids.begin(), n.kids.end(),
+                     [&](const ir::Node* k) { return k && jumpsOut(*k, jump, switchCounts); });
 }
 
 bool hasExit(const ir::Node& n) {
@@ -245,7 +244,8 @@ std::string mirrored(std::string op) {
 }
 
 /// Why the condition `v op bound` stays true for ever ("" when not proven).
-std::string staysTrue(const flow::Function& fn, const Loop& loop, const std::set<int>& conditionVars,
+std::string staysTrue(const flow::Function& fn, const Loop& loop,
+                      const std::set<int>& conditionVars,
                       const std::vector<const ir::Node*>& writes) {
   const ir::Node* cond = flow::strip(loop.cond);
   if (!cond || cond->kind != K::Binary || !flow::isComparison(cond->opSpelling) ||
@@ -271,8 +271,8 @@ std::string staysTrue(const flow::Function& fn, const Loop& loop, const std::set
       continue;
     // The type itself cannot reach the bound.
     if (bound && v->type->bitWidth && v->type->bitWidth < 32) {
-      const long long max = v->type->isSigned ? (1LL << (v->type->bitWidth - 1)) - 1
-                                              : (1LL << v->type->bitWidth) - 1;
+      const long long max =
+          v->type->isSigned ? (1LL << (v->type->bitWidth - 1)) - 1 : (1LL << v->type->bitWidth) - 1;
       const long long min = v->type->isSigned ? -max - 1 : 0;
       if (((op == "<" && *bound > max) || (op == "<=" && *bound >= max) ||
            (op == ">=" && *bound <= min) || (op == ">" && *bound < min)))
@@ -475,7 +475,8 @@ const ir::Node* unchangedCall(const flow::Function& fn) {
     std::vector<const ir::Node*> postfix;
     for (size_t i = 0; i < params.size(); ++i) {
       const ir::Node* a = flow::stripCasts(n.kids[i + 1]);
-      if (a && flow::isIncrement(*a) && !a->kids.empty() && a->loc.offset == a->kids[0]->loc.offset) {
+      if (a && flow::isIncrement(*a) && !a->kids.empty() &&
+          a->loc.offset == a->kids[0]->loc.offset) {
         postfix.push_back(a);
         a = flow::stripCasts(a->kids[0]);
       }

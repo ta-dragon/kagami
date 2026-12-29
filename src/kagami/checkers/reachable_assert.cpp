@@ -85,8 +85,8 @@ bool pathTo(const ir::Node& root, const ir::Node& target, std::vector<const ir::
 }
 
 /// The constant every way to the end of `path` leaves in `declId`.
-std::optional<long long> valueAt(const flow::Function& fn,
-                                 const std::vector<const ir::Node*>& path, int declId) {
+std::optional<long long> valueAt(const flow::Function& fn, const std::vector<const ir::Node*>& path,
+                                 int declId) {
   for (size_t i = path.size() - 1; i > 0; --i) {
     const ir::Node& parent = *path[i - 1];
     const ir::Node* child = path[i];
@@ -174,8 +174,8 @@ class Input {
         apply(*k, held);
     }
     if (const ir::Node* f = calleeOf(n)) {
-      const bool scan = f->name == "scanf" || f->name == "fscanf" || f->name == "wscanf" ||
-                        f->name == "fwscanf";
+      const bool scan =
+          f->name == "scanf" || f->name == "fscanf" || f->name == "wscanf" || f->name == "fwscanf";
       const bool print = f->name.find("print") != std::string::npos;
       for (size_t i = 1; i < n.kids.size(); ++i) {
         const int v = variableIn(n.kids[i]);
@@ -212,10 +212,9 @@ class Input {
       return false;
     if (f->name == "getchar" || f->name == "fgetc" || f->name == "getc")
       return true;
-    static const std::set<std::string> parsers{"atoi",    "atol",     "atoll",   "atof",
-                                               "strtol",  "strtoul",  "strtoll", "strtoull",
-                                               "strtod",  "_wtoi",    "_wtol",   "wcstol",
-                                               "wcstoul"};
+    static const std::set<std::string> parsers{"atoi",    "atol",    "atoll",    "atof",   "strtol",
+                                               "strtoul", "strtoll", "strtoull", "strtod", "_wtoi",
+                                               "_wtol",   "wcstol",  "wcstoul"};
     if (!parsers.count(f->name) || n->kids.size() < 2)
       return false;
     const ir::Node* text = flow::stripCasts(n->kids[1]);
@@ -343,14 +342,14 @@ void ReachableAssertChecker::check(const flow::Function& fn, std::vector<analysi
       }
       if (!found)
         continue;
-      const auto it = std::find_if(vars.begin(), vars.end(),
-                                   [&](int v) { return held.count(v) != 0; });
+      const auto it =
+          std::find_if(vars.begin(), vars.end(), [&](int v) { return held.count(v) != 0; });
       if (it != vars.end()) {
         const std::string& read = fn.variables.at(*it)->name;
-        out.push_back(defect(fn, *node, 617,
-                             "outside input can make the assert fail: '" + read +
-                                 "' is read and not checked",
-                             read));
+        out.push_back(
+            defect(fn, *node, 617,
+                   "outside input can make the assert fail: '" + read + "' is read and not checked",
+                   read));
       }
       break;
     }

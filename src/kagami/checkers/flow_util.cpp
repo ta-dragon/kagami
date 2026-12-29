@@ -65,7 +65,8 @@ bool hasSideEffects(const ir::Node& n) {
   return any(n, [](const ir::Node& k) {
     return isAssignment(k) || isIncrement(k) || k.kind == K::Call || k.kind == K::New ||
            k.kind == K::Delete || k.kind == K::Construct || k.kind == K::Throw ||
-           k.kind == K::Lambda || (k.type && k.type->spelling.find("volatile") != std::string::npos);
+           k.kind == K::Lambda ||
+           (k.type && k.type->spelling.find("volatile") != std::string::npos);
   });
 }
 
@@ -95,17 +96,12 @@ std::string exprKey(const ir::Node& n) {
 
 namespace {
 
-bool isIdentifierStart(char c) {
-  return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
-}
-bool isIdentifier(char c) {
-  return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
-}
+bool isIdentifierStart(char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_'; }
+bool isIdentifier(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
 
 /// Call `visit(token, offset, afterMemberAccess)` for every identifier of
 /// [from, to) that is not in a comment or a literal.
-template <class Visit>
-void identifiers(const std::string& s, size_t from, size_t to, Visit visit) {
+template <class Visit> void identifiers(const std::string& s, size_t from, size_t to, Visit visit) {
   to = std::min(to, s.size());
   char last = 0, beforeLast = 0; // the two last significant characters
   for (size_t i = from; i < to;) {
@@ -134,8 +130,8 @@ void identifiers(const std::string& s, size_t from, size_t to, Visit visit) {
       size_t end = i + 1;
       while (end < to && isIdentifier(s[end]))
         ++end;
-      const bool member = last == '.' || (last == '>' && beforeLast == '-') ||
-                          (last == ':' && beforeLast == ':');
+      const bool member =
+          last == '.' || (last == '>' && beforeLast == '-') || (last == ':' && beforeLast == ':');
       visit(s.substr(i, end - i), i, member);
       i = end;
       beforeLast = last;
@@ -170,8 +166,7 @@ Function::Function(const ir::TranslationUnit& unit, const ir::Node& fn, const st
   };
   const bool cpp = unit.lang == "c++";
   std::function<void(const ir::Node&)> index = [&](const ir::Node& n) {
-    if (n.declId >= 0 &&
-        (n.kind == K::Var || n.kind == K::ParmVar || n.kind == K::DeclRef))
+    if (n.declId >= 0 && (n.kind == K::Var || n.kind == K::ParmVar || n.kind == K::DeclRef))
       offsets_[n.declId].insert(n.loc.offset);
     if (n.declId >= 0 && (n.kind == K::Var || n.kind == K::ParmVar)) {
       variables[n.declId] = &n;
@@ -493,9 +488,9 @@ FlowChecker::analyzeTranslationUnit(const ir::TranslationUnit& tu, analysis::Ana
   if (tu.root)
     collect(*tu.root);
   for (const ir::Node* fn : fns) {
-    if (fn && fn->declId >= 0 && std::any_of(fn->kids.begin(), fn->kids.end(), [](const ir::Node* k) {
-          return k && k->kind == K::Compound;
-        }))
+    if (fn && fn->declId >= 0 &&
+        std::any_of(fn->kids.begin(), fn->kids.end(),
+                    [](const ir::Node* k) { return k && k->kind == K::Compound; }))
       defined.insert(fn->declId);
   }
 

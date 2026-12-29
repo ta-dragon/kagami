@@ -11,8 +11,7 @@
   "int pthread_mutex_trylock(pthread_mutex_t *);\n"                                                \
   "int work(void);\n"
 
-#define IO                                                                                         \
-  "#include <assert.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
+#define IO "#include <assert.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
 
 // ---------------------------------------------------------------------------
 // Infinite loops and recursion
@@ -25,13 +24,16 @@ KAGAMI_REVIEW_CASES(
     Case{"counter_reaches_bound", "c", "INFINITE_LOOP", false,
          "void use(int);\nvoid f(void){ for (long i = 0; i < 10; i++) use(1); }"},
     Case{"changes_cancel", "c", "INFINITE_LOOP", true,
-         "#define N 90\nvoid use(int);\nvoid f(void){ for (int i = 0; i < N; i++) { use(2); i--; } }"},
+         "#define N 90\nvoid use(int);\nvoid f(void){ for (int i = 0; i < N; i++) { use(2); i--; } "
+         "}"},
     Case{"conditional_step_back", "c", "INFINITE_LOOP", false,
          "int c(void);\nvoid f(void){ for (int i = 0; i < 90; i++) { if (c()) i--; } }"},
-    Case{"wraps_inside_range", "c", "INFINITE_LOOP", true,
-         "void use(int);\nvoid f(void){ int i = 0; while (i >= 0) { use(i); i = (i + 1) % 256; } }"},
+    Case{
+        "wraps_inside_range", "c", "INFINITE_LOOP", true,
+        "void use(int);\nvoid f(void){ int i = 0; while (i >= 0) { use(i); i = (i + 1) % 256; } }"},
     Case{"wraps_past_bound", "c", "INFINITE_LOOP", false,
-         "void use(int);\nvoid f(void){ int i = 0; while (i < 100) { use(i); i = (i + 1) % 256; } }"},
+         "void use(int);\nvoid f(void){ int i = 0; while (i < 100) { use(i); i = (i + 1) % 256; } "
+         "}"},
     Case{"do_wraps_with_break", "c", "INFINITE_LOOP", false,
          "void use(int);\nvoid f(void){ int i = 0; do { if (i == 10) break; use(i); "
          "i = (i + 1) % 256; } while (i >= 0); }"},
@@ -121,8 +123,7 @@ KAGAMI_REVIEW_CASES(
          IO "void f(void){ int n; if (scanf(\"%d\", &n) != 1) return; assert(n < 100); }"},
     Case{"number_from_own_text", "c", "REACHABLE_ASSERT", false,
          IO "void f(void){ int d = atoi(\"12\"); assert(d > 5); }"},
-    Case{"parameter", "c", "REACHABLE_ASSERT", false,
-         IO "void f(int d){ assert(d > 5); }"});
+    Case{"parameter", "c", "REACHABLE_ASSERT", false, IO "void f(int d){ assert(d > 5); }"});
 
 // ---------------------------------------------------------------------------
 // switch
@@ -197,10 +198,12 @@ KAGAMI_REVIEW_CASES(
     Case{"do_while_zero_macro", "c", "MISLEADING_BLOCK|OPERATOR_MISUSE|TAUTOLOGICAL_EXPR", false,
          "void p(int);\n#define TWICE(v) do { p(v); p(v); } while (0)\n"
          "void f(int x){ if (x) TWICE(1); else TWICE(2); }"},
-    Case{"function_compared_with_null", "c", "OPERATOR_MISUSE", true,
-         "static int ready(void){ return 0; }\nvoid p(void);\nvoid f(void){ if (ready == 0) p(); }"},
+    Case{
+        "function_compared_with_null", "c", "OPERATOR_MISUSE", true,
+        "static int ready(void){ return 0; }\nvoid p(void);\nvoid f(void){ if (ready == 0) p(); }"},
     Case{"function_called", "c", "OPERATOR_MISUSE", false,
-         "static int ready(void){ return 0; }\nvoid p(void);\nvoid f(void){ if (ready() == 0) p(); }"},
+         "static int ready(void){ return 0; }\nvoid p(void);\nvoid f(void){ if (ready() == 0) p(); "
+         "}"},
     Case{"weak_symbol_test", "c", "OPERATOR_MISUSE", false,
          "extern void hook(void) __attribute__((weak));\nvoid f(void){ if (hook) hook(); }"},
     Case{"assignment_in_condition", "c", "OPERATOR_MISUSE", true,

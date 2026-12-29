@@ -143,13 +143,9 @@ void conditions(const ir::Node& fn, const std::function<void(const ir::Node&)>& 
   });
 }
 
-bool isFunctionType(const ir::Type* t) {
-  return t && t->canonicalKind == ir::Type::Kind::Function;
-}
+bool isFunctionType(const ir::Type* t) { return t && t->canonicalKind == ir::Type::Kind::Function; }
 
-bool integral(const ir::Node* n) {
-  return n && n->type && midend::intTypeOf(n->type).has_value();
-}
+bool integral(const ir::Node* n) { return n && n->type && midend::intTypeOf(n->type).has_value(); }
 
 bool integralOrPointer(const ir::Node* n) {
   return n && n->type && (n->type->isPointer || integral(n));
@@ -195,8 +191,8 @@ std::optional<TypeLimit> typeLimit(const flow::Function& fn, const ir::Node& n) 
   const ir::Type& t = *bound->x->type;
   const std::string& spelled = t.spelling;
   const ir::Node* constant = flow::strip(n.kids[fn.constant(n.kids[0]) ? 0 : 1]);
-  const bool zero = bound->c == 0 && constant && constant->kind == K::IntegerLiteral &&
-                    fn.isWritten(*constant);
+  const bool zero =
+      bound->c == 0 && constant && constant->kind == K::IntegerLiteral && fn.isWritten(*constant);
   const bool unsignedType = spelled.rfind("unsigned", 0) == 0 || spelled == "size_t" ||
                             (spelled.rfind("uint", 0) == 0 && spelled.ends_with("_t"));
   if (zero && unsignedType && (bound->op == "<" || bound->op == ">="))
@@ -294,9 +290,9 @@ void MisleadingBlockChecker::check(const flow::Function& fn, std::vector<analysi
         const std::string body = indentOf(fn, *h.body);
         const std::string after = indentOf(fn, *next, &begins);
         const std::string head = indentOf(fn, *s);
-        misleading = begins && after == body && body.size() > head.size() &&
-                     fn.between(h.body->loc.offset, next->loc.offset).find('#') ==
-                         std::string::npos;
+        misleading =
+            begins && after == body && body.size() > head.size() &&
+            fn.between(h.body->loc.offset, next->loc.offset).find('#') == std::string::npos;
       }
       if (misleading)
         out.push_back(defect(fn, *next, 483,
@@ -330,8 +326,8 @@ void OperatorMisuseChecker::check(const flow::Function& fn, std::vector<analysis
         fn.constant(n.kids[1])) {
       const ir::Node* target = flow::strip(n.kids[0]);
       const std::string name = target && target->kind == K::DeclRef ? target->name : "";
-      out.push_back(defect(fn, n, 481,
-                           "a constant is assigned in a condition: was '==' intended?", name));
+      out.push_back(
+          defect(fn, n, 481, "a constant is assigned in a condition: was '==' intended?", name));
     }
   });
   // Statements that are only a comparison. The value of the last statement of
@@ -351,8 +347,8 @@ void OperatorMisuseChecker::check(const flow::Function& fn, std::vector<analysis
     const ir::Node* n = flow::strip(s);
     if (n && n->kind == K::Binary && flow::isComparison(n->opSpelling) && fn.isWritten(*n) &&
         !fromMacro(fn, *s))
-      out.push_back(defect(fn, *n, 482,
-                           "the result of this comparison is not used: was '=' intended?"));
+      out.push_back(
+          defect(fn, *n, 482, "the result of this comparison is not used: was '=' intended?"));
   };
   flow::walk(fn.node, [&](const ir::Node& n) {
     if (n.kind == K::Compound) {

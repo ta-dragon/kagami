@@ -215,8 +215,8 @@ void LockUsageChecker::check(const flow::Function& fn, std::vector<analysis::Def
           const unsigned known = state & ~kCalled;
           if (use.op == Op::Lock) {
             if (report && sure && known == kHeld && !m.recursive)
-              report->push_back(defect(fn, n, 764, "'" + m.name + "' is locked while already held",
-                                       m.name));
+              report->push_back(
+                  defect(fn, n, 764, "'" + m.name + "' is locked while already held", m.name));
             state = kHeld;
           } else if (use.op == Op::SharedLock) {
             state = kHeld;
@@ -225,17 +225,14 @@ void LockUsageChecker::check(const flow::Function& fn, std::vector<analysis::Def
               report->push_back(
                   defect(fn, n, 765, "'" + m.name + "' is unlocked a second time", m.name));
             else if (report && known == kEntry && m.local)
-              report->push_back(defect(fn, n, 832,
-                                       "'" + m.name + "' is unlocked but was never locked",
-                                       m.name));
+              report->push_back(
+                  defect(fn, n, 832, "'" + m.name + "' is unlocked but was never locked", m.name));
             state = kReleased;
           }
         } else if (!calls.count(&n)) {
           // A call given the mutex may do anything to it.
           const bool given = std::any_of(n.kids.begin(), n.kids.end(), [&](const ir::Node* a) {
-            return a && flow::any(*a, [&](const ir::Node& k) {
-                     return flow::exprKey(k) == key;
-                   });
+            return a && flow::any(*a, [&](const ir::Node& k) { return flow::exprKey(k) == key; });
           });
           const ir::Node* callee = n.kids.empty() ? nullptr : flow::stripCasts(n.kids[0]);
           const bool init = callee && callee->name.find("_init") != std::string::npos;
@@ -284,9 +281,8 @@ void LockUsageChecker::check(const flow::Function& fn, std::vector<analysis::Def
     }
     if (!m.unlocked || exits.empty())
       continue;
-    std::sort(exits.begin(), exits.end(), [](const Exit& a, const Exit& b) {
-      return a.node->loc.offset < b.node->loc.offset;
-    });
+    std::sort(exits.begin(), exits.end(),
+              [](const Exit& a, const Exit& b) { return a.node->loc.offset < b.node->loc.offset; });
     // Code whose last way out releases the mutex forgot it on the others. When
     // the last way out keeps it, the function is one that acquires.
     const unsigned last = fallsOff ? fallState : exits.back().state;
