@@ -1054,6 +1054,7 @@ class Lowering {
     n->name = cxstr(clang_getCursorSpelling(c));
     n->type = lowerType(clang_getCursorType(c));
     setFunctionRole(n, c);
+    n->isVirtual = clang_CXXMethod_isVirtual(c) != 0;
     declare(c, n);
     functions_.push_back(n);
     if (declaredNoReturn(c))
@@ -1061,6 +1062,7 @@ class Lowering {
     const bool ctor = clang_getCursorKind(c) == CXCursor_Constructor ||
                       clang_getTemplateCursorKind(c) == CXCursor_Constructor;
     std::string member; // set by the MemberRef preceding a member initializer
+    int field = -1;
     const bool declarationOnly = skipSystemBodies && inSystemHeader(c);
     if (!declarationOnly)
       n->identity = functionIdentity(c);
@@ -1074,6 +1076,8 @@ class Lowering {
           n->kids.push_back(kid);
       } else if (ck == CXCursor_MemberRef) {
         member = cxstr(clang_getCursorSpelling(child));
+        const CXCursor target = clang_getCursorReferenced(child);
+        field = clang_getCursorKind(target) == CXCursor_FieldDecl ? declIdOf(target) : -1;
       } else if (clang_isStatement(ck)) {
         // Function-try-block: keep the "body is a Compound" shape.
         auto* body = mk(ir::Node::Kind::Compound, child);
@@ -1084,6 +1088,7 @@ class Lowering {
         if (ctor && !member.empty()) {
           auto* init = mk(ir::Node::Kind::MemberInit, child);
           init->name = member;
+          init->declId = field;
           lowerChildList(init, {child});
           n->kids.push_back(init);
         } else if (ctor && (ck == CXCursor_CallExpr || ck == CXCursor_UnexposedExpr)) {
@@ -1329,6 +1334,9 @@ class Lowering {
       declare(c, n);
       const CX_StorageClass storage = clang_Cursor_getStorageClass(c);
       n->hasStaticStorage = storage == CX_SC_Static || storage == CX_SC_Extern;
+      const CXLinkageKind linkage = clang_getCursorLinkage(c);
+      n->isInternal = linkage == CXLinkage_Internal || linkage == CXLinkage_UniqueExternal ||
+                      (storage == CX_SC_Static && linkage == CXLinkage_NoLinkage);
       lowerVarChildren(n, c);
       return n;
     }
@@ -1548,6 +1556,9 @@ class Lowering {
     case CXCursor_CallExpr: {
       auto* n = mk(K::Call, c);
       n->type = lowerType(clang_getCursorType(c));
+      const CXCursor target = clang_getCursorReferenced(c);
+      if (clang_getCursorKind(target) == CXCursor_Constructor)
+        n->declId = declIdOf(target);
       lowerChildren(n, c);
       return n;
     }
