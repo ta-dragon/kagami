@@ -180,6 +180,12 @@ KAGAMI_REVIEW_CASES(
     Case{"strlen_bounds_loop", "c", FWD, true,
          LIBC "void f(void){ char s[100]; char d[50]; memset(s,'A',99); s[99]=0;\n"
               "for(size_t i=0;i<strlen(s);i++) d[i]=s[i]; use(d); }"},
+    Case{"length_across_branch", "c", ANY, true,
+         LIBC "void f(int k){ char s[100]; char d[50]; memset(s,'A',99); if(k) use(d); "
+              "strcpy(d,s); }"},
+    Case{"strlen_after_loop", "c", FWD, true,
+         LIBC "void f(void){ char s[100]; char d[50]; memset(s,'A',99); s[99]=0; "
+              "for(int i=0;i<9;i++) d[i]=(char)strlen(s); d[strlen(s)]=0; use(d); }"},
     Case{"strcat_appends", "c", FWD, true,
          LIBC "void f(void){ char d[8]=\"abcd\"; strcat(d,\"efgh\"); use(d); }"},
     Case{"strcat_fits", "c", ANY, false,
@@ -211,8 +217,8 @@ KAGAMI_REVIEW_CASES(
          LIBC "void f(void){ char s[100]; char d[50]; memset(s,'A',99); s[99]=0; fill(s); "
               "strcpy(d,s); use(d); }"},
     Case{"rewritten_in_loop", "c", ANY, false,
-         LIBC "void f(int n){ char s[100]; char d[50]; memset(s,'A',99); s[99]=0; "
-              "for(int i=0;i<n;i++) s[i%100]=0; strcpy(d,s); use(d); }"},
+         LIBC "void f(void){ char s[100]; char d[50]; memset(s,'A',99); s[99]=0; "
+              "for(int i=0;i<100;i++) s[i%100]=0; strcpy(d,s); use(d); }"},
     Case{"cut_after_fill", "c", ANY, false,
          LIBC "void f(void){ char s[100]; char d[50]; memset(s,'A',99); s[99]=0; s[10]=0; "
               "strcpy(d,s); use(d); }"});

@@ -64,7 +64,9 @@ const ir::Type* functionType(const ir::Node* callee) {
   return t && t->kind == ir::Type::Kind::Function ? t : nullptr;
 }
 
-std::optional<long long> charValue(const std::string& text) {
+std::optional<long long> charValue(const std::string& spelling) {
+  const size_t quote = spelling.find('\''); // after L, u, U or u8
+  const std::string text = quote <= 2 ? spelling.substr(quote) : std::string();
   if (text == "'\\0'")
     return 0;
   if (text.size() == 3 && text.front() == '\'' && text.back() == '\'')
@@ -286,11 +288,7 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
     const ir::Type* element = var->type->elementType;
     if (s->kind == K::StringLiteral) {
       text = literalFact(*s);
-    } else if (s->kind == K::InitList && element->sizeBytes &&
-               (element->canonicalKind == ir::Type::Kind::Char ||
-                element->canonicalKind == ir::Type::Kind::SChar ||
-                element->canonicalKind == ir::Type::Kind::UChar ||
-                element->canonicalKind == ir::Type::Kind::WChar)) {
+    } else if (s->kind == K::InitList && isCharacter(element)) {
       const ir::Node* first = s->kids.empty() ? nullptr : strip(s->kids.front());
       if (!first || (first->kind == K::IntegerLiteral && first->intValue == 0) ||
           (first->kind == K::CharacterLiteral &&

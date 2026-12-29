@@ -16,6 +16,9 @@
 
 namespace kagami::engine {
 
+/// A type whose elements make a string: char, wchar_t, char16_t, char32_t.
+bool isCharacter(const ir::Type* t);
+
 /// scale * sym + add; a constant has sym 0 and scale 0.
 struct Linear {
   SymId sym = 0;

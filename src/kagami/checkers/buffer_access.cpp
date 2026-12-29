@@ -539,10 +539,15 @@ std::vector<BufferAccess> accesses(const Call& c) {
       break;
     if (t.op == Transfer::StrNCat) {
       const Bounds n = c.count(t.count, 1);
-      if (s.unterminated)
+      if (s.unterminated) {
         s.chars = n;
-      else
+      } else {
+        // `n` alone says nothing about how long the source is.
+        const bool known = s.chars.hi.has_value();
         s.chars = smaller(atLeastZero(s.chars), n);
+        if (!known)
+          s.chars.hi.reset();
+      }
       s.exact.reset();
       if (s.chars.exact())
         s.exact = Linear::constant(*s.chars.lo);
@@ -650,7 +655,8 @@ std::optional<BufferFinding> sizeArgument(const Call& c) {
     break;
   }
   case Transfer::StrNCat: {
-    // `n` bounds what is appended: it must leave room for what is there.
+    // `n` bounds what is appended: it must leave room for what is there and
+    // for the terminator.
     a = c.access(t.dst, {}, std::nullopt, true);
     if (!a)
       return std::nullopt;
@@ -659,9 +665,12 @@ std::optional<BufferFinding> sizeArgument(const Call& c) {
     if (!n.lo || !a->memory.sized || !a->memory.size.hi || !a->start.exact())
       return std::nullopt;
     const long long room = (*a->memory.size.hi - *a->start.lo) / w;
-    if (*n.lo < room || (d.chars.hi && s.chars.hi && *d.chars.hi + *s.chars.hi + 1 <= room))
+    const long long there = std::max(0LL, d.chars.lo.value_or(0));
+    if (there + *n.lo < room || (d.chars.hi && s.chars.hi && *d.chars.hi + *s.chars.hi + 1 <= room))
       return std::nullopt;
-    a->length = scaled(n, w);
+    a->start = engine::add(a->start, {there * w, there * w});
+    a->at = engine::plus(a->at, Linear::constant(there * w));
+    a->length = scaled(engine::add(n, {1, 1}), w);
     break;
   }
   default:
@@ -686,8 +695,7 @@ std::optional<BufferFinding> sizeofPointer(const Call& c) {
       !of->type->pointee)
     return std::nullopt;
   const ir::Type& to = *of->type->pointee;
-  const bool characters =
-      to.canonicalKind == ir::Type::Kind::Char || to.canonicalKind == ir::Type::Kind::WChar;
+  const bool characters = engine::isCharacter(&to);
   const bool record =
       to.canonicalKind == ir::Type::Kind::Record && to.sizeBytes > of->type->sizeBytes;
   if (!characters && !record)

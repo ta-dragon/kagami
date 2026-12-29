@@ -12,22 +12,6 @@ using midend::IntType;
 
 namespace {
 
-bool isCharacter(const ir::Type* t) {
-  if (!t || !t->sizeBytes)
-    return false;
-  switch (t->canonicalKind) {
-  case ir::Type::Kind::Char:
-  case ir::Type::Kind::SChar:
-  case ir::Type::Kind::UChar:
-  case ir::Type::Kind::WChar:
-  case ir::Type::Kind::Char16:
-  case ir::Type::Kind::Char32:
-    return true;
-  default:
-    return false;
-  }
-}
-
 /// `size_t`, for the arithmetic on string lengths.
 const ir::Type* sizeType() {
   static const ir::Type type = [] {
@@ -41,6 +25,25 @@ const ir::Type* sizeType() {
 }
 
 } // namespace
+
+bool isCharacter(const ir::Type* t) {
+  if (!t || !t->sizeBytes)
+    return false;
+  // In C, wchar_t is a typedef of an ordinary integer type.
+  if (t->name == "wchar_t" || t->spelling == "wchar_t")
+    return true;
+  switch (t->canonicalKind) {
+  case ir::Type::Kind::Char:
+  case ir::Type::Kind::SChar:
+  case ir::Type::Kind::UChar:
+  case ir::Type::Kind::WChar:
+  case ir::Type::Kind::Char16:
+  case ir::Type::Kind::Char32:
+    return true;
+  default:
+    return false;
+  }
+}
 
 long long pointeeBytes(const ir::Node* expr) {
   while (expr && expr->kids.size() == 1 && !expr->type)
