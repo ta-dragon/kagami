@@ -287,6 +287,7 @@ class Engine {
   std::map<int, std::string> names_;     ///< declId → name
   std::map<int, const ir::Node*> decls_; ///< declId → Var / ParmVar
   std::set<int> addressTaken_;
+  std::set<int> measured_;               ///< variables given the length of a string
   std::map<int, std::string> fields_;    ///< declId → member name
   std::map<int, RegionId> references_;   ///< reference variable → object
   std::map<const ir::Node*, int> sites_; ///< allocation site → token number

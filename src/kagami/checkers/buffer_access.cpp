@@ -526,7 +526,9 @@ std::vector<BufferAccess> accesses(const Call& c) {
     sized(t.dst, w, true); // always `count` characters: it pads
     const engine::Length s = c.string(t.src);
     if (!s.unterminated) { // at most `count` of the source are read
-      const Bounds read = smaller(engine::add(atLeastZero(s.chars), {1, 1}), c.count(t.count, 1));
+      Bounds read = smaller(engine::add(atLeastZero(s.chars), {1, 1}), c.count(t.count, 1));
+      if (!s.chars.hi) // `count` alone says nothing about how long the source is
+        read.hi.reset();
       add(c.access(t.src, scaled(read, w), std::nullopt, false));
     }
     break;

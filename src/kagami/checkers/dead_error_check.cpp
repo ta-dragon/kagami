@@ -12,7 +12,7 @@ DeadErrorCheckChecker::DeadErrorCheckChecker()
 
 void DeadErrorCheckChecker::onCondition(engine::Context& context,
                                         const engine::ConditionSummary& event) {
-  if (event.fromDeref)
+  if (event.fromDeref || event.fromLength)
     return;
   const char* direction = event.outcome ? "always true" : "always false";
   std::string basis;

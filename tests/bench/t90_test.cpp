@@ -186,6 +186,12 @@ KAGAMI_REVIEW_CASES(
     Case{"strlen_after_loop", "c", FWD, true,
          LIBC "void f(void){ char s[100]; char d[50]; memset(s,'A',99); s[99]=0; "
               "for(int i=0;i<9;i++) d[i]=(char)strlen(s); d[strlen(s)]=0; use(d); }"},
+    Case{"strncpy_limit_above_unknown_source", "c", ANY, false,
+         LIBC "void f(void*in){ char p[32]; char d[65]; fgets(p,sizeof p,in); "
+              "strncpy(d,p,33); use(d); }"},
+    Case{"measured_length_is_no_dead_check", "c", ANY, false,
+         LIBC "void f(void){ char d[100]=\"\"; size_t n=strlen(d); if(100-n>1) use(d); "
+              "if(strlen(d)==0) use(d); }"},
     Case{"strcat_appends", "c", FWD, true,
          LIBC "void f(void){ char d[8]=\"abcd\"; strcat(d,\"efgh\"); use(d); }"},
     Case{"strcat_fits", "c", ANY, false,

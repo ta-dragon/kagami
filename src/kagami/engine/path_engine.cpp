@@ -100,6 +100,23 @@ Engine::Engine(const midend::Cfg& cfg, const ir::Node& fn, const std::vector<Hoo
   reported_.resize(hooks_.size());
 }
 
+namespace {
+
+/// Does `n` hold a call of strlen or one like it?
+bool measuresString(const ir::Node& n) {
+  bool found = false;
+  walkNodes(n, [&](const ir::Node& node) {
+    if (node.kind != K::Call || node.kids.empty())
+      return;
+    const ir::Node* callee = strip(node.kids.front());
+    const TransferModel* t = callee ? findTransfer(callee->name) : nullptr;
+    found = found || (t && t->op == Transfer::Length);
+  });
+  return found;
+}
+
+} // namespace
+
 void Engine::collectDeclarations(const ir::Node& fn) {
   int heap = 0, resource = 0;
   std::map<const ir::Node*, bool> allocators;
@@ -118,6 +135,14 @@ void Engine::collectDeclarations(const ir::Node& fn) {
       const ir::Node* target = strip(n.kids.front());
       if (target && target->kind == K::DeclRef)
         addressTaken_.insert(target->declId);
+    }
+    if (n.kind == K::Var && n.declId >= 0 && measuresString(n))
+      measured_.insert(n.declId);
+    if (n.kind == K::Binary && n.opSpelling == "=" && n.kids.size() == 2 &&
+        measuresString(*n.kids.back())) {
+      const ir::Node* target = strip(n.kids.front());
+      if (target && target->kind == K::DeclRef)
+        measured_.insert(target->declId);
     }
     if (((n.kind == K::Binary && isAssignOp(n.opSpelling)) ||
          (n.kind == K::Unary && (n.opSpelling == "++" || n.opSpelling == "--"))) &&
@@ -894,6 +919,10 @@ void Engine::logCondition(const State& before, const ir::Node* cond, const ir::N
   const Facts* f = v && v->isSym() ? before.facts.find(v->id) : nullptr;
   const bool fresh = subject->kind == K::DeclRef && contains(before.fresh, subject->declId);
   const bool fromDeref = f && f->fromDeref;
+  bool fromLength = measuresString(*cond);
+  if (v && measured_.count(subject->declId))
+    if (const auto r = range(before, *v); r && r->lo == r->hi)
+      fromLength = true;
   if (!log.seen) {
     log.seen = true;
     ConditionSummary& s = log.summary;
@@ -914,6 +943,7 @@ void Engine::logCondition(const State& before, const ir::Node* cond, const ir::N
   }
   log.fresh = log.fresh && fresh;
   log.summary.fromDeref = log.summary.fromDeref || fromDeref;
+  log.summary.fromLength = log.summary.fromLength || fromLength;
 }
 
 void Engine::finishConditions() {

@@ -136,6 +136,7 @@ struct ConditionSummary {
   Nullness nullness = Nullness::Unknown;
   std::string rangeText;        ///< known integer range of the subject
   bool fromDeref = false;       ///< decided only by an earlier dereference
+  bool fromLength = false;      ///< decided by a string length the engine worked out
   bool nullTest = false;        ///< p, !p, p == 0, p != 0
   bool freshAssignment = false; ///< on every path: assigned, then not read
 };
