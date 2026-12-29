@@ -47,8 +47,12 @@ std::string exprText(const ir::Node* n) {
   }
   case K::ArraySubscript:
     return kid(0) + "[" + kid(1) + "]";
-  case K::Unary:
-    return n->opSpelling + kid(0);
+  case K::Unary: {
+    const ir::Node* target = n->kids.empty() ? nullptr : strip(n->kids[0]);
+    const bool postfix = (n->opSpelling == "++" || n->opSpelling == "--") && target &&
+                         n->loc.offset >= target->loc.offset;
+    return postfix ? kid(0) + n->opSpelling : n->opSpelling + kid(0);
+  }
   case K::Binary:
     return kid(0) + " " + n->opSpelling + " " + kid(1);
   case K::Call:
