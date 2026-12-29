@@ -196,6 +196,7 @@ class Engine {
   void escape(State& st, const Value& v);
   void escapeRegion(State& st, RegionId region);
   void escapeContents(State& st, RegionId region);
+  void escapeAll(State& st, std::vector<Value> values, std::vector<RegionId> regions);
   void clobber(State& st);
   /// Nothing was ever written to `region`.
   bool unwritten(const State& st, RegionId region) const;

@@ -61,3 +61,17 @@ TEST(T84, ArraysOfIncompleteRecordsDoNotCrash) {
                         t.path("r.json") + "\"");
   EXPECT_TRUE(r.code == 0 || r.code == 1) << r.code << r.out;
 }
+
+// js_strtod of mujs: a union copied over itself made the engine recurse for ever.
+TEST(T84, RecordsHoldingTheirOwnCopyDoNotCrash) {
+  TempDir t;
+  t.write("a.c", "struct N { struct N *next; int v; };\nstruct P { struct N a, b; };\n"
+                 "typedef union { double d; unsigned w[2]; } U;\nvoid use(void *);\n"
+                 "void f(int n) {\n  struct P p; struct N *q = &p.a; U u, w;\n"
+                 "  p.b = p.a; p.a = p.b; p.a.next = q; p.b = *q; *q = p.b;\n"
+                 "  while (n--) { u = w; w = u; u = u; p.a = p.a; p.a = *p.a.next; }\n"
+                 "  use(&p); use(&u); use(&w);\n}\n");
+  const auto r =
+      runCli("analyze \"" + t.root.string() + "\" --no-store --out \"" + t.path("r.json") + "\"");
+  EXPECT_TRUE(r.code == 0 || r.code == 1) << r.code << r.out;
+}

@@ -11,7 +11,7 @@ tasks is in [0003](0003-phase1-task-breakdown.md).
 | SATE6 Wireshark / SQLite | SARD 119 / 118 | file and line per case | T-85 |
 | CASTLE C250 | 1.1 | CWE and lines; 100 clean programs | `castle` |
 | SV-COMP | tag `svcomp26` | verdict per property and program | T-86 |
-| SecVulEval, LLM4Security | 2025 / 2026 | function, statement or line in real projects | T-87 |
+| SecVulEval, LLM4Security | 2025 / 2026 | function, statement or line in real projects | `secvuleval`, `llm4security`; see [bench/realworld.md](bench/realworld.md) |
 
 The suites are third-party files and are not committed.
 
@@ -30,6 +30,9 @@ python3 tools/bench/kbench.py score --root ~/kagami-bench/castle --out ~/kagami-
 - **clean hit**: clean programs (Juliet: cases, for their `good*` functions) with a report of the case's family.
 - **FDR**: wrong reports / judged reports.
 - **other**: reports of another family. The suites do not say whether these are right.
+- Real projects (`function` match): a report inside the function that was fixed. One
+  the fixed function has too does not count. **recall** is the strict variant (within
+  2 lines of a changed line), **near** is elsewhere in the function.
 
 ## Rules against tuning to the suites
 
@@ -64,6 +67,8 @@ python3 tools/bench/kbench.py score --root ~/kagami-bench/castle --out ~/kagami-
 |---|---|---|---|---|
 | CASTLE C250 | 12.5% (8/64) | 0.0% (0/43) | 12.8% (11/86) | 1.8% (1/57) |
 | Juliet, 12,000 of 64,098 cases | 8.5% (496/5843) | 1.8% (105/5843) | 7.3% (447/6157) | 1.5% (95/6157) |
+| SecVulEval, 805 functions (`65b4fd8`) | 1.3% (5/387) | 3.9% (15/387) | 0.0% (0/418) | 1.2% (5/418) |
+| LLM4Security, 29 functions (`65b4fd8`) | 5.6% (1/18) | 0.0% (0/18) | 9.1% (1/11) | 0.0% (0/11) |
 
 The denominators hold all CWEs of the suites, also those without a checker.
 cJSON: 1 report; zlib: 127 (57 UNUSED_FUNCTION, 35 UNUSED_VARIABLE, 28 DEAD_CODE,

@@ -172,7 +172,7 @@ TEST(R16, NonAsciiProjectPathKeepsIdentity) {
     fs::create_directories(root);
     std::ofstream(root / fs::path(u8"ソース.c")) << "int f(void){ int *p=0; return *p; }\n";
     const std::u8string u = root.generic_u8string();
-    ASSERT_EQ(runCli("analyze \"" + core::toFsPath(std::string(u.begin(), u.end())).string() +
+    ASSERT_EQ(runCli("analyze \"" + std::string(u.begin(), u.end()) +
                      "\" --out \"" + t.path("o/r.json") + "\"")
                   .code,
               0);

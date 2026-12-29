@@ -243,3 +243,25 @@ def sate6_wireshark(root, split):
 
 
 PREPARE.update({"sate6_sqlite": sate6_sqlite, "sate6_wireshark": sate6_wireshark})
+
+
+def _realworld(root, split):
+    """Real projects: root was made by fetch_realworld.py. Each entry is a case
+    with the defect and its counterpart, the same function after the fix."""
+    with open(os.path.join(root, "manifest.jsonl"), encoding="utf-8") as f:
+        entries = [json.loads(line) for line in f]
+    for e in entries:
+        ident = f"{e['project']}/{e['commit'][:12]}/{e['file']}:{e['function']}"
+        if "line" in e:
+            ident += f"@{e['line']}"
+        for i, suffix in enumerate(("", "~fixed")):
+            path = e["paths"][i]
+            yield {"id": ident + suffix, "group": e["project"], "cwes": e["cwe"], "bad": not i,
+                   "files": [path], "args": e["args"][i], "match": "function",
+                   "function": e["function"], "range": e["range"][i], "lines": {path: e["lines"][i]},
+                   "pair": ident + ("" if i else "~fixed"), "cve": e["cve"],
+                   # all functions of a file of a project stay together
+                   "split": split(f"{e['project']}:{e['file']}")}
+
+
+PREPARE.update({"secvuleval": _realworld, "llm4security": _realworld})
