@@ -740,6 +740,19 @@ void Engine::checkedText(State& st, const Value& x, const Value& other, bool equ
   }
 }
 
+/// `y` when `v` is `constant / y`, through conversions.
+Value Engine::divisorOfConstant(Value v) const {
+  for (int depth = 0; v.isSym() && depth < 4; ++depth) {
+    const SymInfo& info = u_.sym(v.id);
+    if (info.op == "/" && info.args.size() == 2 && info.args[0].kind == Value::Kind::Int)
+      return info.args[1];
+    if (info.args.size() != 1 || info.op.rfind("cast", 0) != 0)
+      break;
+    v = info.args[0];
+  }
+  return Value{};
+}
+
 /// `a op b == truth` holds on this path from here on.
 void Engine::taintChecked(State& st, CmpOp op, const Value& a, const Value& b, bool truth) {
   if (st.taint.values.empty() && st.taint.text.empty())
@@ -759,8 +772,11 @@ void Engine::taintChecked(State& st, CmpOp op, const Value& a, const Value& b, b
       flags |= left == truth ? Taint::kHigh : Taint::kLow;
       flags |= Taint::kZero;
     }
-    // A limit that is itself unchecked input limits nothing.
-    if (const auto limit = valueTaint(st, other); limit && limit->external()) {
+    // `a > MAX / b` is how a product is checked before it is formed: it limits
+    // both factors. Otherwise a limit that is unchecked input limits nothing.
+    if (const Value factor = divisorOfConstant(other); factor.isSym()) {
+      markValue(st, factor, flags, 0);
+    } else if (const auto limit = valueTaint(st, other); limit && limit->external()) {
       const std::uint16_t sides = static_cast<std::uint16_t>(Taint::kLow | Taint::kHigh);
       flags &= static_cast<std::uint16_t>(~sides | (limit->flags & sides));
     }

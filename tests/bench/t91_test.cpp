@@ -385,6 +385,12 @@ TEST(T91Integer, Overflow) {
        "unsigned bad(void) { unsigned n; if (scanf(\"%u\", &n) != 1) return 0; return n - 1; }\n"
        "unsigned good(void) { unsigned n; if (scanf(\"%u\", &n) != 1) return 0; "
        "return n > 0 ? n - 1 : 0; }\n");
+  // The overflow guard by division.
+  both("INTEGER_OVERFLOW",
+       "void bad(void) { size_t n, m; if (scanf(\"%zu %zu\", &n, &m) != 2) return; "
+       "free(malloc(n * m)); }\n"
+       "void good(void) { size_t n, m; if (scanf(\"%zu %zu\", &n, &m) != 2) return; "
+       "if (m != 0 && n > (size_t)-1 / m) return; free(malloc(n * m)); }\n");
 }
 
 TEST(T91Integer, ConversionsAndDivision) {

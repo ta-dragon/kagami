@@ -246,6 +246,7 @@ class Engine {
   void taintInit(State& st, RegionId region, const Value& v);
   void taintBuilt(State& st, const Value& object, const std::vector<Value>& parts);
   void checkedText(State& st, const Value& x, const Value& other, bool equal);
+  Value divisorOfConstant(Value v) const;
   void taintChecked(State& st, CmpOp op, const Value& a, const Value& b, bool truth);
   TaintPlan taintBefore(const State& st, const ir::Node* call, const ir::Node* callee,
                         const std::string& name, const std::vector<Value>& args);
