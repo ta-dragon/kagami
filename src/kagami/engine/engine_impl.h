@@ -88,6 +88,8 @@ struct Frame {
 bool isAssignOp(const std::string& op);
 bool isComparisonOp(const std::string& op);
 const ir::Node* strip(const ir::Node* n);
+/// `++x` / `--x`, as opposed to `x++` / `x--`.
+bool isPrefix(const ir::Node& unary);
 std::string exprText(const ir::Node* n);
 bool isPointerType(const ir::Type* t);
 bool isArrayType(const ir::Type* t);
@@ -178,7 +180,9 @@ class Engine {
   Value zeroFor(const Value& v) const;
   bool setNull(State& st, const Value& v);
   bool setNonNull(State& st, const Value& v);
-  bool restrict(State& st, const Value& v, long long lo, long long hi, bool zeroCheck);
+  bool restrict(State& st, const Value& v, long long lo, long long hi, bool zeroCheck,
+                bool openLow = false, bool openHigh = false);
+  bool isOpen(const State& st, const Value& v, bool high) const;
   bool exclude(State& st, const Value& v, long long c);
 
   bool isPrivate(const State& st, RegionId region) const;

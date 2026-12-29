@@ -24,6 +24,25 @@ std::optional<long long> combine(const std::string& op, std::optional<long long>
   return r.range.lo;
 }
 
+bool sameValue(const Value& a, const Value& b) {
+  return a.kind == b.kind && a.id == b.id && a.bits == b.bits;
+}
+
+/// The least `a - b` the comparisons of the path allow (`if (b > a) b = a`).
+std::optional<long long> leastDifference(const engine::Context& context, const Value& a,
+                                         const Value& b) {
+  if (sameValue(a, b))
+    return 0;
+  std::optional<long long> least;
+  for (const engine::Relation& r : context.state().relations) {
+    if (r.op != 0 && r.truth && sameValue(r.a, b) && sameValue(r.b, a))
+      least = std::max(least.value_or(0), r.op == 1 ? 1LL : 0LL); // b <(=) a
+    if (r.op != 0 && !r.truth && sameValue(r.a, a) && sameValue(r.b, b))
+      least = std::max(least.value_or(0), r.op == 2 ? 1LL : 0LL); // !(a <(=) b)
+  }
+  return least;
+}
+
 void tighten(Bounds& to, const Bounds& by) {
   if (by.lo)
     to.lo = to.lo ? std::max(*to.lo, *by.lo) : *by.lo;
@@ -60,6 +79,8 @@ std::optional<Bounds> derived(const engine::Context& context, const engine::SymI
     out = add(a, b);
   } else if (op == "-") {
     out = subtract(a, b);
+    if (const auto least = leastDifference(context, info.args[0], info.args[1]))
+      tighten(out, {least, std::nullopt});
   } else if (op == "*") {
     out = multiply(a, b);
   } else if (op == "/" && b.exact() && *b.lo > 0) {
@@ -95,26 +116,9 @@ Bounds bounds(const engine::Context& context, const Value& v, int depth) {
   if (facts && facts->lo == facts->hi)
     return {facts->lo, facts->lo};
 
-  const auto same = [&](const Value& x) { return x.isSym() && x.id == v.id; };
-  // `v < n` also narrows the range of v to the limit of n's type. That is no
-  // evidence: drop a side which a comparison with an unbounded value gave.
-  std::optional<midend::IntRange> proven = facts;
-  bool lowOpen = false, highOpen = false;
-  for (const engine::Relation& r : context.state().relations) {
-    if (!proven || r.op == 0 || same(r.a) == same(r.b))
-      continue;
-    const long long strict = (r.op == 1) == r.truth ? 1 : 0;
-    const Value& other = same(r.a) ? r.b : r.a;
-    const auto range = context.range(other);
-    const bool upper = same(r.a) == r.truth;
-    const Bounds known = bounds(context, other, depth + 2);
-    if (!range || (upper ? known.hi.has_value() : known.lo.has_value()))
-      continue;
-    if (upper && proven->hi == combine("-", range->hi, strict))
-      highOpen = true;
-    if (!upper && proven->lo == combine("+", range->lo, strict))
-      lowOpen = true;
-  }
+  // Sides which only reflect the limit of a type are no evidence (Facts).
+  const engine::Facts* open = context.facts(v);
+  const bool lowOpen = open && open->openLow, highOpen = open && open->openHigh;
 
   Bounds out;
   const auto from =
@@ -123,7 +127,10 @@ Bounds bounds(const engine::Context& context, const Value& v, int depth) {
     out = *from;
     if (info.type) { // outside the type: the operation wraps or overflows
       const auto type = midend::typeRange(*info.type);
-      if ((out.lo && *out.lo < type.lo) || (out.hi && *out.hi > type.hi))
+      const auto outside = [&](const std::optional<long long>& x) {
+        return x && (*x < type.lo || *x > type.hi);
+      };
+      if (outside(out.lo) || outside(out.hi))
         out = {};
     }
     // A condition can only tighten what the operands give.
@@ -140,6 +147,7 @@ Bounds bounds(const engine::Context& context, const Value& v, int depth) {
   }
 
   // Comparisons between two unknown values.
+  const auto same = [&](const Value& x) { return x.isSym() && x.id == v.id; };
   for (const engine::Relation& r : context.state().relations) {
     if (r.op == 0 || same(r.a) == same(r.b))
       continue;
@@ -161,10 +169,6 @@ long long pointeeSize(const ir::Node* expr) {
   const ir::Type* t = expr ? expr->type : nullptr;
   const ir::Type* to = !t ? nullptr : t->pointee ? t->pointee : t->elementType;
   return to ? to->sizeBytes : 0;
-}
-
-bool sameValue(const Value& a, const Value& b) {
-  return a.kind == b.kind && a.id == b.id && a.bits == b.bits;
 }
 
 /// `index <= size` is all the path knows: they may be equal.
@@ -209,10 +213,12 @@ void check(std::vector<Overrun>& out, const Target& target, const Bounds& start,
   }
   if (!target.capacity)
     return;
-  // The end of the access: the largest one the path gives.
+  // The end of the access: the largest one the path gives. The largest start
+  // and the largest length may exclude each other (`memcpy(p + n, q, 8 - n)`),
+  // so one is only combined with the other when that is a constant.
   std::optional<long long> end = combine("+", start.lo, length.lo);
-  for (const auto& e : {combine("+", start.hi, length.lo), combine("+", start.lo, length.hi),
-                        combine("+", start.hi, length.hi)}) {
+  for (const auto& e : {length.exact() ? combine("+", start.hi, length.lo) : std::nullopt,
+                        start.exact() ? combine("+", start.lo, length.hi) : std::nullopt}) {
     if (e && (!end || *e > *end))
       end = e;
   }
@@ -293,8 +299,14 @@ std::string textOf(const ir::Node* n) {
   switch (n->kind) {
   case K::Binary:
     return kid(0) + " " + n->opSpelling + " " + kid(1);
-  case K::Unary:
-    return n->opSpelling + kid(0);
+  case K::Unary: {
+    const bool step = n->opSpelling == "++" || n->opSpelling == "--";
+    const ir::Node* to = n->kids.empty() ? nullptr : n->kids.front();
+    while (to && !to->kids.empty() && to->kids.front()->loc.offset < to->loc.offset)
+      to = to->kids.front();
+    return step && to && n->loc.offset >= to->loc.offset ? kid(0) + n->opSpelling
+                                                         : n->opSpelling + kid(0);
+  }
   case K::ArraySubscript:
     return kid(0) + "[" + kid(1) + "]";
   case K::MemberRef:

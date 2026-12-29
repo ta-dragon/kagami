@@ -663,8 +663,7 @@ Outs Engine::evalUnary(State st, const ir::Node* n) {
     return out;
   }
   if (op == "++" || op == "--") {
-    const ir::Node* target = strip(kid);
-    const bool prefix = target && n->loc.offset < target->loc.offset;
+    const bool prefix = isPrefix(*n);
     for (PlaceOut& p : place(std::move(st), kid, true)) {
       const Value old = load(p.state, p.place, n);
       const ir::Type* type = typeOf(kid);

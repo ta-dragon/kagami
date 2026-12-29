@@ -28,6 +28,15 @@ const ir::Node* strip(const ir::Node* n) {
   return n;
 }
 
+bool isPrefix(const ir::Node& unary) {
+  // The leftmost token of the operand: `s->n` is located at `n`.
+  const ir::Node* first = unary.kids.empty() ? nullptr : unary.kids.front();
+  while (first && !first->kids.empty() && first->kids.front() &&
+         first->kids.front()->loc.offset < first->loc.offset)
+    first = first->kids.front();
+  return first && unary.loc.offset < first->loc.offset;
+}
+
 bool isPointerType(const ir::Type* t) { return t && t->isPointer; }
 
 bool isArrayType(const ir::Type* t) {
@@ -498,9 +507,9 @@ void Engine::collect(State& st, const std::set<int>* live) {
   st.reallocs.eraseIf([&](const auto& item) { return !syms.count(item.first); });
 
   const auto observable = [&](const auto& self, SymId s, int depth) -> bool {
-    if (syms.count(s))
-      return true;
     const SymInfo& info = u_.sym(s);
+    if (syms.count(s) || info.constant)
+      return true;
     if (!info.interned || info.args.empty() || depth > 6)
       return false;
     return std::all_of(info.args.begin(), info.args.end(),
@@ -582,7 +591,8 @@ class Describer {
       return;
     }
     key.put(1 + static_cast<std::uint64_t>(f->nullness));
-    key.put((f->range ? 1u : 0u) | (f->zeroAdmitted ? 2u : 0u) | (f->fromDeref ? 4u : 0u));
+    key.put((f->range ? 1u : 0u) | (f->zeroAdmitted ? 2u : 0u) | (f->fromDeref ? 4u : 0u) |
+            (f->openLow ? 8u : 0u) | (f->openHigh ? 16u : 0u));
     if (f->range) {
       key.put(static_cast<std::uint64_t>(f->range->lo));
       key.put(static_cast<std::uint64_t>(f->range->hi));

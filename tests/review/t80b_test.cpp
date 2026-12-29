@@ -192,3 +192,39 @@ KAGAMI_REVIEW_CASES(
     Case{"after_short_circuit", "c", CMP, true,
          "int f(int n){ int x=0; int *p; if(n > 0) p=&x; if(p != 0) return *p; return 0; }"},
     Case{"loop_condition", "c", CMP, true, "void f(void){ int *p; while(p == 0) break; }"});
+
+// Shapes found on zlib and cJSON.
+KAGAMI_REVIEW_CASES(
+    T80bEvidence,
+    Case{"below_unknown", "c", FWD "|" OVF "|" SHIFT, false,
+         "int f(int n,int m){ int a[4]={0}; if(m < n) return a[m] + (1 << m) + (m + 100); "
+         "return 0; }"},
+    Case{"above_unknown", "c", BWD "|" SHIFT, false,
+         "int f(int n,int m){ int a[4]={0}; if(m > n) return a[m] + (1 << m); return 0; }"},
+    Case{"unknown_after_loop_test", "c", FWD, false,
+         "int f(int n,int*c){ int a[16]={0}; int i; for(i=1;i<n;i++) if(c[i]) break; "
+         "return a[i]; }"},
+    Case{"postfix_on_member", "c", FWD, false,
+         "struct S{unsigned have;}; void f(struct S*s){ int a[4];\n"
+         "if(s->have == 3) a[s->have++]=0; }"},
+    Case{"postfix_on_member_then_past", "c", FWD, true,
+         "struct S{unsigned have;}; void f(struct S*s){ int a[4];\n"
+         "if(s->have == 3){ s->have++; a[s->have]=0; } }"},
+    Case{"bounded_by_sizeof", "c", FWD, false,
+         "extern int more(void);\nvoid f(void){ char b[64]; unsigned long long i;\n"
+         "for(i=0;(i < sizeof(b)-1) && more();i++){ switch(more()){ case 1: b[i]=1; break; } } "
+         "b[i]=0; }"},
+    Case{"offset_and_rest", "c", FWD, false,
+         LIBC "void f(const char*s,unsigned n){ char d[8]; if(n <= 8) memcpy(d+n,s,8-n); }"});
+
+KAGAMI_REVIEW_CASES(
+    T80bCorrelated,
+    Case{"capped_then_subtracted", "c", SHIFT, false,
+         "extern int v(void);\nint f(int bits){ int r=0; if(bits < 0 || bits > 16) return 0;\n"
+         "do { int put=16-v(); if(put > bits) put=bits; r|=(1 << put)-1; bits-=put; } "
+         "while(bits); return r; }"});
+
+// An overflowing operation is reported once, not again as a truncation.
+KAGAMI_REVIEW_CASES(T80bOverflowOnly,
+                    Case{"overflow_is_not_truncation", "c", TRUNC, false,
+                         "int f(int x){ if(x > 100000) return x * 100000; return x; }"});

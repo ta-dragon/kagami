@@ -214,6 +214,9 @@ struct Facts {
   std::optional<midend::IntRange> range;
   std::vector<long long> excluded;
   Nullness nullness = Nullness::Unknown;
+  /// A side of `range` that only reflects the limit of some type (`a < n` with
+  /// an unknown `n`): it prunes paths but is no evidence for a defect.
+  bool openLow = false, openHigh = false;
   bool zeroAdmitted = false; ///< a check left zero possible
   bool fromDeref = false;    ///< non-null only because it was dereferenced
 };
