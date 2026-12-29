@@ -1,0 +1,288 @@
+# Real projects: SecVulEval and LLM4Security (T-87)
+
+First measurement, 2026-12-30. Analyser: release build of `65b4fd8` (`src/` is
+unchanged up to the commit that adds this file). WSL Ubuntu 22.04, libclang 23.1,
+16 cores, shared with other work.
+
+## Result
+
+A case is one function that a fix changed. **Found** means a report of the CWE's
+family inside that function which the fixed function does not also have.
+**Strict** means such a report within 2 lines of a line the fix changes.
+
+| | SecVulEval tune | SecVulEval holdout | LLM4Security tune | LLM4Security holdout |
+|---|---|---|---|---|
+| cases | 387 | 418 | 18 | 11 |
+| found, strict | 5 (1.3%) | 0 | 1 (5.6%) | 1 (9.1%) |
+| found, in the function | 6 (1.6%) | 2 (0.5%) | 1 | 1 |
+| fixed functions with a report of the family | 15 (3.9%) | 5 (1.2%) | 0 | 0 |
+| FDR over judged reports | 83.9% | 100% | 0% | 0% |
+| cases with the same report before and after | 14 | 5 | 0 | 0 |
+| file parses without any error | 338 (87%) | 326 (78%) | 8 | 1 |
+| errors elsewhere in the file only | 42 | 75 | 9 | 8 |
+| errors inside the function | 3 | 9 | 0 | 2 |
+| analyser failed (vulnerable side) | 4 | 8 | 1 | 0 |
+
+"Parses" is that of the vulnerable revision. KAGAMI says nothing in a function
+with an error, and analyses the others of the same file.
+
+Run time: the 1,610 SecVulEval analyses (two per case) take 190–290 s with 4
+jobs; LLM4Security's 58 take 4–6 s. Peak memory of the run is below 200 MB.
+
+The "found" cases were matched by position and CWE family. Nobody has checked
+that each report describes the CVE's mechanism, so read them as an upper bound.
+
+SecVulEval tune by family (cases, strict, in function): buffer 279/3/4, null
+49/2/2, free 33/0/0, int 28/0/0, div 9/0/0, leak 2/0/0, uninit 2/0/0.
+
+## Analyser failures
+
+Both are segmentation faults, reproducible, and lose the whole translation unit:
+
+- unbounded recursion between `Engine::escape` and `Engine::escapeContents`
+  (stack overflow; seen with gdb in mujs `jsdtoa.c`, `js_strtod`, commit
+  `833b6f1672b4`);
+- mruby `src/class.c` (`mrb_class_real`, `faa4eaf6803b`, and others) and nDPI
+  files (holdout; not examined) also exit with SIGSEGV. Whether these have the
+  same cause was not checked.
+
+LLM4Security's `libsass` case is a `.hpp` template with no translation unit of its
+own; it counts as a failure above.
+
+## Why cases are missed (tune half only)
+
+### Over all 387 SecVulEval tune cases
+
+The engine's exploration limits cut **the vulnerable function itself in 161 cases
+(42%)**; 146 had other functions cut, 80 none. A cut function is analysed only in
+part. How many of the 161 would be found with higher limits is not known: that is
+the first thing worth measuring.
+
+### 68 missed cases read
+
+52 SecVulEval (one per project and commit, in hash order) and 16 LLM4Security.
+One main cause each, judged from the fix's diff; the list is at the end. The
+probes below were run to see what the analyser lacks.
+
+| cause: what the analyser lacks | cases |
+|---|---|
+| **untrusted length or index**: the size of a caller's buffer, or that a value read from input is unbounded (no taint, no buffer-size parameter) | 14 |
+| **nothing wrong locally**: a wrong constant, state or logic whose failure is elsewhere, or a contract only callers can break | 14 |
+| **field or other-object sizes**: an index or length bounded by a struct field or by the size of another object | 9 |
+| **project allocator or release wrapper** not known to allocate, free or return null (`xmalloc`, `av_realloc_array`, `sc_file_free`) | 7 |
+| **other effect of a callee**: frees, returns null, or changes state | 7 |
+| **library API not modelled**: `XFree`, `XCreateGC`, `CPU_ALLOC`, `sscanf` `%s`, `toupper`'s domain, `av_strtok` | 7 |
+| **integer overflow or truncation** of a value with no known range | 5 |
+| **loop or string reasoning**: pointer stride, NUL scan, symbolic bound, `strlen(s) - 1` | 4 |
+| no translation unit | 1 |
+
+Parse failure explains few misses: 3 errors inside the function and 4 failures of
+the analyser among the 387.
+
+### Probes
+
+Minimal functions, same build. Reported: use after `free` through a struct field;
+unchecked `malloc`; leak on an early return; null from a function of the same file;
+constant and loop-bound array overflow; a parameter index with a wrong guard;
+constant `memcpy` overflow.
+
+Not reported:
+
+```c
+XFree(h->image); return h->image->pitch;            /* unknown release function */
+char *p = xmalloc(4); if (c) return -1; free(p);    /* unknown allocator */
+may_free(h); return h->image->pitch;                /* callee frees, same file */
+if (i > h->image->pitch) return 0; return h->buf[i];/* field as bound */
+scanf("%zu", &n); p = malloc(n * 16);               /* input overflows */
+if (v[strlen(v) - 1] == ',')                        /* index -1 on "" */
+```
+
+The last two may be out of the enabled checkers' scope by design.
+
+### What this suggests
+
+In order of expected gain per effort, as a hypothesis to test:
+
+1. Fix the two crashes.
+2. Measure with higher limits; 42% of vulnerable functions are cut.
+3. Summaries for free / allocate / return-null effects, plus a user-extensible
+   list of allocator and release names (14 of 68).
+4. Models for more library APIs (7 of 68).
+5. Sizes of buffers given by parameters and fields, with taint (23 of 68). This
+   is the largest group and the hardest.
+
+About a fifth of the cases (14 of 68) show no local error at all, so a perfect
+function-level analyser would still miss them.
+
+## The subset
+
+`tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and
+`llm4security.jsonl` (29 cases, 19 projects): project, fix commit, file, function
+(or line), changed lines of the vulnerable revision, CWE, CVE. No source text.
+The split is by project and file.
+
+Choice (`select_realworld.py`): vulnerable SecVulEval functions with a fixed
+counterpart, a CWE of 476, 119–122, 125, 787, 415, 416, 401, 190, 369, 457 or
+908, in a C/C++ file of a project with a build recipe; at most 45 CVEs per
+project and 4 functions per CVE. LLM4Security: every non-kernel entry with a file
+and line. `fetch_realworld.py` then dropped what it could not fetch or locate.
+
+It is not a random sample: Linux, Chrome, Android, TensorFlow, php-src and others
+are absent, and results do not extend to them.
+
+### Left out
+
+- **SecVulEval**: Linux (1,204 CVEs in these families), Chrome, Android,
+  TensorFlow, php-src, hhvm and projects without a recipe. 11 candidates were
+  lost in fetching: 1 commit not available, 3 functions not located, 7 unchanged
+  by the fix.
+- **LLM4Security, kernel** (226 entries in `cwe_*_linux.json`, 167 in
+  `reposvul_vulnerabilities.json`, 26 in `vulnerabilities.json`; the lists
+  overlap). Probe: a 5.19 tree was fetched and `make allmodconfig prepare` ran
+  after unpacking `libelf-dev`, but the first file tried
+  (`pxa3xx-gcu.c`) belongs to an ARM-only driver and does not build for x86. It
+  needs a config per architecture and option and one prepared tree (1.6 GB) per
+  commit, over many kernel and compiler generations. Not attempted further.
+- **LLM4Security, non-kernel**: 3 of 32 locations (no function around the line in
+  FFmpeg `formats.c`; the fix does not change the function in ImageMagick
+  `effect.c` and optee_os `ree_fs_ta.c`).
+- **LLM4Security, `real_world/c_projects.json`**: whole-project scans (ImageMagick,
+  vim, gpac, bitlbee, Linux directories) with no list of defects, so there is
+  nothing to judge against.
+
+### Known weaknesses of the compile arguments
+
+One to three revisions of each project are configured and their generated headers
+are copied to the nearest revisions by date, so options may differ from a real
+build. Parts of krb5, FreeRDP and openssl still lack headers
+(`configure` or cmake fails or the layout moved). This lowers "parses" but only
+3 tune and 9 holdout vulnerable functions contain an error.
+
+## Commands
+
+No root is needed. The packages unpacked with `apt-get download` + `dpkg -x`:
+autoconf automake autotools-dev libtool m4 autoconf-archive pkg-config cmake
+cmake-data libarchive13 librhash0 libjsoncpp25 libuv1 flex bison libfl-dev
+libsigsegv2 gettext autopoint xsltproc, and the `-dev` packages of pcap (with
+libpcap0.8), pcsclite, zlib, bz2, lzma, xml2, ssl, ncurses, png, jpeg-turbo8,
+freetype, ev, pcre3, event, curl, sodium, mbedtls, c-ares, uuid, icu, x11, xt,
+xext.
+
+```bash
+W=~/kagami-bench/t87            # work directory; packages unpacked into $W/sys
+. tools/bench/realworld-env.sh $W/sys
+for s in secvuleval llm4security; do
+  python3 tools/bench/fetch_realworld.py tools/bench/truth/$s.jsonl \
+      --work $W --root $W/$s --sysroot $W/sys --jobs 4     # about 4 GB of clones
+  python3 tools/bench/kbench.py prepare $s --root $W/$s
+  python3 tools/bench/kbench.py run --root $W/$s --kagami <release>/bin/kagami \
+      --out $W/out/$s --batch 1 --jobs 4 --timeout 120
+  python3 tools/bench/kbench.py score --root $W/$s --out $W/out/$s
+done
+```
+
+`--batch 1` is required: a case and its fixed counterpart define the same symbols
+and must not share a snapshot.
+
+The candidate lists are remade on a machine with `pyarrow`:
+`python tools/bench/select_realworld.py secvuleval <parquet> out.jsonl`.
+
+## Cases read
+
+Tune half. `project/commit` and function.
+
+**untrusted length or index** (14)
+
+- `radare2/605785b65dd3/libr/anal/p/anal_cris.c:analop`
+- `htmldoc/f12b9666e582/htmldoc/image.cxx:image_load_bmp`
+- `radare2/c6d0076c9248/libr/bin/format/elf/elf.c:store_versioninfo_gnu_verneed`
+- `tcpdump/cc4a7391c616/print-l2tp.c:l2tp_accm_print`
+- `FFmpeg/a5d25faa3f4b/ffserver.c:http_receive_data`
+- `FreeRDP/cd1da25a8735/libfreerdp/codec/nsc.c:nsc_rle_decode`
+- `tcpdump/3b36ec4e713d/print-vqp.c:vqp_print`
+- `yara/83d799804648/libyara/re.c:yr_re_fast_exec`
+- `htmldoc/0ddab26a542c/htmldoc/ps-pdf.cxx:parse_table`
+- `tcpdump/9be4e0b5938b/print-802_15_4.c:ieee802_15_4_if_print`
+- `ImageMagick/a7bb158b7bed/MagickCore/profile.c:SyncExifProfile`
+- `tcpdump/a77ff09c4656/print-lldp.c:lldp_mgmt_addr_tlv_print`
+- `yara/992480c30f75/libyara/re.c:yr_re_fast_exec`
+- `tcpdump/1dcd10aceabb/print-isoclns.c:isoclns_print`
+
+**nothing wrong locally** (14)
+
+- `mujs/edb50ad66f76/jsobject.c:ToPropertyDescriptor`
+- `FFmpeg/2080bc337179/libavcodec/utils.c:avcodec_align_dimensions2`
+- `libtiff/739dcd28a061/libtiff/tif_dirwrite.c:TIFFWriteDirectorySec`
+- `vim/85b6747abc15/src/ex_getln.c:init_ccline`
+- `vim/f6d39c31d217/src/mbyte.c:latin_ptr2len`
+- `FFmpeg/6b5d3fb26fb4/libavcodec/webp.c:vp8_lossy_decode_frame`
+- `gpac/b1042c3eefca/src/media_tools/avilib.c:AVI_read_frame`
+- `FFmpeg/bab0716c7f47/libavformat/mxfdec.c:mxf_parse_structural_metadata`
+- `vim/96b9bf8f74af/src/ex_eval.c:ex_finally`
+- `FFmpeg/8bb11c3ca77b/libavcodec/jpeg2000dec.c:get_siz`
+- `leptonica/5ee24b398bb6/src/colorquant1.c:pixFewColorsOctcubeQuantMixed`
+- `yara/3119b232c9c4/libyara/re_lexer.c:read_escaped_char`
+- `optee_os/e2ec831cb07e/core/crypto/crypto.c:crypto_bignum_free`
+- `cJSON/cdc35ebf88c5/cJSON.c:cJSON_AddItemToObject@1793`
+
+**field or other-object sizes** (9)
+
+- `file/1859fdb4e67c/src/cdf.c:cdf_read_short_sector`
+- `FreeRDP/d1112c279bd1/libfreerdp/codec/nsc.c:nsc_decode`
+- `file/1aec04dbf8a2/src/cdf.c:cdf_read_short_sector_chain`
+- `FreeRDP/c0fd449ec087/libfreerdp/cache/glyph.c:glyph_cache_put`
+- `krb5/f0c094a1b745/src/lib/krb5/krb/bld_princ.c:build_principal_va`
+- `FreeRDP/9301bfe730c6/libfreerdp/core/rdp.c:rdp_read_flow_control_pdu`
+- `ImageMagick/3007531bfd32/coders/sun.c:*ReadSUNImage`
+- `ImageMagick6/5e409ae7a389/magick/statistic.c:AcquirePixelThreadSet`
+- `Bento4/f7ba0dca6228/Source/C++/Core/Ap4Sample.cpp:ReadData@147`
+
+**project allocator or release wrapper** (7)
+
+- `OpenSC/5835f0d4f6c0/src/pkcs15init/pkcs15-authentic.c:authentic_emu_update_tokeninfo`
+- `ImageMagick/875044bb78e5/MagickCore/morphology.c:ExpandMirrorKernelInfo@2337`
+- `binutils-gdb/0ebc886149c2/binutils/stabs.c:stab_demangle_v3_arg@5470`
+- `FFmpeg/c6e1966c1a1a/libavcodec/ass_split.c:ass_split_section@283`
+- `binutils-gdb/8a24927bc8db/binutils/stabs.c:parse_stab_struct_fields@2370`
+- `optee_os/fe45728c5a33/core/tee/tee_fs_rpc.c:tee_fs_rpc_opendir@379`
+- `binutils-gdb/0d02e70b197c/binutils/prdbg.c:pr_function_type@745`
+
+**other effect of a callee** (7)
+
+- `FreeRDP/7d58aac24fe2/libfreerdp/core/rdp.c:rdp_decrypt`
+- `radare2/18d1d064bf59/libr/bin/format/ne/ne.c:r_bin_ne_get_symbols`
+- `vim/b62dc5e7825b/src/buffer.c:buflist_findpat`
+- `libmobi/c0699c8693c4/tools/common.c:print_summary`
+- `coturn/13082beae8e8/src/server/ns_turn_server.c:write_to_peerchannel@4138`
+- `shadowsocks-libev/32f52dabf99b/src/server.c:remote_recv_cb@1214`
+- `coturn/2edc14a19388/src/server/ns_turn_server.c:write_client_connection@4297`
+
+**library API not modelled** (7)
+
+- `neomutt/6296f7153f0c/newsrc.c:nntp_add_group`
+- `ImageMagick/07eebcd72f45/MagickCore/locale.c:LocaleUppercase`
+- `vim/a63ad78ed31e/src/gui_x11.c:gui_x11_create_blank_mouse`
+- `FFmpeg/0c4137bcb742/libavfilter/af_afftfilt.c:config_input@174`
+- `SDL-1.2/d7e00208738a/src/video/x11/SDL_x11yuv.c:X11_CreateYUVOverlay@377`
+- `hwloc/ac1f8db9a079/hwloc/topology-linux.c:hwloc_linux_set_tid_cpubind@880`
+- `vim/a63ad78ed31e/src/gui_x11.c:gui_x11_create_blank_mouse@2234`
+
+**integer overflow or truncation** (5)
+
+- `WavPack/6f8bb34c2993/cli/wave64.c:ParseWave64HeaderConfig`
+- `vim/9198c1f2b1dd/src/ex_getln.c:get_list_range`
+- `FFmpeg/2b46ebdbff1d/libavformat/asfdec_o.c:parse_video_info`
+- `libvncserver/a6788d1da719/libvncserver/scale.c:rfbScaledScreenUpdateRect`
+- `libtiff/4bb584a35f87/libtiff/tif_getimage.c:gtStripSeparate`
+
+**loop or string reasoning** (4)
+
+- `FFmpeg/c42a1388a6d1/libavformat/rtpdec_h264.c:sdp_parse_fmtp_config_h264`
+- `libtiff/83a4b92815ea/libtiff/tif_pixarlog.c:horizontalDifference8`
+- `cJSON/94df772485c9/cJSON.c:parse_string`
+- `radare2/1f37c04f2a76/libr/bin/p/bin_elf.c:process_constructors`
+
+**no translation unit** (1)
+
+- `libsass/0537dd2c55fe/src/permutate.hpp:permutate@27`
+
