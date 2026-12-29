@@ -52,8 +52,14 @@ python3 tools/bench/kbench.py score --root ~/kagami-bench/castle --out ~/kagami-
   the reports on cJSON and zlib. `kbench.py score --list N --filter CWE416` lists
   missed cases and wrong reports of the tune half; `run --filter CWE416 --split tune`
   analyses only those.
+- Benchmark runs of all checkouts share one lock and use `BENCH_JOBS` (10) each, so
+  they queue instead of slowing each other down. The default Juliet sample is 4,000
+  cases; use `SAMPLE=12000` once, for the final before/after numbers. Results of the
+  same sources are reused, so the baseline needs no run of its own.
 - Tests go to `tests/bench/t<task>_test.cpp`, with self-written code: for every new
   detection one test that it is reported and one that the corrected code is silent.
+- CI checks the format: run `clang-format -i` (23.1, `C:\Program Files\LLVM\bin`) on
+  the changed C++ files before a commit.
 - Everything of the acceptance values stays: all existing tests, the seed corpus at
   100% / 0%, the evaluation corpus not worse.
 - A checker must name what it knows. If the evidence is only "could be", it is not
@@ -69,6 +75,7 @@ python3 tools/bench/kbench.py score --root ~/kagami-bench/castle --out ~/kagami-
 | Juliet, 12,000 of 64,098 cases | 8.5% (496/5843) | 1.8% (105/5843) | 7.3% (447/6157) | 1.5% (95/6157) |
 | SecVulEval, 805 functions (`65b4fd8`) | 1.3% (5/387) | 3.9% (15/387) | 0.0% (0/418) | 1.2% (5/418) |
 | LLM4Security, 29 functions (`65b4fd8`) | 5.6% (1/18) | 0.0% (0/18) | 9.1% (1/11) | 0.0% (0/11) |
+| SV-COMP 2026, 2,000 of 8,123 cases per half ([details](bench/svcomp.md)) | 6.6% (40/604) | 4.2% (59/1396) | 14.6% (78/533) | 5.7% (83/1467) |
 
 The denominators hold all CWEs of the suites, also those without a checker.
 cJSON: 1 report; zlib: 127 (57 UNUSED_FUNCTION, 35 UNUSED_VARIABLE, 28 DEAD_CODE,

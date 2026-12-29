@@ -2,7 +2,10 @@
 # Build a checkout on Linux, test it and score the benchmarks.
 #   dev.sh <checkout> <name> [build] [test] [bench] [real]   (default: build test bench)
 # The suites live in $KAGAMI_BENCH (default ~/kagami-bench); copies, builds and
-# results go to $KAGAMI_BENCH/dev/<name>. JOBS (default 4) bounds the parallelism.
+# results go to $KAGAMI_BENCH/dev/<name>. JOBS (default 4) bounds the parallelism
+# of build and test. Benchmarks of all checkouts run one after the other, each
+# with BENCH_JOBS (default 10), and results of the same sources are reused.
+# SAMPLE: number of Juliet cases (default 4000, about a minute; 12000 for the record).
 set -euo pipefail
 src=$(realpath "$1"); name=$2; shift 2
 steps=("$@"); [ ${#steps[@]} -gt 0 ] || steps=(build test bench)
@@ -23,11 +26,16 @@ files() { # git ls-files; the .git file of a Windows worktree holds a C:/ path
   fi
 }
 copy() { # tracked and new files only, unchanged ones keep their time stamp
-  files |
-    rsync -a --checksum --no-times --from0 --files-from=- --ignore-missing-args "$src/" "$tree/"
-  # files removed from the checkout
-  (cd "$tree" && find src tests tools -type f -print0) | while IFS= read -r -d '' f; do
-    [ -e "$src/$f" ] || rm -f "$tree/$f"; done
+  # Read the checkout once, in parallel: it may be on a slow Windows mount,
+  # where comparing the files in place takes a minute.
+  local stage=$dir/stage top
+  rm -rf "$stage"; mkdir -p "$stage"
+  (cd "$src" && files | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done |
+    xargs -0 -n 100 -P 8 cp --parents -t "$stage")
+  rsync -a --checksum --no-times "$stage/" "$tree/"
+  for top in src tests tools; do # drop files removed from the checkout
+    rsync -a --checksum --no-times --delete "$stage/$top/" "$tree/$top/"; done
+  rm -rf "$stage"
 }
 for step in "${steps[@]}"; do
   case $step in
@@ -40,15 +48,31 @@ for step in "${steps[@]}"; do
       TMPDIR=$dir/tmp ctest --test-dir "$build" -E sqlite -j "$jobs" --output-on-failure > "$dir/test.log" || true
       grep -E 'tests passed|\(Failed\)|\(Timeout\)|SEGFAULT' "$dir/test.log" ;;
     bench)
-      inc=$bench/sysroot/usr/include
+      inc=$bench/sysroot/usr/include; sample=${SAMPLE:-4000}
+      key=$(cd "$tree" && { echo "$sample"; find src cmake CMakeLists.txt tools/bench/kbench.py tools/bench/suites.py \
+        -type f -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -c1-16)
+      cache=$bench/dev/cache/$key
+      exec 9> "$bench/dev/bench.lock"
+      flock -n 9 || { echo "waiting for another benchmark run"; flock 9; }
+      if [ -f "$cache/done" ]; then
+        echo "same sources were scored before: $cache"
+        for suite in castle juliet; do
+          mkdir -p "$dir/$suite"; cp "$cache/$suite.jsonl" "$dir/$suite/results.jsonl"; done
+      fi
       for suite in castle juliet; do
         extra=(); [ $suite = castle ] && extra=("--arg=-isystem" "--arg=$inc" "--arg=-isystem" "--arg=$inc/x86_64-linux-gnu")
-        [ $suite = juliet ] && extra=(--sample "${SAMPLE:-12000}")
-        python3 "$tree/tools/bench/kbench.py" run --root "$bench/$suite" --kagami "$build/bin/kagami" \
-          --out "$dir/$suite" --jobs "$jobs" "${extra[@]}"
+        [ $suite = juliet ] && extra=(--sample "$sample")
+        [ -f "$cache/done" ] || python3 "$tree/tools/bench/kbench.py" run --root "$bench/$suite" --kagami "$build/bin/kagami" \
+          --out "$dir/$suite" --jobs "${BENCH_JOBS:-10}" "${extra[@]}"
         python3 "$tree/tools/bench/kbench.py" score --root "$bench/$suite" --out "$dir/$suite" > "$dir/$suite.txt"
         grep -E '^\[|^TOTAL' "$dir/$suite.txt"
-      done ;;
+      done
+      if [ ! -f "$cache/done" ]; then
+        mkdir -p "$cache"
+        for suite in castle juliet; do cp "$dir/$suite/results.jsonl" "$cache/$suite.jsonl"; done
+        touch "$cache/done"
+      fi
+      exec 9>&- ;;
     real) # number of reports per checker on real code
       for p in cJSON zlib; do
         [ -d "$bench/real/$p" ] || { echo "no $bench/real/$p"; continue; }
