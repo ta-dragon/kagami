@@ -102,6 +102,12 @@ if(KAGAMI_HAVE_LIBCLANG)
 endif()
 
 add_executable(kagami kagami/cli/main.cpp)
+# Without the .exe suffix the program would collide with the directory that holds
+# the generated headers (src/kagami in the build tree).
+if(NOT WIN32)
+  set_target_properties(kagami PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+endif()
 target_link_libraries(kagami PRIVATE kagami_core)
 if(WIN32)
   target_link_libraries(kagami PRIVATE dbghelp)
