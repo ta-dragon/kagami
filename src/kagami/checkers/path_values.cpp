@@ -403,20 +403,22 @@ std::vector<Overrun> overruns(const engine::Context& context, const engine::Inde
 
   Overrun what;
   what.node = event.node;
-  what.buffer = textOf(base);
-  what.index = textOf(index);
-  what.decls = declsOf(n);
-  const std::string subject = "index '" + what.index + "' of buffer '" + what.buffer + "'";
+  const auto describe = [&](Overrun& o) {
+    o.buffer = textOf(base);
+    o.index = textOf(index);
+    o.decls = declsOf(n);
+    return "index '" + o.index + "' of buffer '" + o.buffer + "'";
+  };
   if (target->count && mayEqual(context, event.index, *target->count)) {
     what.kind = Overrun::Kind::Equal;
-    what.detail = subject + " may equal the number of elements allocated";
+    what.detail = describe(what) + " may equal the number of elements allocated";
     out.push_back(what);
     return out;
   }
   const Bounds i = boundsOf(context, event.index);
   if (target->count && sameValue(event.index, *target->count)) {
     what.kind = Overrun::Kind::After;
-    what.detail = subject + " equals the number of elements (past the end)";
+    what.detail = describe(what) + " equals the number of elements (past the end)";
     out.push_back(what);
     return out;
   }
@@ -428,8 +430,9 @@ std::vector<Overrun> overruns(const engine::Context& context, const engine::Inde
   if (designates && object.capacity)
     ++*object.capacity;
   // The bounds of the index are in elements; say so in the note.
-  check(out, object, start, {length, length}, what, subject);
+  check(out, object, start, {length, length}, what, {});
   for (Overrun& o : out) {
+    const std::string subject = describe(o);
     o.detail =
         subject + (o.kind == Overrun::Kind::Before ? " can go negative: reaches " : " can reach ");
     const auto reach =
