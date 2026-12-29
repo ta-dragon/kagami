@@ -61,3 +61,39 @@ TEST(T84, ArraysOfIncompleteRecordsDoNotCrash) {
                         t.path("r.json") + "\"");
   EXPECT_TRUE(r.code == 0 || r.code == 1) << r.code << r.out;
 }
+
+// js_strtod of mujs: a union copied over itself made the engine recurse for ever.
+TEST(T84, RecordsHoldingTheirOwnCopyDoNotCrash) {
+  TempDir t;
+  t.write("a.c", "struct N { struct N *next; int v; };\nstruct P { struct N a, b; };\n"
+                 "typedef union { double d; unsigned w[2]; } U;\nvoid use(void *);\n"
+                 "void f(int n) {\n  struct P p; struct N *q = &p.a; U u, w;\n"
+                 "  p.b = p.a; p.a = p.b; p.a.next = q; p.b = *q; *q = p.b;\n"
+                 "  while (n--) { u = w; w = u; u = u; p.a = p.a; p.a = *p.a.next; }\n"
+                 "  use(&p); use(&u); use(&w);\n}\n");
+  const auto r =
+      runCli("analyze \"" + t.root.string() + "\" --no-store --out \"" + t.path("r.json") + "\"");
+  EXPECT_TRUE(r.code == 0 || r.code == 1) << r.code << r.out;
+}
+
+// Expressions share their operands (x + x), so a walk that follows every use
+// takes time exponential in the number of doublings.
+TEST(T84, RepeatedDoublingIsAnalyzedInTime) {
+  TempDir t;
+  std::string chain = "int x, n;\nvoid grow(void) { while (x < n) x = x + x; }\n"
+                      "unsigned p, q;\nvoid sq(void) { while (p < q) p = p * p + p; }\n"
+                      "int narrowed(int y0, int z) {\n  if (z < 1 || z > 9000) return 0;\n"
+                      "  if (y0 < 1 || y0 > 2) return 0;\n";
+  for (int i = 1; i <= 28; ++i) {
+    const std::string y = "y" + std::to_string(i), from = "y" + std::to_string(i - 1);
+    chain += "  int " + y + " = " + from + " + " + from + "; if (" + y + " < " +
+             std::to_string(1LL << i) + " || " + y + " > " + std::to_string(1LL << (i + 1)) +
+             ") return 0;\n";
+  }
+  t.write("a.c", chain + "  if (y28 < z) return 7;\n  return 1;\n}\n");
+  const auto start = std::chrono::steady_clock::now();
+  const auto r =
+      runCli("analyze \"" + t.root.string() + "\" --no-store --out \"" + t.path("r.json") + "\"");
+  EXPECT_TRUE(r.code == 0 || r.code == 1) << r.code << r.out;
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30));
+}
