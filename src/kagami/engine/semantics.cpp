@@ -386,6 +386,14 @@ std::optional<bool> Engine::decideTruth(const State& st, const Value& v, int dep
   if (n != Nullness::Unknown)
     return n == Nullness::NonNull;
   const SymInfo& info = u_.sym(v.id);
+  // A product computed before the path learned that a factor is 0.
+  if (info.args.size() == 2 && (info.op == "*" || info.op == "&")) {
+    for (const Value& factor : info.args) {
+      const auto r = knownRange(st, factor);
+      if (r && r->lo == 0 && r->hi == 0)
+        return false;
+    }
+  }
   if (depth < 4 && info.args.size() == 1 && info.op == "!") {
     if (auto inner = decideTruth(st, info.args[0], depth + 1))
       return !*inner;
