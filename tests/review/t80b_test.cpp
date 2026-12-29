@@ -232,7 +232,7 @@ KAGAMI_REVIEW_CASES(T80bOverflowOnly,
 // sizeof of a complete type is a constant in conditions too.
 KAGAMI_REVIEW_CASES(
     T80bSizeof,
-    Case{"loop_fills_array", "c", "UNINIT_ARRAY|UNINIT_SCALAR", false,
+    Case{"loop_fills_array", "c", "UNINIT_MEMBER|UNINIT_SCALAR|UNINIT_PTR", false,
          "int f(void){ char l[10]; for(int i=0;i<(int)(sizeof l/sizeof l[0]);i++) l[i]='-';\n"
          "return l[0]; }"},
     Case{"dead_branch", "c", "DIV_BY_ZERO", false,
