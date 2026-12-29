@@ -148,7 +148,11 @@ TEST(R04Macro, IntegerValuesComeFromClang) {
   EXPECT_EQ(p.value("oct"), 15);
   EXPECT_EQ(p.value("plain"), 16);
   EXPECT_EQ(p.value("line"), 8);
+#ifdef _WIN32
   EXPECT_EQ(p.text("m"), "2147483647");
+#else
+  EXPECT_EQ(p.text("m"), ""); // INT_MAX is __INT_MAX__, spelled in no file
+#endif
   EXPECT_EQ(p.text("n"), "10");
   EXPECT_EQ(p.text("nest"), "10");
   EXPECT_EQ(p.text("arg"), "7");
