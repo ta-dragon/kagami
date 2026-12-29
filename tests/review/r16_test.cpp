@@ -183,3 +183,102 @@ TEST(R16, NonAsciiProjectPathKeepsIdentity) {
   }
   EXPECT_EQ(seen[0], seen[1]);
 }
+
+// ---- T-76a: which function a defect belongs to ------------------------------
+
+namespace {
+/// A function body with one division by zero.
+const std::string kBody = "{ int d=0; int x=1/d; return x; }\n";
+
+void expectDistinct(const std::string& src, size_t n) {
+  const auto v = divFps(src, "cpp");
+  ASSERT_EQ(v.size(), n) << src;
+  // Occurrence indexes are assigned later; fingerprintOf ignores them, so
+  // equal values here mean the functions are not told apart.
+  EXPECT_EQ(distinct(v), n) << src;
+}
+} // namespace
+
+TEST(R16, OutOfLineMembersCarryTheirClass) {
+  expectDistinct("struct A{ int f(); }; struct B{ int f(); };\n"
+                 "int A::f()" +
+                     kBody + "int B::f()" + kBody,
+                 2);
+  expectDistinct("namespace n { struct O{ struct I{ int f(); }; }; }\n"
+                 "struct O{ struct I{ int f(); }; };\n"
+                 "int n::O::I::f()" +
+                     kBody + "int O::I::f()" + kBody,
+                 2);
+}
+
+TEST(R16, InlineAndOutOfLineDefinitionsAgree) {
+  const std::string inl = "namespace n { struct A{ int f(int v)" + kBody + "}; }\n";
+  const std::string out = "namespace n { struct A{ int f(int); }; }\n"
+                          "int n::A::f(const int v)" +
+                          kBody;
+  EXPECT_EQ(divFps(inl, "cpp"), divFps(out, "cpp"));
+  const std::string tinl = "template<class T> struct X{ int f(T)" + kBody + "};\n";
+  const std::string tout = "template<class T> struct X{ int f(T); };\n"
+                           "template<class U> int X<U>::f(U)" +
+                           kBody;
+  EXPECT_EQ(divFps(tinl, "cpp"), divFps(tout, "cpp"));
+}
+
+TEST(R16, TemplateArgumentsAndOverloadsDiffer) {
+  expectDistinct("template<class T> int f()" + kBody + "template<> int f<int>()" + kBody +
+                     "template<> int f<long>()" + kBody,
+                 3);
+  expectDistinct("template<int N> int f()" + kBody + "template<> int f<1>()" + kBody +
+                     "template<> int f<2>()" + kBody,
+                 3);
+  expectDistinct("template<class T> int f(T)" + kBody + "template<class T> int f(T*)" + kBody, 2);
+  expectDistinct("template<class T> int f()" + kBody + "template<int N> int f()" + kBody, 2);
+  expectDistinct("struct S{ int f() const" + kBody + "int f()" + kBody + "};\n", 2);
+}
+
+TEST(R16, ClassTemplateSpecializationMembersDiffer) {
+  expectDistinct("template<class T> struct X{ int f()" + kBody + "};\n" +
+                     "template<> struct X<int>{ int f()" + kBody + "};\n" +
+                     "template<> struct X<long>{ int f()" + kBody + "};\n" +
+                     "template<class T> struct X<T*>{ int f()" + kBody + "};\n",
+                 4);
+  expectDistinct("template<class T> struct Y{ int f(); };\n"
+                 "template<> int Y<int>::f()" +
+                     kBody + "template<> int Y<long>::f()" + kBody,
+                 2);
+}
+
+TEST(R16, LocalClassMembersDiffer) {
+  const auto v = divFps("void g(){ struct L{ int f()" + kBody + "}; }\n" +
+                            "void h(){ struct L{ int f()" + kBody + "}; }\n",
+                        "cpp");
+  // Each defect is also reported under the enclosing function.
+  ASSERT_GE(v.size(), 2u);
+  EXPECT_EQ(distinct(v), v.size());
+}
+
+TEST(R16, IdentityDoesNotDependOnPositions) {
+  const std::string code = "namespace { struct A{ int f(); }; }\n"
+                           "int A::f()" +
+                           kBody + "struct { int g()" + kBody +
+                           "} anon;\n"
+                           "int h(){ auto l = []" +
+                           kBody +
+                           "; return l(); }\n"
+                           "template<class F> int call(F)" +
+                           kBody +
+                           "auto lam = []{ return 0; };\n"
+                           "template<> int call<decltype(lam)>(decltype(lam))" +
+                           kBody + "int (*p)() = []() -> int " + kBody.substr(0, kBody.size() - 1) +
+                           ";\n";
+  const auto a = divFps(code, "cpp");
+  ASSERT_GE(a.size(), 5u);
+  EXPECT_EQ(a, divFps("\n\n// moved\nint unrelated;\n\n" + code, "cpp"));
+}
+
+TEST(R16, LineMacroDoesNotEnterTheFingerprint) {
+  const std::string code = "int g(int, int);\n"
+                           "#define LOG(v) g((v), __LINE__)\n"
+                           "int f(void){ int d=0; return LOG(1/d) + g(__LINE__, 1/d); }\n";
+  EXPECT_EQ(divFps(code), divFps("\n\n\n" + code));
+}

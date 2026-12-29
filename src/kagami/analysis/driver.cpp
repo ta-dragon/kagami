@@ -39,32 +39,6 @@ std::string withoutPositions(const std::string& s) {
   return s.find(" at ") == std::string::npos ? s : std::regex_replace(s, pattern, "($1)");
 }
 
-/// Qualified name + function type + parameter types for every function node.
-void collectSignatures(const ir::Node& n, const std::string& scope,
-                       std::map<const ir::Node*, std::string>& out) {
-  if (n.kind == ir::Node::Kind::Function) {
-    std::string sig = scope + n.name + "|" + ir::typeToString(n.type) + "|";
-    for (const ir::Node* k : n.kids) {
-      if (k && k->kind == ir::Node::Kind::ParmVar)
-        sig += ir::typeToString(k->type) + ",";
-    }
-    out[&n] = withoutPositions(sig);
-    // Lambda bodies are functions of their own, nested in this one.
-    for (const ir::Node* inner : ir::walkPreorder(const_cast<ir::Node*>(&n))) {
-      if (inner->lambdaFn && inner->lambdaFn != &n)
-        out.emplace(inner->lambdaFn, out[&n] + "::(lambda)");
-    }
-    return;
-  }
-  std::string inner = scope;
-  if (n.kind == ir::Node::Kind::Namespace || n.kind == ir::Node::Kind::Record)
-    inner += (n.name.empty() ? std::string("(anonymous)") : withoutPositions(n.name)) + "::";
-  for (const ir::Node* k : n.kids) {
-    if (k)
-      collectSignatures(*k, inner, out);
-  }
-}
-
 bool isWrapper(const ir::Node& n) {
   return (n.kind == ir::Node::Kind::ParenExpr || n.kind == ir::Node::Kind::Unexposed) &&
          n.kids.size() == 1 && n.kids.front();
@@ -82,11 +56,12 @@ void renderExpr(const ir::Node& n, std::string& out) {
     out += " " + withoutPositions(n.name);
   if (!n.opSpelling.empty())
     out += " " + n.opSpelling;
-  if (n.intValue)
+  // A literal is identified by its value, so `10` and a macro for it agree.
+  if (n.intValue && !n.isLineNumber)
     out += " " + std::to_string(*n.intValue);
   if (n.floatValue)
     out += " " + std::to_string(*n.floatValue);
-  if (!n.stringValue.empty())
+  if (!n.stringValue.empty() && !n.intValue && !n.floatValue)
     out += " " + std::to_string(n.stringValue.size()) + ":" + n.stringValue;
   if (n.kind == ir::Node::Kind::Cast && n.type)
     out += " " + withoutPositions(ir::typeToString(n.type));
@@ -103,8 +78,10 @@ std::string renderSink(const ir::Node& n) {
   std::string out;
   switch (n.kind) {
   case K::Function:
-  case K::Var:
-    return std::string("(") + n.kindName() + " " + n.name + ")";
+  case K::Var: {
+    const bool lambda = n.name.rfind("lambda@", 0) == 0; // the name holds its position
+    return std::string("(") + n.kindName() + " " + (lambda ? "(lambda)" : n.name) + ")";
+  }
   case K::Compound:
   case K::If:
   case K::While:
@@ -224,17 +201,13 @@ class Anchorer {
 
   void anchor(Defect& d) {
     if (!d.sinkAnchor.empty())
-      return;                  // the checker supplied anchor and causal events itself
-    if (signatures_.empty()) { // only when there is something to anchor
-      if (root_.empty())
-        root_ = core::fromFsPath(core::toFsPath(core::absolutePath(tu_.file)).parent_path());
-      if (tu_.root)
-        collectSignatures(*tu_.root, "", signatures_);
-    }
+      return; // the checker supplied anchor and causal events itself
+    if (root_.empty())
+      root_ = core::fromFsPath(core::toFsPath(core::absolutePath(tu_.file)).parent_path());
     const ir::Node* fn = enclosing(d);
-    const auto sig = signatures_.find(fn);
     if (d.functionSignature.empty())
-      d.functionSignature = sig != signatures_.end() ? sig->second : d.function;
+      d.functionSignature =
+          fn && !fn->identity.empty() ? withoutPositions(fn->identity) : d.function;
     if (d.definitionFile.empty())
       d.definitionFile = relativeToRoot(fn ? fn->loc.file : d.location.file, root_);
 
@@ -284,7 +257,6 @@ class Anchorer {
   const ir::TranslationUnit& tu_;
   const std::vector<ir::Node*>& fns_;
   std::string root_;
-  std::map<const ir::Node*, std::string> signatures_;
 };
 
 /// T-81: drop system-header findings and note where a macro was spelled.

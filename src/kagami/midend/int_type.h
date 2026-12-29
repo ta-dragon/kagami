@@ -34,9 +34,7 @@ struct IntType {
 std::optional<IntType> intTypeOf(const ir::Type* type);
 std::optional<IntType> intTypeOf(const ir::Node& node);
 
-/// Value of an IntegerLiteral node, or nullopt when its source text is not
-/// that number: the frontend reads macro-expanded literals from unrelated
-/// tokens (often as 0 or 1).
+/// Value of an IntegerLiteral node as clang evaluated it, or nullopt.
 std::optional<long long> literalValue(const ir::Node& literal);
 
 /// Integer promotion.
