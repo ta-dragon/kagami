@@ -188,10 +188,12 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-77 | R13,R24: 整数の幅・値域と executor の修正 | `tests/review/r13_test.cpp`、`tests/review/r24_test.cpp` | — | [x] |
 | T-78 | R06: 独立コーパスと指標の是正 | `tests/review/r06_test.cpp` | — | [x] |
 | T-78a | R06 の残り: 作成者と別の確認者によるラベルの独立確認(元のラベルを見ずに判定して突き合わせ、`reviewer` を記録) | `CorpusEval.*` | T-78 | [x] |
-| T-78b | R06 の残り: checker 移行後に評価用を測り直し、P1 の目標(Recall 75% 以上、FDR 20% 以下)を判定 | `docs/impl/corpus-eval-baseline.md` | T-78a,T-80 | [ ] |
+| T-78b | R06 の残り: checker 移行後に評価用を測り直し、P1 の目標(Recall 75% 以上、FDR 20% 以下)を判定 | `docs/impl/corpus-eval-baseline.md` | T-78a,T-80,T-80a,T-80b | [ ] |
 | T-79 | R02,R10: 共通の経路別エンジン | `tests/review/r02_test.cpp`、`tests/review/r10_test.cpp` | T-73,T-74,T-77 | [x] |
 | T-79a | T-79 の残り: 探索が上限で打ち切られた関数の情報を DB に保存し、`report` でも表示する | `tests/review/r01_test.cpp` | T-79,T-83 | [ ] |
-| T-80 | R07,R08,R09,R11: checker の移行(型・所有権・NULL・未初期化) | `tests/review/r07_test.cpp`、`tests/review/r08_test.cpp`、`tests/review/r09_test.cpp`、`tests/review/r11_test.cpp` | T-79 | [ ] |
+| T-80 | R07,R08,R09: NULL_RETURNS・NULL_ARITH・RESOURCE_LEAK を共通エンジンへ移す。解析が不完全な TU では「常に真/偽」を報告しない | `tests/review/r07_test.cpp`、`tests/review/r08_test.cpp`、`tests/review/r09_test.cpp` | T-79 | [ ] |
+| T-80a | R11: UNINIT_SCALAR・UNINIT_MEMBER・UNINIT_PTR を共通エンジンへ移す | `tests/review/r11_test.cpp` | T-79 | [ ] |
+| T-80b | R10 の残り: 整数系・バッファ系・COMPARE_BEFORE_ASSIGN を共通エンジンへ移し、名前をキーにした状態をなくす | `tests/review/r10_test.cpp` | T-79 | [ ] |
 | T-81 | R15: システムヘッダ・重複・位置 | `tests/review/r15_test.cpp` | T-74,T-75 | [x] |
 | T-82 | R22: ビルド情報の取り込み | `tests/review/r22_test.cpp` | T-75,T-76 | [x] |
 | T-83 | R01: analyze 結果の保存と E2E(R05 の残り: TU の状態を保存し、失敗 TU の既存 defect を fixed にしない) | `tests/review/r01_test.cpp` | T-75,T-76 | [x] |
