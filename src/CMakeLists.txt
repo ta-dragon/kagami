@@ -55,7 +55,10 @@ add_library(kagami_core STATIC
   kagami/checkers/ast_checker.cpp
   kagami/checkers/div_by_zero.cpp
   kagami/checkers/deref_after_null.cpp
+  kagami/checkers/delete_mismatch.cpp
   kagami/checkers/double_free.cpp
+  kagami/checkers/invalid_free.cpp
+  kagami/checkers/realloc_misuse.cpp
   kagami/checkers/forward_buffer_overflow.cpp
   kagami/checkers/backward_buffer_overflow.cpp
   kagami/checkers/compare_before_assign.cpp

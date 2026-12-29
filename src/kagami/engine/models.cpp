@@ -28,19 +28,27 @@ std::map<std::string, FunctionModel> buildModels() {
   for (const char* n : {"malloc", "calloc", "aligned_alloc", "strdup", "_strdup", "strndup"})
     m[n] = allocator(Family::Malloc);
   m["strdup"].readsArguments = m["_strdup"].readsArguments = m["strndup"].readsArguments = true;
-  for (const char* n : {"fopen", "fdopen", "tmpfile", "popen", "_popen", "opendir"})
+  for (const char* n : {"fopen", "fdopen", "tmpfile"})
     m[n] = allocator(Family::File);
-  for (const char* n : {"open", "_open"}) {
-    m[n] = allocator(Family::File);
+  for (const char* n : {"popen", "_popen"})
+    m[n] = allocator(Family::Pipe);
+  m["opendir"] = allocator(Family::Directory);
+  m["mmap"] = allocator(Family::Mapping);
+  for (const char* n : {"alloca", "__builtin_alloca", "_alloca"})
+    m[n] = allocator(Family::Stack);
+  for (const char* n : {"open", "_open", "openat", "creat", "socket", "accept", "accept4", "dup"}) {
+    m[n] = allocator(Family::Descriptor);
     m[n].handle = true;
   }
   for (const char* n : {"close", "_close"}) {
-    m[n] = releaser(Family::File);
+    m[n] = releaser(Family::Descriptor);
     m[n].handle = true;
   }
   m["free"] = releaser(Family::Malloc);
-  for (const char* n : {"fclose", "pclose", "_pclose", "closedir"})
-    m[n] = releaser(Family::File);
+  m["fclose"] = releaser(Family::File);
+  m["pclose"] = m["_pclose"] = releaser(Family::Pipe);
+  m["closedir"] = releaser(Family::Directory);
+  m["munmap"] = releaser(Family::Mapping);
   m["realloc"].reallocates = true;
   m["realloc"].keepsArguments = false;
 
@@ -75,6 +83,26 @@ std::map<std::string, FunctionModel> buildModels() {
                         "read", "recv", "strtol", "strtoul", "strtod"})
     m[n].keepsArguments = false;
   m["fgets"].returnsFirst = true;
+
+  // Descriptors are used, not kept: passing one on does not hand it over.
+  for (const char* n : {"bind", "listen", "connect", "setsockopt", "getsockopt", "shutdown",
+                        "sendto", "recvfrom", "lseek", "fstat", "fsync", "ftruncate", "fcntl",
+                        "ioctl", "flock", "pread", "pwrite", "dup2"}) {
+    m[n].keepsArguments = false;
+    m[n].usesHandle = true;
+  }
+  for (const char* n : {"read", "write", "send", "recv", "accept", "accept4", "dup"})
+    m[n].usesHandle = true;
+
+  // The wide string functions behave like the narrow ones.
+  for (const char* n : {"wcslen", "wcscmp", "wcsncmp", "wmemcmp"})
+    m[n] = m["strcmp"];
+  for (const char* n : {"wmemset", "wmemcpy", "wmemmove", "wcscpy", "wcsncpy", "wcscat", "wcsncat"})
+    m[n] = m["strcpy"];
+  m["wcsdup"] = m["_wcsdup"] = m["strdup"];
+  for (const char* n : {"wprintf", "fwprintf"})
+    m[n] = m["printf"];
+  m["swprintf"] = m["snprintf"];
 
   // Streams are used, not kept.
   for (const auto& [n, argument] : {std::pair<const char*, int>{"fgetc", 0},

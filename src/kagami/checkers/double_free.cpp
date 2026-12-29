@@ -15,9 +15,13 @@ void DoubleFreeChecker::onRelease(engine::Context& context, const engine::Releas
     return;
   const std::string token = context.token(event.target);
   engine::Context::Report r;
-  r.defect = defect(415, "MEM03-C");
-  r.defect.notes.push_back((token.empty() ? "object" : "object " + token) + " freed twice via '" +
-                           event.name + "'");
+  const bool resource = engine::isResource(event.family);
+  r.defect = defect(resource ? 675 : 415, resource ? "FIO46-C" : "MEM03-C");
+  if (resource)
+    r.defect.taxonomy.cwe.push_back(1341);
+  r.defect.notes.push_back((token.empty() ? "object" : "object " + token) +
+                           (resource ? " closed twice via '" : " freed twice via '") + event.name +
+                           "'");
   r.sink = event.node;
   r.cause = event.before.freeNode;
   r.eventKind = "doublefree";
