@@ -209,35 +209,48 @@ Value Engine::convert(State& st, Value v, const ir::Type* type) {
   return out;
 }
 
+Value Engine::offsetPointer(State& st, const std::string& op, const Value& pointer,
+                            const Value& amount, long long step) {
+  if (amount.kind == Value::Kind::Int && amount.bits == 0)
+    return pointer;
+  SymInfo info;
+  info.op = op;
+  info.args = {pointer, amount};
+  info.pointer = true;
+  info.step = step;
+  if (pointer.isSym())
+    info.origin = u_.sym(pointer.id).origin;
+  RegionId target = nullness(st, pointer) == Nullness::Null ? 0 : targetOf(pointer);
+  if (target) {
+    const Region r = u_.get(target);
+    if (r.kind == RegionKind::Element && r.index >= 0 && amount.kind == Value::Kind::Int) {
+      // Through a cast the elements have another size: keep the arithmetic.
+      const long long size = u_.stride(r.parent);
+      const long long at = r.index + (op == "+" ? amount.bits : -amount.bits);
+      if (at >= 0 && (!size || !step || size == step))
+        return Value::address(u_.region(RegionKind::Element, r.parent, 0, at));
+    }
+    info.region = u_.region(RegionKind::Element, r.root, 0, -1);
+  }
+  const bool nonNull = nullness(st, pointer) == Nullness::NonNull;
+  const SymId s = u_.newSym(std::move(info));
+  if (nonNull)
+    st.facts[s].nullness = Nullness::NonNull;
+  return Value::sym(s);
+}
+
 Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const Value& b,
                          const ir::Type* type) {
   const bool additive = op == "+" || op == "-";
   if (additive && (isPointerType(type) || isArrayType(type))) {
     const Value& p = isPointerValue(a) ? a : b;
     const Value& n = isPointerValue(a) ? b : a;
-    if (n.kind == Value::Kind::Int && n.bits == 0)
-      return p;
-    SymInfo info;
-    info.op = op;
-    info.args = {a, b};
-    info.pointer = true;
-    if (p.isSym())
-      info.origin = u_.sym(p.id).origin;
-    RegionId target = nullness(st, p) == Nullness::Null ? 0 : targetOf(p);
-    if (target) {
-      const Region r = u_.get(target);
-      if (r.kind == RegionKind::Element && r.index >= 0 && n.kind == Value::Kind::Int) {
-        const long long at = r.index + (op == "+" ? n.bits : -n.bits);
-        if (at >= 0)
-          return Value::address(u_.region(RegionKind::Element, r.parent, 0, at));
-      }
-      info.region = u_.region(RegionKind::Element, r.root, 0, -1);
-    }
-    const bool nonNull = nullness(st, p) == Nullness::NonNull;
-    const SymId s = u_.newSym(std::move(info));
-    if (nonNull)
-      st.facts[s].nullness = Nullness::NonNull;
-    return Value::sym(s);
+    const ir::Type* to = type->pointee ? type->pointee : type->elementType;
+    const long long step = !to ? 0
+                           : to->canonicalKind == ir::Type::Kind::Void
+                               ? 1
+                               : static_cast<long long>(to->sizeBytes);
+    return offsetPointer(st, op, p, n, step);
   }
 
   const auto t = midend::intTypeOf(type);
@@ -788,9 +801,11 @@ void Engine::escapeAll(State& st, std::vector<Value> values, std::vector<RegionI
 /// Unknown code ran or an unknown address was written.
 void Engine::clobber(State& st) {
   st.store.eraseIf([&](const auto& item) { return !isPrivate(st, item.first); });
+  st.strings.eraseIf([&](const auto& item) { return !isPrivate(st, item.first); });
 }
 
 void Engine::havoc(State& st, RegionId region) {
+  forgetStrings(st, region);
   st.store.eraseIf([&](const auto& item) { return u_.within(item.first, region); });
   std::erase_if(st.uninit,
                 [&](RegionId r) { return u_.within(r, region) || u_.within(region, r); });
@@ -798,6 +813,7 @@ void Engine::havoc(State& st, RegionId region) {
 
 /// `region` is about to be written: only what is inside it changes.
 void Engine::overwrite(State& st, RegionId region) {
+  forgetStrings(st, region);
   st.store.eraseIf([&](const auto& item) { return u_.within(item.first, region); });
   std::erase_if(st.uninit, [&](RegionId r) { return u_.within(r, region); });
 }
@@ -810,6 +826,7 @@ void Engine::store(State& st, const Place& p, Value v) {
     return;
   }
   const Region target = u_.get(p.region);
+  const StringTarget text = stringTarget(st, p);
   if (p.unionMember)
     havoc(st, target.parent); // the other members share the bytes
   if (!isPrivate(st, p.region)) {
@@ -828,10 +845,14 @@ void Engine::store(State& st, const Place& p, Value v) {
         return u_.rootKind(item.first) == RegionKind::Pointee ||
                u_.rootKind(p.region) == RegionKind::Pointee;
       });
+      st.strings.eraseIf([&](const auto& item) {
+        return u_.rootOf(item.first) != target.root && !isPrivate(st, item.first);
+      });
     }
   }
   if (target.weak) {
     havoc(st, target.parent);
+    noteStore(st, text, p, v);
     escape(st, v); // the element keeps it; where is unknown
     return;
   }
@@ -872,6 +893,7 @@ void Engine::store(State& st, const Place& p, Value v) {
   }
   overwrite(st, p.region);
   st.store[p.region] = v;
+  noteStore(st, text, p, v);
 }
 
 bool Engine::deref(State& st, const Value& pointer, const ir::Node* node, const ir::Node* expr,
@@ -882,6 +904,7 @@ bool Engine::deref(State& st, const Value& pointer, const ir::Node* node, const 
   e.name = exprText(expr);
   declRefs(expr, e.decls);
   e.byCall = byCall;
+  e.write = written_.count(node) != 0;
   const Nullness n = nullness(st, pointer);
   // Passing an unchecked result to a callee that reads it: one report.
   const SymId origin = pointer.isSym() ? u_.sym(pointer.id).origin : 0;
@@ -1008,6 +1031,7 @@ int Engine::misplaced(const State& st, const Value& pointer, RegionId target) co
 
 /// Values pointing at a recycled allocation instance become unknown.
 void Engine::forgetRegionReferences(State& st, RegionId region) {
+  forgetStrings(st, region);
   st.store.eraseIf([&](const auto& item) {
     const Value& v = item.second;
     const RegionId to = v.kind == Value::Kind::Addr ? v.id : v.isSym() ? u_.sym(v.id).region : 0;

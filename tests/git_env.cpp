@@ -2,6 +2,7 @@
 // in the environment (a git hook, a wrapper script) those commands would write
 // to the surrounding repository instead, so they are dropped before any test.
 #include <cstdlib>
+#include <initializer_list>
 
 namespace {
 [[maybe_unused]] const bool kGitEnvironmentCleared = [] {

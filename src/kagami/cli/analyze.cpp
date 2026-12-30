@@ -12,6 +12,7 @@
 #include "report/sarif.h"
 
 #include "checkers/backward_buffer_overflow.h"
+#include "checkers/buffer_contract.h"
 #include "checkers/compare_before_assign.h"
 #include "checkers/dead_code.h"
 #include "checkers/dead_error_check.h"
@@ -473,7 +474,10 @@ bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
       kagami::checkers::MissingDefaultChecker, kagami::checkers::InfiniteLoopChecker,
       kagami::checkers::MisleadingBlockChecker, kagami::checkers::OperatorMisuseChecker,
       kagami::checkers::UnboundedRecursionChecker, kagami::checkers::ReachableAssertChecker,
-      kagami::checkers::RedundantAssignmentChecker, kagami::checkers::LockUsageChecker>(registry);
+      kagami::checkers::RedundantAssignmentChecker, kagami::checkers::LockUsageChecker,
+      // T-90: buffer sizes and string lengths.
+      kagami::checkers::BufferSizeMismatchChecker, kagami::checkers::MissingNulTerminationChecker,
+      kagami::checkers::StrFuncMisuseChecker, kagami::checkers::AllocSizeMismatchChecker>(registry);
 }
 
 AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerRegistry& registry) {

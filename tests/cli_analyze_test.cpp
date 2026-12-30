@@ -177,7 +177,7 @@ std::unique_ptr<Checker> makeDiffStub() {
 TEST(CliAnalyze, JsonSuccess) {
   CheckerRegistry defaults;
   ASSERT_TRUE(registerDefaultCheckers(defaults));
-  EXPECT_EQ(defaults.size(), 38u); // the T-67 unused pair and the defect checkers
+  EXPECT_EQ(defaults.size(), 42u); // the T-67 unused pair and the defect checkers
   auto root = makeFixture("kagami_cli_json");
   CheckerRegistry registry;
   ASSERT_TRUE(registry.add(makeCliStub(4)));
