@@ -30,6 +30,53 @@ Facts entryFacts(const Frame& f, SymId s) {
   return before ? *before : Facts{};
 }
 
+/// Which characters of an input text a callee's tests met is not told apart
+/// after its return: two ways through it that differ only there are one.
+void forgetCharacters(State& st) {
+  std::vector<SymId> read;
+  for (const auto& [s, t] : st.taint.values) {
+    if (t.has(Taint::kCharacter) && st.facts.find(s))
+      read.push_back(s);
+  }
+  for (const SymId s : read)
+    st.facts.erase(s);
+}
+
+/// The state as far as what happens next depends on it, the checks of tainted
+/// data aside.
+State withoutChecks(State st) {
+  forgetCharacters(st);
+  std::vector<SymId> syms;
+  for (const auto& [s, t] : st.taint.values)
+    syms.push_back(s);
+  for (const SymId s : syms)
+    st.taint.values[s].flags &= static_cast<std::uint16_t>(~Taint::kChecks);
+  std::vector<RegionId> regions;
+  for (const auto& [r, t] : st.taint.text)
+    regions.push_back(r);
+  for (const RegionId r : regions)
+    st.taint.text[r].flags &= static_cast<std::uint16_t>(~Taint::kChecks);
+  return st;
+}
+
+/// Two ways to return the same: checked is what was checked on both.
+void keepCommonChecks(State& st, const State& other) {
+  const auto common = [](Taint& t, const Taint* o) {
+    const std::uint16_t checks = o ? t.flags & o->flags & Taint::kChecks : 0;
+    t.flags = static_cast<std::uint16_t>((t.flags & ~Taint::kChecks) | checks);
+  };
+  std::vector<SymId> syms;
+  for (const auto& [s, t] : st.taint.values)
+    syms.push_back(s);
+  for (const SymId s : syms)
+    common(st.taint.values[s], other.taint.values.find(s));
+  std::vector<RegionId> regions;
+  for (const auto& [r, t] : st.taint.text)
+    regions.push_back(r);
+  for (const RegionId r : regions)
+    common(st.taint.text[r], other.taint.text.find(r));
+}
+
 } // namespace
 
 const ir::Node* Engine::bodyOf(int declId, const std::string& name) const {
@@ -433,12 +480,14 @@ void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
   }
   if (plain.relations.size() > f.entryRelations)
     plain.relations.resize(f.entryRelations);
-  std::string key = fingerprint(plain);
+  std::string key = fingerprint(withoutChecks(plain));
   st.store.erase(slot);
   plain.store.erase(slot);
   for (size_t i = 0; i < f.returns.size(); ++i) {
     if (f.returnKeys[i] != key)
       continue;
+    keepCommonChecks(plain, f.returns[i].state);
+    forgetCharacters(plain);
     f.returns[i] = {std::move(plain), value};
     return;
   }

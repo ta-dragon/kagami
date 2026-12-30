@@ -7,6 +7,7 @@
 #include "midend/int_type.h"
 
 #include <algorithm>
+#include <climits>
 
 namespace kagami::checkers {
 
@@ -55,6 +56,28 @@ std::optional<midend::IntRange> overflow(const std::string& op, const Bounds& a,
   return std::nullopt;
 }
 
+/// `x < limit / y` held on this path, for one of the two factors.
+bool boundedByQuotient(const engine::Context& context, const engine::Value& x,
+                       const engine::Value& y) {
+  const auto same = [](const engine::Value& a, const engine::Value& b) {
+    return a.kind == b.kind && a.id == b.id && a.bits == b.bits;
+  };
+  for (const engine::Relation& r : context.state().relations) {
+    if (r.op == 0)
+      continue;
+    // `a < b` found false says b <= a.
+    const engine::Value& low = r.truth ? r.a : r.b;
+    const engine::Value& high = r.truth ? r.b : r.a;
+    if (!high.isSym())
+      continue;
+    const engine::SymInfo& q = context.universe().sym(high.id);
+    if (q.op == "/" && q.args.size() == 2 &&
+        ((same(low, x) && same(q.args[1], y)) || (same(low, y) && same(q.args[1], x))))
+      return true;
+  }
+  return false;
+}
+
 /// The input a number was computed from, when it can carry it past a limit:
 /// characters are too small for that in an int.
 std::optional<engine::Taint> input(const engine::Context& context, const engine::Value& v) {
@@ -69,6 +92,19 @@ bool negatesUnsigned(const ir::Node* n) {
     return false;
   const auto type = typeOfExpr(n);
   return type && !type->isSigned;
+}
+
+/// An unsigned 64-bit number goes twice as far as the ranges here: a sum or a
+/// product of numbers which have a limit fits when the limits say so.
+bool fitsUnsigned64(const std::string& op, const Reach& a, const Reach& b) {
+  const auto limited = [](const Reach& r) {
+    return r.lo && r.hi && *r.lo >= 0 && *r.hi < LLONG_MAX && !r.above && !r.below;
+  };
+  if ((op != "+" && op != "*") || !limited(a) || !limited(b))
+    return false;
+  return op == "+" || !*b.hi ||
+         static_cast<unsigned long long>(*a.hi) <=
+             ULLONG_MAX / static_cast<unsigned long long>(*b.hi);
 }
 
 /// Report that input, or rand(), may leave `type`.
@@ -161,6 +197,8 @@ void IntOverflowChecker::onOperator(engine::Context& context, const engine::Oper
   }
   if (!type || (op != "+" && op != "-" && op != "*" && op != "/" && op != "%"))
     return;
+  if (op == "*" && n->kind == K::Binary && boundedByQuotient(context, event.lhs, event.rhs))
+    return;
   // A number from input has the bounds its checks gave it, which the taint
   // logic below reads; a bound the path merely mentions is no value it takes.
   const auto wide = [&](const engine::Value& v) {
@@ -212,8 +250,10 @@ void IntOverflowChecker::onOperator(engine::Context& context, const engine::Oper
     // `-u` and arithmetic on it (`-u - 1`) wrap on purpose.
     if (!type->isSigned && (negate || std::any_of(n->kids.begin(), n->kids.end(), negatesUnsigned)))
       return;
-    tainted(context, defect(190, "INT32-C"), n, *taint,
-            reachBinary(op, reachConverted(x, *type), reachConverted(y, *type)), in,
+    const Reach left = reachConverted(x, *type), right = reachConverted(y, *type);
+    if (!type->isSigned && type->width >= 64 && fitsUnsigned64(op, left, right))
+      return;
+    tainted(context, defect(190, "INT32-C"), n, *taint, reachBinary(op, left, right), in,
             context.targetName(*n));
     return;
   }

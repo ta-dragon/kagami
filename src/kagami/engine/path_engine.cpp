@@ -150,6 +150,10 @@ void Engine::collectDeclarations(const ir::Node& fn) {
       if (target && target->kind == K::DeclRef)
         addressTaken_.insert(target->declId);
     }
+    if (n.kind == K::ForRange && n.kids.size() >= 2) {
+      for (size_t i = 0; i + 2 < n.kids.size(); ++i)
+        ranges_[n.kids[i]->declId] = n.kids[n.kids.size() - 2];
+    }
     if (n.kind == K::Var && n.declId >= 0 && measuresString(n))
       measured_.insert(n.declId);
     if (n.kind == K::Binary && n.opSpelling == "=" && n.kids.size() == 2 &&
@@ -473,12 +477,17 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
     return;
   }
 
-  // A range-for over a non-empty array runs its body before it can leave.
+  // A range-for over a non-empty array runs its body before it can leave. So
+  // does one over text from outside: an empty text holds nothing to fear.
   bool first = false;
   if (b.branch && b.branch->kind == K::ForRange && !state.loops.find(block) &&
       b.branch->kids.size() >= 2) {
     const ir::Type* range = typeOf(b.branch->kids[b.branch->kids.size() - 2]);
     first = isArrayType(range) && range->arraySize && *range->arraySize > 0;
+    if (!first && !state.taint.text.empty()) {
+      const RegionId text = namedObject(state, b.branch->kids[b.branch->kids.size() - 2], 0);
+      first = text && regionTaint(state, text);
+    }
   }
   std::vector<const CfgEdge*> next;
   for (const CfgEdge& e : b.succs) {

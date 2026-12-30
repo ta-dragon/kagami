@@ -117,6 +117,15 @@ Reach reach(const engine::Context& context, const Value& v, int depth) {
 
   std::optional<Reach> from =
       info.interned && !info.args.empty() ? derived(context, info, depth + 1) : std::nullopt;
+  // `labs(x)` is no further from zero than x.
+  if (!from &&
+      (info.op == "abs" || info.op == "labs" || info.op == "llabs" || info.op == "imaxabs")) {
+    if (const auto taint = context.taintOf(v); taint && taint->alias && taint->alias != v.id) {
+      const Reach a = reach(context, Value::sym(taint->alias), depth + 1);
+      if (a.lo && a.hi && !a.below && !a.above && *a.lo > LLONG_MIN)
+        from = Reach{0, std::max(-*a.lo, *a.hi)};
+    }
+  }
   // A test made inside a callee limits what arrives, as any other does.
   const std::optional<IntRange> tested = context.testedRange(v);
   Reach out;

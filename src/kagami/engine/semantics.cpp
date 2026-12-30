@@ -364,6 +364,10 @@ std::optional<bool> Engine::decide(const State& st, CmpOp op, const Value& a, co
   if (!ca || !cb)
     return std::nullopt;
   const IntRange x = ca->range, y = cb->range;
+  // An unsigned 64-bit number that may be anything "ends" at LLONG_MAX.
+  const bool wide = !ct.isSigned && ct.width >= 64;
+  const bool aOpen = wide && a.isSym() && x.hi == LLONG_MAX;
+  const bool bOpen = wide && b.isSym() && y.hi == LLONG_MAX;
   switch (op) {
   case CmpOp::Eq: {
     if (x.hi < y.lo || y.hi < x.lo)
@@ -381,13 +385,13 @@ std::optional<bool> Engine::decide(const State& st, CmpOp op, const Value& a, co
   case CmpOp::Lt:
     if (x.hi < y.lo)
       return true;
-    if (x.lo >= y.hi)
+    if (x.lo >= y.hi && !bOpen)
       return false;
     break;
   case CmpOp::Le:
-    if (x.hi <= y.lo)
+    if (x.hi <= y.lo && !aOpen)
       return true;
-    if (x.lo > y.hi)
+    if (x.lo > y.hi && !bOpen)
       return false;
     break;
   }
@@ -643,7 +647,9 @@ bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, boo
       }
       if (!ok)
         return false;
-      if (refined && (a.kind == Value::Kind::Int || b.kind == Value::Kind::Int))
+      const auto quotient = [&](const Value& v) { return v.isSym() && u_.sym(v.id).op == "/"; };
+      if (refined && (a.kind == Value::Kind::Int || b.kind == Value::Kind::Int) && !quotient(a) &&
+          !quotient(b))
         return true;
     }
   }
@@ -742,7 +748,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   }
   if (const Value* v = st.store.find(p.region)) {
     if (v->kind != Value::Kind::Uninit)
-      return *v;
+      return isByteOfWider(*v, p.type) ? byteOf(st, *v, p) : *v;
   } else if (!unwritten(st, p.region)) {
     const Value v = fresh(p.name, p.type);
     st.store[p.region] = v;
@@ -775,6 +781,25 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   const Value v = fresh(name, p.type);
   st.store[p.region] = v; // reported once per path
   taintRead(st, p.region, v, p.type);
+  return v;
+}
+
+/// `((unsigned char*)&word)[0]`: the memory holds a wider number than is read.
+bool Engine::isByteOfWider(const Value& v, const ir::Type* type) const {
+  const auto read = midend::intTypeOf(type);
+  const auto held = read && read->width == 8 && !read->isBool ? intTypeOfValue(v) : std::nullopt;
+  return held && held->width > 8;
+}
+
+/// One of its bytes: a number of its own, from the same place.
+Value Engine::byteOf(State& st, const Value& whole, const Place& p) {
+  const auto taint = valueTaint(st, whole);
+  const Value v = fresh(p.name, p.type);
+  if (taint) {
+    Taint t = *taint;
+    t.flags &= static_cast<std::uint16_t>(~(Taint::kChecks | Taint::kByte | Taint::kRandom));
+    st.taint.values[v.id] = t;
+  }
   return v;
 }
 

@@ -154,6 +154,10 @@ std::vector<State> Engine::exec(Frame& f, State st, const ir::Node* s) {
   }
   case K::Var:
     declare(std::move(st), s, out);
+    if (s->isImplicit) {
+      for (State& x : out)
+        taintElement(x, s);
+    }
     return out;
   case K::NullStmt:
   case K::Break:
@@ -1293,6 +1297,7 @@ Outs Engine::evalOperatorCall(State st, const ir::Node* n, const ir::Node* op) {
   for (State& s : states) {
     clobber(s);
     const Value v = fresh(op->name, n->type);
+    testOfOperator(s, op->name, values, v);
     taintOperator(s, n, op->name, operands, values, v);
     out.push_back({std::move(s), v});
   }
@@ -1318,6 +1323,13 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   // followed. What is in a system header keeps what is known of its name too.
   TaintPlan plan;
   bool planned = false;
+  if (!model && !stops && (!target || target->isSystemHeader)) {
+    if (const auto answer = testOfInput(st, call, callee, name, args, self)) {
+      Outs out;
+      out.push_back({std::move(st), *answer});
+      return out;
+    }
+  }
   if (target && !model && !stops) {
     if (target->isSystemHeader) {
       plan = taintBefore(st, call, callee, name, args, self);

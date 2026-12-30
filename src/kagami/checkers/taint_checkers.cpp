@@ -12,7 +12,10 @@
 #include "engine/models.h"
 #include "midend/int_type.h"
 
+#include <algorithm>
+#include <cctype>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <string_view>
 
@@ -90,6 +93,37 @@ int taintedArgument(engine::Context& context, const engine::CallEvent& event,
 }
 
 bool fromCommandLine(const Taint& t) { return t.source && t.source->kind == K::ParmVar; }
+
+/// The program a call starts is named in the source and is no interpreter: it
+/// reads what follows its name as data, which runs no commands.
+bool fixedProgram(const engine::CallEvent& event) {
+  const bool exec = event.name.rfind("exec", 0) == 0 || event.name.rfind("_exec", 0) == 0 ||
+                    event.name.rfind("_wexec", 0) == 0;
+  if (!exec && event.name.find("spawn") == std::string::npos)
+    return false;
+  const ir::Node* n = argumentOf(event, exec ? 0 : 1);
+  while (n && n->kind != K::StringLiteral && n->kids.size() >= 1 &&
+         (n->kind == K::Cast || n->kind == K::ParenExpr || n->kind == K::Unexposed))
+    n = n->kids.back();
+  if (!n || n->kind != K::StringLiteral)
+    return false;
+  std::string name = n->stringValue;
+  const size_t from = name.find('"'), to = name.rfind('"');
+  if (from == std::string::npos || to <= from)
+    return false;
+  name = name.substr(from + 1, to - from - 1);
+  name = name.substr(name.find_last_of("/\\") + 1);
+  std::transform(name.begin(), name.end(), name.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0)
+    name.resize(name.size() - 4);
+  static constexpr std::string_view interpreters[] = {
+      "sh",      "bash", "dash",       "zsh",  "ksh",    "csh",     "tcsh", "fish",
+      "busybox", "cmd",  "powershell", "pwsh", "python", "python3", "perl", "ruby",
+      "php",     "node", "env",        "sudo", "su",     "nohup",   "nice", "xargs"};
+  return std::find(std::begin(interpreters), std::end(interpreters), name) ==
+         std::end(interpreters);
+}
 
 const ir::Type* typeThrough(const ir::Node* n) {
   while (n && !n->type && n->kids.size() == 1)
@@ -235,6 +269,8 @@ void FormatStringChecker::onCall(engine::Context& context, const engine::CallEve
 }
 
 void CommandInjectionChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
+  if (fixedProgram(event))
+    return;
   Taint taint;
   const int i = taintedArgument(context, event,
                                 {{"system", 0},
@@ -702,6 +738,91 @@ void UnboundedWorkChecker::onCall(engine::Context& context, const engine::CallEv
            {400, "is the time " + event.name + "() waits, without an upper bound check"});
 }
 
+namespace {
+
+const ir::Node* bare(const ir::Node* n) {
+  while (n && !n->kids.empty() &&
+         (n->kind == K::Cast || n->kind == K::ParenExpr || n->kind == K::Unexposed))
+    n = n->kids.back();
+  return n;
+}
+
+bool refersTo(const ir::Node* n, int declId) {
+  n = bare(n);
+  return n && n->kind == K::DeclRef && n->declId == declId;
+}
+
+bool constantAtLeast(const ir::Node* n, long long min) {
+  n = bare(n);
+  return n && n->kind == K::IntegerLiteral && n->intValue && *n->intValue >= min;
+}
+
+/// `a >>= 1`, `v /= 10`, `x &= x - 1`: the variable shrinks by a factor, or
+/// loses a bit, and reaches its end within the width of its type.
+bool shrinks(const ir::Node& n, int declId) {
+  if (n.kind == K::Binary && n.kids.size() == 2 && refersTo(n.kids[0], declId)) {
+    const std::string& op = n.opSpelling;
+    if ((op == "/=" && constantAtLeast(n.kids[1], 2)) ||
+        (op == ">>=" && constantAtLeast(n.kids[1], 1)))
+      return true;
+    const ir::Node* v = bare(n.kids[1]);
+    if (op == "&=" || op == "=") {
+      if (!v || v->kind != K::Binary || v->kids.size() != 2)
+        return false;
+      if (op == "&=")
+        return v->opSpelling == "-" && refersTo(v->kids[0], declId) &&
+               constantAtLeast(v->kids[1], 1);
+      return refersTo(v->kids[0], declId) &&
+             ((v->opSpelling == "/" && constantAtLeast(v->kids[1], 2)) ||
+              (v->opSpelling == ">>" && constantAtLeast(v->kids[1], 1)));
+    }
+  }
+  return std::any_of(n.kids.begin(), n.kids.end(),
+                     [&](const ir::Node* k) { return k && shrinks(*k, declId); });
+}
+
+bool readsInput(const ir::Node& n) {
+  if (n.kind == K::Call && !n.kids.empty()) {
+    const ir::Node* callee = bare(n.kids.front());
+    static constexpr std::string_view readers[] = {
+        "fread", "fgets", "fgetws",  "read",     "recv",   "recvfrom", "scanf",   "fscanf",
+        "getc",  "fgetc", "getchar", "getwchar", "fgetwc", "getline",  "getdelim"};
+    if (callee &&
+        std::find(std::begin(readers), std::end(readers), callee->name) != std::end(readers))
+      return true;
+  }
+  return std::any_of(n.kids.begin(), n.kids.end(),
+                     [](const ir::Node* k) { return k && readsInput(*k); });
+}
+
+bool leaves(const ir::Node& n) {
+  if (n.kind == K::Break || n.kind == K::Return || n.kind == K::Goto || n.kind == K::Throw)
+    return true;
+  return std::any_of(n.kids.begin(), n.kids.end(),
+                     [](const ir::Node* k) { return k && leaves(*k); });
+}
+
+/// The loop ends without its bound: one side of the comparison shrinks by a
+/// factor, or the loop stops when the input does.
+bool endsByItself(const ir::Node& loop, const ir::Node& comparison) {
+  for (const ir::Node* side : comparison.kids) {
+    for (const int declId : declsOf(*side)) {
+      if (shrinks(loop, declId))
+        return true;
+    }
+  }
+  if (loop.kids.empty())
+    return false;
+  // Read in the head, the input ends the loop; read in the body, a way out
+  // there does.
+  const auto body = std::prev(loop.kids.end());
+  return std::any_of(loop.kids.begin(), body,
+                     [](const ir::Node* k) { return k && readsInput(*k); }) ||
+         (*body && readsInput(**body) && leaves(**body));
+}
+
+} // namespace
+
 void UnboundedWorkChecker::onOperator(engine::Context& context,
                                       const engine::OperatorEvent& event) {
   const ir::Node* n = event.node;
@@ -711,7 +832,7 @@ void UnboundedWorkChecker::onOperator(engine::Context& context,
   if (!below && n->opSpelling != ">" && n->opSpelling != ">=")
     return;
   const auto taint = unlimited(context, below ? event.rhs : event.lhs);
-  if (!taint)
+  if (!taint || endsByItself(*event.loop, *n))
     return;
   const ir::Node* bound = n->kids[below ? 1 : 0];
   engine::Context::Report r;
