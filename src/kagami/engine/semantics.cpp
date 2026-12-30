@@ -691,6 +691,10 @@ bool Engine::isPrivate(const State& st, RegionId region) const {
 void Engine::noteExtent(RegionId array, const ir::Type* type) {
   if (!array || !isArrayType(type) || !type->sizeBytes || !type->arraySize)
     return;
+  // Somewhere in a heap block is one region for every type the block is cast to.
+  const Region at = u_.get(array);
+  if (at.kind == RegionKind::Element && at.index < 0 && u_.rootKind(array) == RegionKind::Heap)
+    return;
   // `T tail[1]` at the end of a struct stands for a longer array.
   if (u_.get(array).kind == RegionKind::Field && *type->arraySize <= 1)
     return;

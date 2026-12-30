@@ -94,3 +94,12 @@ KAGAMI_REVIEW_CASES(
     Case{"member_array", "c", OBO, true,
          "struct m { int tail[2]; int n; };\n"
          "void f(struct m*p){ for(int i=0;i<=2;i++) p->tail[i]=0; }"});
+
+KAGAMI_REVIEW_CASES(
+    T97Block,
+    // A block handed to a callee is not the size of a row it was cast to.
+    Case{"cast_block_escaped", "c", ANY, false,
+         LIBC "extern void* malloc(size_t); extern void* memcpy(void*, const void*, size_t);\n"
+              "void f(int n){ char*b=malloc(64*(n*3+6)); use(b);\n"
+              "  int(*r)[16]=(int(*)[16])b; char(*h)[8]=(char(*)[8])(b+64*(n*2+6));\n"
+              "  for(int i=0;i<n;i++){ memcpy(r[1], r[0], sizeof *r); h[0][1]=0; } }"});

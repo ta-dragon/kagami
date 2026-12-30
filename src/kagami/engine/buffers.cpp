@@ -95,10 +95,11 @@ Memory objectMemory(const Context& context, RegionId object) {
     if (o->family == Family::None)
       m.storage = Storage::Stack; // alloca
   }
-  // The size of an allocation counts more than the array type it was cast to
-  // (`rows = (int(*)[4])buf; rows[2]`).
+  // A heap block is as large as it was allocated, not as the array type it was
+  // cast to (`rows = (int(*)[4])buf; rows[2]`), also when the size is lost.
+  const bool block = root == RegionKind::Heap && u.get(object).parent == 0;
   const bool allocated = o && o->size && u.get(object).parent == 0;
-  if (const Extent* e = allocated ? nullptr : u.extent(object)) {
+  if (const Extent* e = allocated || block ? nullptr : u.extent(object)) {
     m.sized = true;
     m.size = {e->bytes, e->bytes};
     m.bytes = Linear::constant(e->bytes);
