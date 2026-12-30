@@ -239,6 +239,20 @@ void f() {
 })"},
 };
 
+TEST(T97cGets, IsReportedOnce) {
+  const auto defects = analyzeSource("char *gets(char *);\nint puts(const char *);\n"
+                                     "void f(void) {\n  char d[64];\n  gets(d);\n  puts(d);\n}\n");
+  std::vector<analysis::Defect> found;
+  for (const auto& d : defects) {
+    if (!isStyle(d))
+      found.push_back(d);
+  }
+  ASSERT_EQ(found.size(), 1u) << describe(found);
+  EXPECT_EQ(found[0].checker.name, "STR_FUNC_MISUSE");
+  const auto& cwe = found[0].taxonomy.cwe;
+  EXPECT_NE(std::find(cwe.begin(), cwe.end(), 242), cwe.end());
+}
+
 INSTANTIATE_TEST_SUITE_P(T97c, Defective, ::testing::ValuesIn(kTwins),
                          [](const auto& info) { return std::string(info.param.name); });
 
