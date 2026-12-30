@@ -162,3 +162,25 @@ KAGAMI_REVIEW_CASES(
          "  if(!(&p[0]<=end-4)) return -1; return use(p[0]); }"},
     Case{"check_again_in_place", "c", "DEAD_ERROR_CHECK", true,
          "int f(int n){ if(n<0) return -1; if(n<0) return -1; return n; }"});
+
+KAGAMI_REVIEW_CASES(
+    T97Calls,
+    // The callee's own guard holds for the caller's value too.
+    Case{"callee_guard", "c", ANY, false,
+         "static int m(int i){ static const short v[]={5,4,4,4}; if(i<4) return v[i]; return 4; }\n"
+         "void f(int*map){ for(int i=0;i<256;i++) if(map[i]==0) map[i]=m(i); }"},
+    Case{"callee_guard_too_weak", "c", FWD, true,
+         "static int m(int i){ static const short v[]={5,4,4,4}; if(i<5) return v[i]; return 4; }\n"
+         "void f(int*map){ for(int i=0;i<256;i++) if(map[i]==0) map[i]=m(i); }"},
+    // A block of `3 * nd` elements and `nd == 0`: the loop over it is not entered.
+    Case{"block_emptied_by_a_skipped_loop", "c", ANY, false,
+         "extern void* calloc(unsigned long, unsigned long); extern unsigned sector(void);\n"
+         "extern int rd(int); struct D { long x, y; };\n"
+         "void f(void){ unsigned nd=sector()/16, len=3*nd; struct D*t=calloc(len,sizeof(*t));\n"
+         "  if(!t) return; for(unsigned j=0;j<nd;j++) if(rd(j)) return;\n"
+         "  for(unsigned i=0;i<len;i++) t[i].y=1; }"},
+    Case{"block_written_past_its_end", "c", FWD, true,
+         "extern void* calloc(unsigned long, unsigned long);\n"
+         "struct D { long x, y; };\n"
+         "void f(void){ struct D*t=calloc(3,sizeof(*t)); if(!t) return;\n"
+         "  for(unsigned i=0;i<=3;i++) t[i].y=1; }"});

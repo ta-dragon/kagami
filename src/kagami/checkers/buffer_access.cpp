@@ -91,6 +91,8 @@ Side judge(const BufferAccess& a, long long* reach) {
   // (`nhb += n; if (nhb <= 2044)`): no run takes this path.
   if (start.lo && start.hi && *start.lo > *start.hi)
     return Side::None;
+  if (m.size.lo && m.size.hi && *m.size.lo > *m.size.hi)
+    return Side::None;
   // A pointer computed back from a member may reach the record around it
   // (container_of).
   if (!(m.member && m.computed) && ((start.lo && *start.lo < 0) || (start.hi && *start.hi < 0))) {
