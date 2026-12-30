@@ -214,7 +214,10 @@ class Engine {
   /// The function's own test of a value makes what a callee learned its own.
   void confirm(State& st, const Value& v) {
     if (v.isSym()) {
-      if (Facts* f = st.facts.find(v.id))
+      // Testing a result already known (`level - 1` of a level found to be 0)
+      // tells nothing.
+      Facts* f = st.facts.find(v.id);
+      if (f && !(u_.sym(v.id).interned && f->range && f->range->lo == f->range->hi))
         f->assumed = false;
     }
   }
@@ -417,7 +420,10 @@ class Engine {
   bool quiet_ = false;             ///< evaluating an initializer: no hooks
   bool inCondition_ = false;       ///< a ConditionSummary is being delivered
   const ir::Node* loop_ = nullptr; ///< loop whose condition is being evaluated
-  NodeSet written_;                ///< subscripts, `*p` and `p->m` that are stored to
+  /// That loop has not run yet: leaving it here says little about its limit
+  /// (`for (i = 0; i < n; i++) ...; a[n - 1]`), so it is no evidence.
+  bool unentered_ = false;
+  NodeSet written_; ///< subscripts, `*p` and `p->m` that are stored to
 
   // Activations.
   Frame* frame_ = nullptr;

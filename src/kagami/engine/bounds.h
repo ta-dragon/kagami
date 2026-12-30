@@ -22,6 +22,10 @@ Bounds boundsOf(const Context& context, const Value& v);
 /// a + b, a - b, a * b on the bounds; a side that would not fit is dropped.
 Bounds add(const Bounds& a, const Bounds& b);
 Bounds subtract(const Bounds& a, const Bounds& b);
+/// A position made of two parts (`p = buf + n - k; p[i]` with `i < k`): their
+/// largest values may exclude each other, so one is only taken with the other's
+/// least, unless one of them is a constant.
+Bounds together(const Bounds& a, const Bounds& b);
 Bounds multiply(const Bounds& a, const Bounds& b);
 /// a / d, rounded down, for a positive divisor.
 Bounds divide(const Bounds& a, long long d);

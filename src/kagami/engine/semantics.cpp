@@ -1,5 +1,7 @@
 // src/kagami/engine/semantics.cpp — values, facts and memory of one path.
 
+#include "engine/bounds.h"
+#include "engine/buffers.h"
 #include "engine/engine_impl.h"
 
 #include <climits>
@@ -282,6 +284,9 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
   };
   if (t && (op == "*" || op == "&") && (isZero(a) || isZero(b)))
     return Value::integer(0, *t);
+  // So is x - x (`s - from` before anything moved `s`).
+  if (t && op == "-" && a.isSym() && sameValue(a, b))
+    return Value::integer(0, *t);
   const Value out = Value::sym(u_.intern(op, {a, b}, t));
   if (ta && tb) {
     std::optional<TypedRange> ra, rb;
@@ -291,8 +296,33 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
       rb = TypedRange{*tb, *r};
     if (ra && rb) {
       const auto result = midend::binaryRange(op, ra, rb);
-      if (result.value && !result.overflow)
+      if (result.value && !result.overflow) {
         st.facts[out.id].range = result.value->range;
+      } else if (additive && t && t->isSigned && t->width <= 32) {
+        // Signed arithmetic does not wrap: `num - 1` of `num <= 0` stays
+        // negative, so `j < num - 1` cannot let a counter from 0 in.
+        const IntRange x = ra->range, y = rb->range;
+        const long long lo = op == "+" ? x.lo + y.lo : x.lo - y.hi;
+        const long long hi = op == "+" ? x.hi + y.hi : x.hi - y.lo;
+        const long long min = -(1LL << (t->width - 1)), max = -(min + 1);
+        if (lo <= max && hi >= min)
+          st.facts[out.id].range = IntRange{true, std::max(lo, min), std::min(hi, max)};
+      } else if (op == "<<" && t && t->width <= 64 && ra->range.lo == ra->range.hi) {
+        // `1 << (3 * level)`: a constant shifted by a count with known limits.
+        const long long x = ra->range.lo, from = rb->range.lo, to = rb->range.hi;
+        const unsigned bits = t->width - (t->isSigned ? 1 : 0);
+        if (x > 0 && from >= 0 && to < std::min(bits, 63u) && x <= (LLONG_MAX >> to) &&
+            (bits >= 63 || (x << to) < (1LL << bits)))
+          st.facts[out.id].range = IntRange{true, x << from, x << to};
+      }
+      // What a callee's test says of an operand it says of the result too:
+      // `level--` in a callee that found `level` to be 0.
+      const auto told = [&](const Value& v) {
+        const Facts* f = v.isSym() ? st.facts.find(v.id) : nullptr;
+        return (f && f->assumed) || heard(st, v).has_value();
+      };
+      if (Facts* f = st.facts.find(out.id); f && (told(a) || told(b)))
+        f->assumed = true;
     }
   }
   return out;
@@ -570,8 +600,16 @@ bool Engine::exclude(State& st, const Value& v, long long c) {
 /// Record `a op b == truth` (decide() returned nothing).
 bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, bool truth) {
   if (isPointerValue(a) || isPointerValue(b)) {
-    if (op != CmpOp::Eq)
+    if (op != CmpOp::Eq) {
+      // `s > buf`. Not of `&p[0]` at an unknown place, which is one value
+      // wherever `p` has moved to.
+      const auto placed = [&](const Value& v) {
+        return isPointerValue(v) && !(v.kind == Value::Kind::Addr && u_.get(v.id).weak);
+      };
+      if (placed(a) && placed(b))
+        st.relations.push_back({static_cast<int>(op), a, b, truth});
       return true;
+    }
     const Nullness na = nullness(st, a), nb = nullness(st, b);
     if (na == Nullness::Null)
       return truth ? setNull(st, b) : setNonNull(st, b);
@@ -599,8 +637,9 @@ bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, boo
       };
       bool refined = false, ok = true;
       // Each new limit is only as good as the one of the other side it came from.
-      const bool aLow = isOpen(st, a, false), aHigh = isOpen(st, a, true);
-      const bool bLow = isOpen(st, b, false), bHigh = isOpen(st, b, true);
+      const bool weak = unentered_ && !truth;
+      const bool aLow = weak || isOpen(st, a, false), aHigh = weak || isOpen(st, a, true);
+      const bool bLow = weak || isOpen(st, b, false), bHigh = weak || isOpen(st, b, true);
       const auto narrow = [&](const Value& v, long long lo, long long hi, bool zeroCheck,
                               bool openLow, bool openHigh) {
         refined = true;
@@ -696,6 +735,10 @@ bool Engine::isPrivate(const State& st, RegionId region) const {
 void Engine::noteExtent(RegionId array, const ir::Type* type) {
   if (!array || !isArrayType(type) || !type->sizeBytes || !type->arraySize)
     return;
+  // Somewhere in a heap block is one region for every type the block is cast to.
+  const Region at = u_.get(array);
+  if (at.kind == RegionKind::Element && at.index < 0 && u_.rootKind(array) == RegionKind::Heap)
+    return;
   // `T tail[1]` at the end of a struct stands for a longer array.
   if (u_.get(array).kind == RegionKind::Field && *type->arraySize <= 1)
     return;
@@ -740,6 +783,14 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
     const Value v = fresh(p.name, p.type);
     taintRead(st, p.region, v, p.type);
     return v;
+  }
+  // A literal ends in NUL: `""[0]` ends the loop that stands on it.
+  if (const Region at = u_.get(p.region); at.kind == RegionKind::Element && p.type &&
+                                          p.type->sizeBytes == 1 && midend::intTypeOf(p.type)) {
+    const ir::Node* literal = u_.literal(at.parent);
+    const auto text = literal ? literalText(*literal) : std::nullopt;
+    if (text && at.index == static_cast<long long>(text->size()))
+      return Value::integer(0, *midend::intTypeOf(p.type));
   }
   if (const Value* v = st.store.find(p.region)) {
     if (v->kind != Value::Kind::Uninit)
