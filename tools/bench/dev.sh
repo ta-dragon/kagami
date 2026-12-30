@@ -30,7 +30,7 @@ copy() { # tracked and new files only, unchanged ones keep their time stamp
   # where comparing the files in place takes a minute.
   local stage=$dir/stage top
   rm -rf "$stage"; mkdir -p "$stage"
-  (cd "$src" && files | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done |
+  (cd "$src" && files | sort -zu | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done |
     xargs -0 -n 100 -P 8 cp --parents -t "$stage")
   rsync -a --checksum --no-times "$stage/" "$tree/"
   for top in src tests tools; do # drop files removed from the checkout
@@ -50,7 +50,8 @@ for step in "${steps[@]}"; do
     bench)
       inc=$bench/sysroot/usr/include; sample=${SAMPLE:-4000}
       key=$(cd "$tree" && { echo "$sample"; find src cmake CMakeLists.txt tools/bench/kbench.py tools/bench/suites.py \
-        -type f -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -c1-16)
+        -type f -print0 | LC_ALL=C sort -z |
+        while IFS= read -r -d '' f; do echo "== $f"; tr -d '\r' < "$f"; done; } | sha256sum | cut -c1-16)
       cache=$bench/dev/cache/$key
       exec 9> "$bench/dev/bench.lock"
       flock -n 9 || { echo "waiting for another benchmark run"; flock 9; }

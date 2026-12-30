@@ -1566,10 +1566,12 @@ class Lowering {
       auto* n = mk(K::MemberRef, c);
       n->type = lowerType(clang_getCursorType(c));
       CXCursor ref = clang_getCursorReferenced(c);
-      if (clang_getCursorKind(ref) == CXCursor_FieldDecl)
+      if (clang_getCursorKind(ref) == CXCursor_FieldDecl) {
         n->name = cxstr(clang_getCursorSpelling(ref));
-      else if (clang_getCursorKind(ref) == CXCursor_CXXMethod)
+        n->nonZeroOffset = clang_Cursor_getOffsetOfField(ref) > 0;
+      } else if (clang_getCursorKind(ref) == CXCursor_CXXMethod) {
         n->method = cxstr(clang_getCursorSpelling(ref));
+      }
       n->declId = declIdOf(ref);
       noteNoReturn(ref, n->declId);
       refs_.push_back(n);

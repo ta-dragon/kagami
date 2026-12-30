@@ -59,6 +59,15 @@ struct ReleaseEvent {
   std::vector<int> decls;
 };
 
+/// A release of memory that no allocator handed out at this address.
+struct InvalidReleaseEvent {
+  const ir::Node* node = nullptr;
+  int cwe = 590; ///< 590: not from the heap, 761: not the start of the block
+  std::string name;
+  std::vector<int> decls;
+  RegionId target = 0;
+};
+
 /// Integer division or remainder.
 struct DivideEvent {
   const ir::Node* node = nullptr;
@@ -132,6 +141,8 @@ struct LeakEvent {
   Object object;
   ExitKind exit = ExitKind::Return;
   const ir::Node* exitNode = nullptr;
+  /// Set when `x = realloc(x, n)` here lost the block on failure.
+  const ir::Node* reallocation = nullptr;
 };
 
 /// An `if` condition that went the same way on every explored path. Only
@@ -204,6 +215,9 @@ class Hooks {
   virtual ~Hooks() = default;
   virtual void onDeref(Context&, const DerefEvent&) {}
   virtual void onRelease(Context&, const ReleaseEvent&) {}
+  virtual void onInvalidRelease(Context&, const InvalidReleaseEvent&) {}
+  /// A library function working on a descriptor (read, write, ...).
+  virtual void onHandleUse(Context&, const DerefEvent&) {}
   virtual void onDivide(Context&, const DivideEvent&) {}
   virtual void onUninitRead(Context&, const UninitEvent&) {}
   virtual void onOperator(Context&, const OperatorEvent&) {}

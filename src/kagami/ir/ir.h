@@ -216,6 +216,7 @@ struct Node {
   /// bodies they do not run where they are written, so they are not in `kids`.
   std::vector<Node*> localMethods;
   bool isArrayForm = false;      ///< New/Delete: new[] / delete[]
+  bool nonZeroOffset = false;    ///< MemberRef: a field that does not start its record
   bool isPlacement = false;      ///< New: placement form (no heap allocation)
   bool hasStaticStorage = false; ///< Var: static or extern storage
 

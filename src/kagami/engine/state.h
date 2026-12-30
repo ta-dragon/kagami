@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -194,6 +195,9 @@ class Universe {
   const SymInfo& sym(SymId s) const { return syms_[s]; }
   RegionId pointeeOf(SymId s);
   void setExtent(RegionId r, Extent e) { extents_.emplace(r, e); }
+  /// A member that does not start its record.
+  void setShifted(RegionId r) { shifted_.insert(r); }
+  bool shifted(RegionId r) const { return shifted_.count(r) != 0; }
   const Extent* extent(RegionId r) const {
     const auto it = extents_.find(r);
     return it == extents_.end() ? nullptr : &it->second;
@@ -205,6 +209,7 @@ class Universe {
   std::vector<SymInfo> syms_;
   std::map<std::string, SymId> interned_;
   std::map<RegionId, Extent> extents_;
+  std::set<RegionId> shifted_;
 };
 
 // ---------------------------------------------------------------------------
@@ -240,6 +245,8 @@ struct Object {
 struct PendingRealloc {
   RegionId old = 0;
   Object before;
+  /// `x = realloc(x, n)`: the assignment that dropped the old pointer.
+  const ir::Node* overwrote = nullptr;
 };
 
 struct Relation {
@@ -259,6 +266,8 @@ struct State {
   FlatMap<SymId, Facts> facts;
   FlatMap<RegionId, Object> objects; ///< keyed by root region
   FlatMap<SymId, PendingRealloc> reallocs;
+  /// Blocks whose pointer a failed `x = realloc(x, n)` overwrote with null.
+  std::vector<std::pair<const ir::Node*, RegionId>> lost;
   std::vector<Relation> relations;
   std::vector<RegionId> uninit;              ///< aggregates declared without initializer
   std::vector<int> fresh;                    ///< declIds assigned and not read since

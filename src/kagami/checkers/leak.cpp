@@ -11,7 +11,7 @@ LeakChecker::LeakChecker()
                   analysis::Impact::Medium) {}
 
 void LeakChecker::onLeak(engine::Context& context, const engine::LeakEvent& event) {
-  if (event.object.family == engine::Family::File || context.incomplete())
+  if (engine::isResource(event.object.family) || event.reallocation || context.incomplete())
     return;
   const std::string token = context.token(event.region);
   engine::Context::Report r;

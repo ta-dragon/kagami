@@ -61,7 +61,7 @@ TEST(NullAssignThenCheck, Meta) {
 }
 
 TEST(NullAssignThenCheck, InitBadDetects) {
-  // p = 0 (init) then p == 0 → always true (CWE-570).
+  // p = 0 (init) then p == 0 → always true (CWE-571).
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
 
@@ -72,7 +72,7 @@ TEST(NullAssignThenCheck, InitBadDetects) {
   EXPECT_EQ(d.checker.name, "NULL_ASSIGN_THEN_CHECK");
   EXPECT_EQ(d.function, "catInitBad");
   EXPECT_EQ(d.location.line, 7); // if (p == 0)
-  EXPECT_EQ(d.taxonomy.cwe[0], 570);
+  EXPECT_EQ(d.taxonomy.cwe[0], 571);
   EXPECT_EQ(d.integrity, 3);
   EXPECT_EQ(d.impact, Impact::Low);
   ASSERT_FALSE(d.notes.empty());
@@ -89,7 +89,7 @@ TEST(NullAssignThenCheck, InitBadDetects) {
 }
 
 TEST(NullAssignThenCheck, AssignBadDetects) {
-  // p = 0 then p != 0 → always false (CWE-571).
+  // p = 0 then p != 0 → always false (CWE-570).
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
 
@@ -97,7 +97,7 @@ TEST(NullAssignThenCheck, AssignBadDetects) {
   ASSERT_EQ(defects.size(), 1u);
   EXPECT_EQ(defects[0].function, "catAssignBad");
   EXPECT_EQ(defects[0].location.line, 15);
-  EXPECT_EQ(defects[0].taxonomy.cwe[0], 571);
+  EXPECT_EQ(defects[0].taxonomy.cwe[0], 570);
 }
 
 TEST(NullAssignThenCheck, UnrelatedBetweenFires) {
@@ -127,7 +127,7 @@ TEST(NullAssignThenCheck, BangBadDetects) {
   ASSERT_EQ(defects.size(), 1u);
   EXPECT_EQ(defects[0].function, "catBangBad");
   EXPECT_EQ(defects[0].location.line, 38);
-  EXPECT_EQ(defects[0].taxonomy.cwe[0], 570);
+  EXPECT_EQ(defects[0].taxonomy.cwe[0], 571);
 }
 
 TEST(NullAssignThenCheck, MallocBadDetects) {
@@ -139,7 +139,7 @@ TEST(NullAssignThenCheck, MallocBadDetects) {
   ASSERT_EQ(defects.size(), 1u);
   EXPECT_EQ(defects[0].function, "catMallocBad");
   EXPECT_EQ(defects[0].location.line, 45);
-  EXPECT_EQ(defects[0].taxonomy.cwe[0], 571);
+  EXPECT_EQ(defects[0].taxonomy.cwe[0], 570);
 }
 
 TEST(NullAssignThenCheck, DeadErrorCheckOverlap) {

@@ -445,6 +445,8 @@ bool Engine::setNull(State& st, const Value& v) {
   }
   if (const PendingRealloc* p = st.reallocs.find(v.id)) {
     st.objects[p->old] = p->before;
+    if (p->overwrote)
+      insertSorted(st.lost, std::make_pair(p->overwrote, p->old));
     st.reallocs.erase(v.id);
   }
   return true;
@@ -520,9 +522,9 @@ bool Engine::restrict(State& st, const Value& v, long long lo, long long hi, boo
     f.openLow = openLow;
   if (r.hi < current->hi)
     f.openHigh = openHigh;
-  // A negative descriptor: the open failed, there is nothing to close. 0 is
-  // standard input's number, and `if (fd > 0) close(fd)` relies on that.
-  if (r.hi <= 0 && u_.sym(v.id).op == "handle") {
+  // A negative descriptor: the open failed, there is nothing to close. 0 to 2
+  // are the standard streams: `if (fd > 2) close(fd)` leaves those open.
+  if (r.hi <= 2 && u_.sym(v.id).op == "handle") {
     if (Object* o = st.objects.find(u_.sym(v.id).region))
       o->status = Object::Status::None;
   }
@@ -938,16 +940,34 @@ void Engine::release(State& st, const Value& pointer, Family family, const ir::N
                      const ir::Node* expr) {
   if (nullness(st, pointer) == Nullness::Null)
     return;
-  const RegionId target = targetOf(pointer);
+  const bool descriptor = !isPointerValue(pointer);
+  if (descriptor && (family != Family::Descriptor || !pointer.isSym()))
+    return;
+  RegionId target = targetOf(pointer);
   if (!target)
     return;
+  // munmap of a part of a mapping is allowed.
+  if (!descriptor && family != Family::Mapping) {
+    if (const int cwe = misplaced(st, pointer, target)) {
+      InvalidReleaseEvent bad;
+      bad.node = node;
+      bad.cwe = cwe;
+      bad.name = exprText(expr);
+      declRefs(expr, bad.decls);
+      bad.target = u_.rootOf(target);
+      emit(st, &Hooks::onInvalidRelease, bad);
+      if (u_.rootKind(target) == RegionKind::Heap)
+        st.objects[u_.rootOf(target)].escaped = true; // one defect, not a leak as well
+      return;
+    }
+  }
+  // `&p[0]` and a decayed block are the block.
+  while (u_.get(target).kind == RegionKind::Element && u_.get(target).index == 0 &&
+         u_.get(u_.get(target).parent).kind != RegionKind::Field)
+    target = u_.get(target).parent;
   const RegionKind kind = u_.get(target).kind;
   if (kind != RegionKind::Heap && kind != RegionKind::Pointee)
-    return; // &x, p + 1, an array: not something we track
-  // A descriptor is closed, not freed: the release checkers do not apply.
-  const bool descriptor = !isPointerValue(pointer);
-  if (descriptor && u_.sym(pointer.id).op != "handle")
-    return;
+    return; // &s->first, &p[i]: not something we track
   ReleaseEvent e;
   e.node = node;
   e.pointer = pointer;
@@ -957,8 +977,7 @@ void Engine::release(State& st, const Value& pointer, Family family, const ir::N
   declRefs(expr, e.decls);
   if (const Object* o = st.objects.find(target))
     e.before = *o;
-  if (!descriptor)
-    emit(st, &Hooks::onRelease, e);
+  emit(st, &Hooks::onRelease, e);
   Object& o = st.objects[target];
   o.status = Object::Status::Freed;
   o.freeNode = node;
@@ -970,6 +989,51 @@ void Engine::release(State& st, const Value& pointer, Family family, const ir::N
   ev.sources = e.decls;
   ev.text = e.name;
   record(st, std::move(ev));
+}
+
+int Engine::misplaced(const State& st, const Value& pointer, RegionId target) const {
+  const auto named = [&](RegionId r) {
+    const RegionKind k = u_.rootKind(r);
+    return k == RegionKind::Local || k == RegionKind::Global || k == RegionKind::Literal;
+  };
+  if (const Object* o = st.objects.find(u_.rootOf(target)); o && o->family == Family::Stack)
+    return 590;
+  if (pointer.kind == Value::Kind::Addr) {
+    if (named(target))
+      return 590;
+    if (u_.rootKind(target) == RegionKind::This)
+      return 0; // delete this
+    for (RegionId r = target; r != u_.rootOf(r); r = u_.get(r).parent) {
+      if (u_.shifted(r) || (u_.get(r).kind == RegionKind::Element && u_.get(r).index > 0))
+        return 761;
+    }
+    return 0;
+  }
+  // Pointer arithmetic: the sum of what was added to the base.
+  Value base = pointer;
+  long long moved = 0;
+  bool nonZero = false, unknown = false;
+  while (base.isSym()) {
+    const SymInfo& info = u_.sym(base.id);
+    if (!info.pointer || info.args.size() != 2 || (info.op != "+" && info.op != "-"))
+      break;
+    const bool first = isPointerValue(info.args[0]);
+    const Value n = info.args[first ? 1 : 0];
+    if (n.kind == Value::Kind::Int) {
+      moved += info.op == "-" ? -n.bits : n.bits;
+    } else {
+      const auto r = knownRange(st, n);
+      (r && !r->contains(0) && !nonZero ? nonZero : unknown) = true;
+    }
+    base = info.args[first ? 0 : 1];
+  }
+  if (base.kind == pointer.kind && base.id == pointer.id)
+    return 0;
+  if (base.kind == Value::Kind::Addr && named(base.id))
+    return 590;
+  // Of a pointer from elsewhere it is not known where its block starts.
+  const bool start = base.isSym() && u_.sym(base.id).op == "alloc";
+  return start && !unknown && (moved != 0 || nonZero) ? 761 : 0;
 }
 
 /// Values pointing at a recycled allocation instance become unknown.
