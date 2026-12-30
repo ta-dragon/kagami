@@ -164,3 +164,17 @@ KAGAMI_REVIEW_CASES(
          "extern void use(const void*);\n"
          "void f(const unsigned char* p, unsigned s){ unsigned char t[4];\n"
          "  if(s>=4) s&=3; if(s){ memcpy(t, p, s); use(t); } }"});
+
+KAGAMI_REVIEW_CASES(
+    T96MemberBytes,
+    // A constant index and a length in bytes, not only an index in elements.
+    Case{"past_constant_count", "c", "FORWARD_BUFFER_OVERFLOW", true,
+         "typedef __SIZE_TYPE__ size_t; extern void* malloc(size_t);\n"
+         "extern void* memset(void*, int, size_t); struct S { char* s; int len; };\n"
+         "void make(struct S* s){ s->len=8; s->s=malloc(s->len); }\n"
+         "void end(struct S* s){ if(s->len==8) memset(s->s, 0, 9); }"},
+    Case{"within_constant_count", "c", "FORWARD_BUFFER_OVERFLOW", false,
+         "typedef __SIZE_TYPE__ size_t; extern void* malloc(size_t);\n"
+         "extern void* memset(void*, int, size_t); struct S { char* s; int len; };\n"
+         "void make(struct S* s){ s->len=8; s->s=malloc(s->len); }\n"
+         "void end(struct S* s){ if(s->len==8) memset(s->s, 0, 8); }"});

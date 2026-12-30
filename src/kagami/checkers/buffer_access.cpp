@@ -141,10 +141,13 @@ std::vector<int> taxonomy(int precise, bool write) {
   return {general, precise};
 }
 
-/// Where a size that no allocation here shows was taken from.
-void sourced(const Memory& m, std::string& detail) {
-  if (m.from)
-    detail += "; " + *m.from;
+/// A size that no allocation here shows: say where it was taken from. Writes
+/// other files may make were not seen, so it is less sure.
+void sourced(const Memory& m, BufferFinding& f) {
+  if (!m.from)
+    return;
+  f.detail += "; " + *m.from;
+  f.integrity = 2;
 }
 
 /// The finding of one access, if it leaves its object.
@@ -169,7 +172,7 @@ std::optional<BufferFinding> overflow(const BufferAccess& a, const std::string& 
                " (past the end)";
   else
     f.detail = subject + " reaches " + std::to_string(reach) + " bytes past the end";
-  sourced(a.memory, f.detail);
+  sourced(a.memory, f);
   f.value = a.start.str();
   return f;
 }
@@ -347,14 +350,14 @@ std::optional<BufferFinding> bufferFinding(const Context& context,
     if (mayEqual(context, event.index, *count)) {
       f.kind = Kind::Equal;
       f.detail = subject + " may equal the number of elements allocated";
-      sourced(a.memory, f.detail);
+      sourced(a.memory, f);
       f.cwe = {193};
       return named(f);
     }
     if (engine::sameValue(event.index, *count)) {
       f.kind = Kind::After;
       f.detail = subject + " equals the number of elements (past the end)";
-      sourced(a.memory, f.detail);
+      sourced(a.memory, f);
       f.value = engine::boundsOf(context, event.index).str();
       return named(f);
     }
@@ -391,7 +394,7 @@ std::optional<BufferFinding> bufferFinding(const Context& context,
               (reach ? std::to_string(*reach) : std::string("an index out of bounds"));
   if (a.memory.size.hi)
     f->detail += " (length " + std::to_string(*a.memory.size.hi / s.size) + ")";
-  sourced(a.memory, f->detail);
+  sourced(a.memory, *f);
   f->value = i.str();
   asAllocation(context, a, s.size, *f);
   return named(*f);
@@ -988,6 +991,8 @@ void reportBufferFinding(Context& context, const BufferFinding& finding, analysi
   Context::Report r;
   r.defect = std::move(base);
   r.defect.notes.push_back(finding.detail);
+  if (finding.integrity)
+    r.defect.integrity = finding.integrity;
   r.sink = finding.node;
   r.cause = finding.cause;
   r.eventAt = finding.eventAt;

@@ -221,7 +221,8 @@ std::optional<Memory> viewValue(const Context& context, const Value& v, long lon
     m->computed = true;
     return m;
   }
-  if (info.region && u.get(info.region).kind != RegionKind::Pointee)
+  // A block behind a member has a size when another member counts it (T-96).
+  if (info.region && (u.get(info.region).kind != RegionKind::Pointee || u.sizeSource(info.region)))
     return view(context, Value::address(info.region), stride, depth + 1);
   // What a parameter or a call result points to: the size is unknown.
   Memory m;
