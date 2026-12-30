@@ -202,3 +202,9 @@ int main(int argc, char **argv) {
   pad_archive(&w, 0);
   return 0;
 }
+
+/* a code of one width, read as signed */
+int signed_code(int extended) {
+  unsigned code = extended ? 0xFFFFFF21u : 0xFFFFFF22u;
+  return (int)code;
+}

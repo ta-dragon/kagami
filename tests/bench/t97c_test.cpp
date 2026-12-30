@@ -155,6 +155,12 @@ void f(void) {
   b = v;
   printf("%d\n", b);
 })"},
+    {"ImplicitSameWidthLosesTheSign", "c", "TRUNCATED_CONVERSION", R"(
+void f(void) {
+  long long wide = 0x123456789LL;
+  int narrow = (int)wide;
+  printf("%d\n", narrow);
+})"},
     // Programs: a shell reads its argument as commands.
     {"ShellGetsInput", "c", "COMMAND_INJECTION", R"(
 void f(void) {
