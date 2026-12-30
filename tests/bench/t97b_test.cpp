@@ -119,6 +119,23 @@ KAGAMI_REVIEW_CASES(
     Case{"macro_counting_down", "c", "DEAD_CODE", false,
          "#define DOWN(i) for (i = 8; i--;)\n"
          "int f(void){ int i, n = 0; DOWN(i) n += i; return n; }"},
+    Case{"macro_comparison_zero", "c", "DIV_BY_ZERO", false,
+         "#define OVER(a, b, r) ((*r) = (a), (*r) *= (b), (b) != 0 && (*r) / (b) != (a))\n"
+         "extern unsigned long size(void);\n"
+         "long f(unsigned long n, long len){ unsigned long amt, s = size();\n"
+         "  if (OVER(n, s, &amt)) return 0; return len / s; }"},
+    Case{"written_comparison_zero", "c", "DIV_BY_ZERO", true,
+         "extern unsigned long size(void);\n"
+         "long f(long len){ unsigned long s = size(); if (s != 0) return 0; return len / s; }"},
+    // --- an unsigned 64-bit value has no upper limit a range can say ---
+    Case{
+        "wrapping_difference", "c", "DEAD_ERROR_CHECK", false,
+        "extern unsigned long long get(void);\n"
+        "int f(unsigned long long at){ long long d = get() - at; if (d < 0) return 1; return 0; }"},
+    Case{"above_the_signed_limit", "c", "DEAD_ERROR_CHECK", false,
+         "int f(unsigned long long v){ if (v > (long long)(~0ULL >> 1)) return 1; return 0; }"},
+    Case{"narrow_unsigned_is_not_negative", "c", "DEAD_ERROR_CHECK", true,
+         "int f(unsigned v){ long long s = v; if (s < 0) return 1; return 0; }"},
     // --- a predicate that accepts the pointer ---
     Case{"predicate_accepts", "c", NUL, false,
          DECLS NODE "extern int alive(struct node *);\n"

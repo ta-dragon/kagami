@@ -1761,7 +1761,11 @@ Conds Engine::condition(State st, const ir::Node* n, const ir::Node* stmt) {
           emit(r.state, &Hooks::onOperator, OperatorEvent{s, a, r.value, nullptr, loop});
           const Value x = isPointerValue(r.value) ? asPointer(a, s->kids[0]) : a;
           const Value y = isPointerValue(a) ? asPointer(r.value, s->kids[1]) : r.value;
+          const bool macro = fromMacro(s);
+          const State before = macro ? r.state : State{};
           Conds compared = branchCompare(std::move(r.state), op, x, y, s, stmt);
+          if (macro)
+            onlyAssumed(compared, before);
           if (op == "==" || op == "!=")
             noteMapFailed(compared, op == "==", s, a, r.value);
           append(out, std::move(compared));

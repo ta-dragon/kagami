@@ -218,7 +218,10 @@ Value Engine::convert(State& st, Value v, const ir::Type* type) {
   if (!from || *from == *t)
     return v;
   const auto r = range(st, v);
-  if (r && midend::fitsType(*r, *t))
+  // An unsigned 64-bit value with no upper limit may turn negative.
+  const bool wraps = !from->isSigned && from->width >= 64 && t->isSigned && t->width >= 64 && r &&
+                     r->hi == LLONG_MAX && r->lo != r->hi;
+  if (r && !wraps && midend::fitsType(*r, *t))
     return v; // value preserved: keep the identity
   const Value out = Value::sym(u_.intern("cast" + std::to_string(t->width) +
                                              (t->isSigned ? "s" : "u") + (t->isBool ? "b" : ""),
@@ -404,9 +407,14 @@ std::optional<bool> Engine::decide(const State& st, CmpOp op, const Value& a, co
   if (!ca || !cb)
     return std::nullopt;
   const IntRange x = ca->range, y = cb->range;
+  // An unsigned 64-bit value can lie above what a range can say.
+  const auto unbounded = [](const Value& v, IntType t, const IntRange& r) {
+    return v.kind != Value::Kind::Int && !t.isSigned && t.width >= 64 && r.hi == LLONG_MAX;
+  };
+  const bool xAbove = unbounded(a, *ta, *ra), yAbove = unbounded(b, *tb, *rb);
   switch (op) {
   case CmpOp::Eq: {
-    if (x.hi < y.lo || y.hi < x.lo)
+    if ((!xAbove && x.hi < y.lo) || (!yAbove && y.hi < x.lo))
       return false;
     if (x.lo == x.hi && y.lo == y.hi && x.lo == y.lo)
       return true;
@@ -419,15 +427,15 @@ std::optional<bool> Engine::decide(const State& st, CmpOp op, const Value& a, co
     break;
   }
   case CmpOp::Lt:
-    if (x.hi < y.lo)
+    if (!xAbove && x.hi < y.lo)
       return true;
-    if (x.lo >= y.hi)
+    if (!yAbove && x.lo >= y.hi)
       return false;
     break;
   case CmpOp::Le:
-    if (x.hi <= y.lo)
+    if (!xAbove && x.hi <= y.lo)
       return true;
-    if (x.lo > y.hi)
+    if (!yAbove && x.lo > y.hi)
       return false;
     break;
   }
