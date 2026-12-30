@@ -133,6 +133,9 @@ were drawn at random and read with a few lines around them (not a full audit). P
 | a loop bound is compared with an array the loop does not index by its counter; "one iteration too few" | LibRaw `foveon_sd_load_raw`, FFmpeg `viv_read_packet` |
 | a one-element array at the end of a record (`sections[1]`) stands for a longer one | binutils `elf.c` |
 | `if (s == NULL) s = "";` then a loop over `s` stopped by the NUL: past the end | libarchive `set_str` |
+| `if (a - b > 1) p = buf + a - 2 - b;`: a tested difference is forgotten | radare2 `string_scan_range` |
+| a pointer to array rows into a larger block is held to one row | LibRaw `xtrans_interpolate` |
+| `if (j == sizeof(buf)) --j;` after a loop that ends there | file `cdf_file_property_info` |
 | a project assertion is not seen as a check | FFmpeg `av_assert2(size)` |
 
 T-97 deals with them. True ones among the new checkers: a stream from `popen` closed with
