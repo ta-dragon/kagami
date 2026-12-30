@@ -475,7 +475,11 @@ std::set<int> Engine::guardedCursors(const std::vector<const ir::Node*>& code) c
       const ir::Node* t = strip(e.kids.front());
       if (!t || t->kind != K::DeclRef || t->declId < 0 || !isPointerType(t->type))
         return;
-      if (e.opSpelling == "=" && e.kids.size() == 2 && dereferenced(e.kids[1]))
+      // Arithmetic does not make a null pointer of one that is not.
+      if (e.opSpelling == "++" || e.opSpelling == "--" || e.opSpelling == "+=" ||
+          e.opSpelling == "-=")
+        sources[t->declId];
+      else if (e.opSpelling == "=" && e.kids.size() == 2 && dereferenced(e.kids[1]))
         sources[t->declId].push_back(exprText(bare(e.kids[1])));
       else
         other.insert(t->declId);

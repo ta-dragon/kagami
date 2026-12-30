@@ -70,6 +70,14 @@ KAGAMI_REVIEW_CASES(
     Case{"walk_past_last", "c", NUL, true,
          DECLS NODE "void f(struct node *first, struct node *item){ struct node *c = first;\n"
                     "  while (c) c = c->next; c->next = item; }"},
+    Case{"skipping_blanks", "c", NUL, false,
+         "static const char *skip(const char *in){\n"
+         "  while (in && *in && *in <= 32) in++; return in; }\n"
+         "int f(const char *v){ if (*v != '{') return 0; v = skip(v + 1); return *v == '}'; }"},
+    Case{"skipping_from_maybe_null", "c", NUL, true,
+         "static const char *skip(const char *in){\n"
+         "  while (in && *in && *in <= 32) in++; return in; }\n"
+         "int f(const char *v){ if (v) v++; v = skip(v); return *v == '}'; }"},
     // --- a switch over every enumerator has no other way ---
     Case{"all_enumerators", "c", UNINIT, false,
          "enum k { A, B };\n"
