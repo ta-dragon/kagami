@@ -128,17 +128,17 @@ were drawn at random and read with a few lines around them (not a full audit). P
 
 | pattern | example | state |
 |---|---|---|
-| `array[i]` is taken for the same object after `i++`: a loop that frees each element is a double free | krb5 `free_berdata` | open |
-| deleting while iterating (uthash `HASH_ITER` + `HASH_DEL` + `free`): use after free | nDPI `deleteReceivers` | open |
+| `array[i]` is taken for the same object after `i++`: a loop that frees each element is a double free | krb5 `free_berdata` | open where the element type does not parse (T-97b) |
+| deleting while iterating (uthash `HASH_ITER` + `HASH_DEL` + `free`): use after free | nDPI `deleteReceivers` | T-97b |
 | a loop bound is compared with an array the loop does not index by its counter; "one iteration too few" | LibRaw `foveon_sd_load_raw`, FFmpeg `viv_read_packet` | T-97a |
 | a one-element array at the end of a record (`sections[1]`) stands for a longer one | binutils `elf.c` | T-97a |
 | `if (s == NULL) s = "";` then a loop over `s` stopped by the NUL | libarchive `set_str` | not wrong: it reads two bytes of a one-byte string |
 | `if (a - b > 1) p = buf + a - 2 - b;`: a tested difference is forgotten | radare2 `string_scan_range` | T-97a |
 | a pointer to array rows into a larger block is held to one row | LibRaw `xtrans_interpolate` | T-97a |
 | `if (j == sizeof(buf)) --j;` after a loop that ends there | file `cdf_file_property_info` | open |
-| `container_of`: "pointer '0' is null at dereference" for the offset of a member | radare2 `r_core_getreloc` | open |
-| `for (i = 0; a[i]; i++) free(a[i]);`: the next element is taken for the freed one | krb5 `free_berdata` | open |
-| uthash `HASH_DEL(list, r); free(r);` in `HASH_ITER`: the head is taken for the freed item | nDPI `deleteScanners`, `mergeTables`, `cutBackTo` | open |
+| `container_of`: "pointer '0' is null at dereference" for the offset of a member | radare2 `r_core_getreloc` | T-97b |
+| `for (i = 0; a[i]; i++) free(a[i]);`: the next element is taken for the freed one | krb5 `free_berdata` | open where the element type does not parse (T-97b) |
+| uthash `HASH_DEL(list, r); free(r);` in `HASH_ITER`: the head is taken for the freed item | nDPI `deleteScanners`, `mergeTables`, `cutBackTo` | T-97b |
 | a project assertion is not seen as a check | FFmpeg `av_assert2(size)` | open |
 
 True ones among the new checkers: a stream from `popen` closed with
@@ -227,6 +227,110 @@ checkers included) gave 15 right, 4 unclear, 21 wrong.
 
 The wrong ones need what one function and these summaries do not have: invariants of
 fields and of loops, relations between three values, and what calls write.
+
+### Path reports after T-97b
+
+SecVulEval tune, 774 versions of functions. "Before" is `phase1-review-fixes` with
+T-91 and T-97a (62658d0), "after" adds T-97b. Unique counts one report per project,
+file name, function and line.
+
+| reports | before | after | unique before | unique after |
+|---|---:|---:|---:|---:|
+| `FORWARD_NULL` | 184 | 94 | 99 | 54 |
+| `NULL_RETURNS` | 1,118 | 672 | 505 | 317 |
+| `NULL_ARITH` | 77 | 67 | 43 | 42 |
+| `USE_AFTER_FREE` | 54 | 0 | 13 | 0 |
+| `DOUBLE_FREE` | 22 | 2 | 5 | 1 |
+| `LEAK` | 70 | 66 | 36 | 32 |
+| `UNINIT_SCALAR` | 62 | 33 | 37 | 23 |
+| `UNINIT_PTR` | 14 | 14 | 6 | 6 |
+| `UNINIT_MEMBER` | 167 | 91 | 82 | 38 |
+| `DIV_BY_ZERO` | 64 | 28 | 28 | 16 |
+| `DEAD_ERROR_CHECK` | 859 | 272 | 501 | 147 |
+| fixes found | 6 of 387 | 6 of 387 | | |
+| fixed versions with a report | 12 of 387 | 12 of 387 | | |
+
+The 13 `USE_AFTER_FREE` and 5 `DOUBLE_FREE` reports before were of three projects and
+read as wrong (a correlated global condition, uthash deletion, a flag lost by widening),
+except krb5 `free_berdata`, which is still reported: its element type does not parse, so
+`a[i]->bv_val` reads as `a[i]`.
+
+The same engine rules move reports of other checkers: `DEAD_CODE` 624 to 576 (the header
+of a `for` written by a macro was read as `while (i = 0)`), `FORWARD_BUFFER_OVERFLOW`
+263 to 249, `BACKWARD_BUFFER_OVERFLOW` 146 to 140, `INTEGER_OVERFLOW` 106 to 112 (a
+64-bit offset read from a file and cast to a signed type no longer counts as non-negative).
+
+What a path no longer takes as evidence:
+
+- a test a macro's author wrote: the null or zero it suggests, not the bound it gives;
+- a condition taken both ways with nothing written in between;
+- a loop that may not have run: the list it walks being empty, what its body sets or fills;
+- a test only a callee makes, and a null found only by comparing with another null;
+- unlinking a list element leaves the head on it;
+- a flag or a tested cursor forgotten by widening;
+- an allocation handed to code that is not looked into (it may check);
+- a predicate that accepted the pointer;
+- an unsigned 64-bit range that ends at the signed maximum being bounded there.
+
+Also: a switch over every enumerator has no other way out, a new block is no local
+variable, a compound literal evaluates only its initializer (hand-written `container_of`).
+
+### Judgement of a sample of 40
+
+Drawn uniformly from the 273 unique reports of the eleven checkers above, each read with
+the path that leads to it and the code around it. The sample was drawn before the last two
+rules (64-bit ranges, zeros compared inside a macro); three of its wrong reports are gone
+with them. **As drawn: 23 right, 4 unclear, 13 wrong. Of the 37 still reported: 23 right,
+4 unclear, 10 wrong.** "Right" means the report states a true defect or a true dead check,
+not that it is the CVE.
+
+| project, function | checker | verdict and reason |
+|---|---|---|
+| file `cdf_read` | dead check | unclear: dead only where `off_t` and `size_t` are both 64 bits |
+| gpac `gf_ac3_parser_bs` | dead check | right: the same bound was tested above |
+| gpac `gf_sm_dumper_new` | dead check | right: the enum leaves no other value |
+| gpac `gf_sg_proto_get_field_index_by_name` | dead check | right |
+| libarchive rar `add_value` | dead check | right: tested just after the assignment |
+| libtiff `TIFFReadDirEntryCheckRangeSlong8Long8` | dead check | wrong (gone): a `uint64` can exceed `INT64_MAX` |
+| libvncserver `rfbProcessFileTransferReadBuffer` | dead check | right |
+| nDPI `serializerUnitTest` | dead check | right |
+| oniguruma `compile_bag_memory_node` | dead check | right |
+| radare2 `num_callback` | dead check | wrong (gone): the difference of two `ut64` as `st64` may be negative |
+| radare2 `init_strtab` | dead check | unclear: dead only in the 32-bit instance of shared code |
+| radare2 `store_versioninfo_gnu_verdef` | dead check | right |
+| radare2 `r_bin_file_new_from_bytes` | dead check | right |
+| binutils `bfd_elf_get_elf_syms` | `DIV_BY_ZERO` | wrong (gone): only the multiplication-overflow macro compared with zero |
+| leptonica `pixBlockconvTiled` | `DIV_BY_ZERO` | right: `nx` of 0 passes the guard |
+| imageworsener `iw_process_rows_intermediate_to_final` | `FORWARD_NULL` | unclear: the two flags probably exclude it |
+| neomutt `finalize_chunk` | `FORWARD_NULL` | wrong: the pointer is set whenever the buffer holds data |
+| radare2 `string_scan_range` | `LEAK` | right: `!min` returns without freeing |
+| FreeRDP `update_free` | `NULL_ARITH` | right: called on a partly built object |
+| ImageMagick `super_fgets_w` | `NULL_ARITH` | wrong: a write through `blen` is taken to change `*b` |
+| FreeRDP `sspi_CopyAuthIdentity` | `NULL_RETURNS` | right: `malloc` unchecked |
+| gpac `swf_place_obj` | `NULL_RETURNS` | right |
+| gpac `gf_xml_sax_parse_intern` | `NULL_RETURNS` | unclear: `strrchr` finds `&` if the state is consistent |
+| htmldoc `image_load_png` | `NULL_RETURNS` | right |
+| htmldoc `parse_list` | `NULL_RETURNS` | wrong: the callee returns null only for an argument not passed here |
+| leptonica `pixFewColorsOctcubeQuantMixed` | `NULL_RETURNS` | right |
+| leptonica `pixOctreeQuantByPopulation` | `NULL_RETURNS` | right |
+| libarchive rar `read_exttime` | `NULL_RETURNS` | right: `localtime` may return null |
+| radare2 `r_core_anal_propagate_noreturn` | `NULL_RETURNS` | right |
+| radare2 `r_bin_dwarf_parse_lnp_header` | `NULL_RETURNS` | right |
+| radare2 `Pe32_r_bin_pe_check_sections` | `NULL_RETURNS` | right: `realloc` unchecked |
+| radare2 `bin_pe_parse_imports` | `NULL_RETURNS` | right |
+| radare2 `r_anal_var_get_access_at` | `NULL_RETURNS` | wrong: the callee's precondition macro returns null; the index was checked |
+| radare2 `r_anal_var_remove_access_at` | `NULL_RETURNS` | wrong: the same |
+| vim `maketitle` | `NULL_RETURNS` | wrong: the same call was tested non-null just before |
+| yara `re_yylex` | `NULL_RETURNS` | wrong: the matched rule holds a comma |
+| WavPack `ParseWave64HeaderConfig` | `UNINIT_MEMBER` | right: `data` before `fmt` |
+| gpac `hevc_parse_vps_extension` | `UNINIT_MEMBER` | wrong: the two loops cover the same elements |
+| oniguruma `fix_unset_addr_list` | `UNINIT_MEMBER` | wrong: `num_call` is taken to change between two tests |
+| OpenSC `asn1_decode_p15_object` | `UNINIT_PTR` | wrong: the entry types of a copied table are lost |
+
+The wrong ones left: a relation the code keeps that the path does not (neomutt, yara,
+gpac, OpenSC: 4), a call or a write taken to change what was tested, or a second call to
+answer otherwise (oniguruma, ImageMagick, vim: 3), and a callee whose null return the
+caller excludes (htmldoc, radare2 twice: 3).
 
 ## The subset
 
