@@ -263,6 +263,13 @@ class Arena {
 // Translation unit
 // ---------------------------------------------------------------------------
 
+/// T-89: what the linker knows a function or variable by.
+struct Symbol {
+  std::string name;      ///< mangled name
+  std::string signature; ///< canonical type
+  bool external = false; ///< other units can refer to it
+};
+
 struct TranslationUnit {
   std::string file;
   std::string lang; ///< "c" | "c++" | other
@@ -278,6 +285,11 @@ struct TranslationUnit {
   std::map<std::string, unsigned> unhandledKinds;
   /// Expression/statement cursors the lowering did not visit (expected: 0).
   unsigned droppedChildren = 0;
+  /// T-89, filled when ParseOptions::linkage is set: functions and variables
+  /// with linkage, and fields ("record.field"), by declId.
+  std::map<int, Symbol> symbols;
+  std::map<int, std::string> fieldNames;
+  int declCount = 0;            ///< declIds are below this
   std::unique_ptr<Arena> arena; ///< Owns all nodes and types
 };
 

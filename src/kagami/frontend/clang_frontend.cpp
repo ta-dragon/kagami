@@ -647,6 +647,10 @@ class Lowering {
   std::map<std::string, unsigned> unhandled;
   std::map<std::tuple<std::string, unsigned, unsigned>, ir::SourceLocation> macroSpellings;
   bool skipSystemBodies = false;
+  bool linkage = false; ///< fill symbols and fieldNames
+  std::map<int, ir::Symbol> symbols;
+  std::map<int, std::string> fieldNames;
+  int declCount() const { return static_cast<int>(declIds_.size()); }
 
  private:
   ir::Arena& arena_;
@@ -666,7 +670,45 @@ class Lowering {
     if (clang_Cursor_isNull(decl) || !clang_isDeclaration(clang_getCursorKind(decl)))
       return -1;
     CXCursor canon = clang_getCanonicalCursor(decl);
-    return declIds_.emplace(canon.data[0], static_cast<int>(declIds_.size())).first->second;
+    const auto [it, added] = declIds_.emplace(canon.data[0], static_cast<int>(declIds_.size()));
+    if (added && linkage)
+      noteSymbol(canon, it->second);
+    return it->second;
+  }
+
+  /// T-89: the names other units know `decl` by.
+  void noteSymbol(CXCursor decl, int declId) {
+    const CXCursorKind kind = clang_getCursorKind(decl);
+    if (kind == CXCursor_FieldDecl) {
+      const CXType record = clang_getCursorType(clang_getCursorSemanticParent(decl));
+      fieldNames[declId] =
+          stripTagPrefix(canonicalSpelling(record)) + "." + cxstr(clang_getCursorSpelling(decl));
+      return;
+    }
+    if (kind != CXCursor_FunctionDecl && kind != CXCursor_CXXMethod &&
+        kind != CXCursor_Constructor && kind != CXCursor_Destructor &&
+        kind != CXCursor_ConversionFunction && kind != CXCursor_VarDecl)
+      return;
+    const CXLinkageKind link = clang_getCursorLinkage(decl);
+    if (link == CXLinkage_NoLinkage || link == CXLinkage_Invalid || inSystemHeader(decl))
+      return;
+    // Inside a template nothing has a name of its own yet, and asking for one
+    // is not safe.
+    for (CXCursor p = clang_getCursorSemanticParent(decl);
+         !clang_Cursor_isNull(p) && !clang_isTranslationUnit(clang_getCursorKind(p));
+         p = clang_getCursorSemanticParent(p)) {
+      const CXCursorKind k = clang_getCursorKind(p);
+      if (k == CXCursor_ClassTemplate || k == CXCursor_ClassTemplatePartialSpecialization ||
+          k == CXCursor_FunctionTemplate)
+        return;
+    }
+    ir::Symbol symbol;
+    symbol.name = cxstr(clang_Cursor_getMangling(decl));
+    if (symbol.name.empty())
+      return;
+    symbol.signature = canonicalSpelling(clang_getCursorType(decl));
+    symbol.external = link == CXLinkage_External;
+    symbols.emplace(declId, std::move(symbol));
   }
 
   /// Record a referenced function (or the template it instantiates) as noreturn.
@@ -1785,9 +1827,13 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
 
   Lowering lowering(*res.tu.arena, tu, &covSet);
   lowering.skipSystemBodies = opts.skipSystemHeaderBodies;
+  lowering.linkage = opts.linkage;
   res.tu.root = lowering.run(tuCursor);
   res.tu.droppedChildren = lowering.countDropped(tuCursor);
   res.tu.unhandledKinds = std::move(lowering.unhandled);
+  res.tu.symbols = std::move(lowering.symbols);
+  res.tu.fieldNames = std::move(lowering.fieldNames);
+  res.tu.declCount = lowering.declCount();
   midend::inferNoReturn(res.tu); // same-TU wrappers, before anyone builds a CFG
   res.tu.macroSpellings = std::move(lowering.macroSpellings);
   res.coverage.assign(covSet.begin(), covSet.end());

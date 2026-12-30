@@ -3,17 +3,24 @@
 #include "engine/program.h"
 
 #include "engine/engine_impl.h"
+#include "engine/link.h"
+#include "engine/pack.h"
 
 namespace kagami::engine {
 
 using K = ir::Node::Kind;
 
-namespace {
-
 bool hasBody(const ir::Node& fn) {
   return std::any_of(fn.kids.begin(), fn.kids.end(),
                      [](const ir::Node* k) { return k && k->kind == K::Compound; });
 }
+
+bool followable(const ir::Node& fn, const std::set<const ir::Node*>& incomplete) {
+  return fn.declId >= 0 && !incomplete.count(&fn) && hasBody(fn) &&
+         !(fn.type && isReferenceType(fn.type->returnType));
+}
+
+namespace {
 
 /// Every node that runs or declares something, lambda and local class bodies
 /// included. `fn` is the function it is in (null: at namespace scope).
@@ -95,19 +102,84 @@ std::string recordName(const ir::Type* t) {
 
 } // namespace
 
+bool initializerKnown(const ir::TranslationUnit& tu, const ir::Node& var) {
+  return !var.kids.empty() && tu.arena && isConstantExpression(var.kids.back(), *tu.arena);
+}
+
 Program::Program(const ir::TranslationUnit& tu, const std::vector<ir::Node*>& functions,
-                 const std::set<const ir::Node*>& incomplete) {
+                 const std::set<const ir::Node*>& incomplete, const LinkIndex* link, size_t unit)
+    : tu_(tu), link_(link), unit_(unit), nextDecl_(tu.declCount) {
   for (const ir::Node* fn : functions) {
-    if (fn && fn->declId >= 0 && !incomplete.count(fn) && hasBody(*fn) &&
-        !(fn->type && isReferenceType(fn->type->returnType)))
+    if (fn && followable(*fn, incomplete))
       bodies_.emplace(fn->declId, fn);
   }
   scanGlobals(tu, functions);
+  if (!link_)
+    return;
+  for (const auto& [decl, symbol] : tu.symbols) {
+    if (!symbol.external)
+      continue;
+    externalIds_.emplace(symbol.name, decl);
+    wanted_.emplace(decl, Wanted{true, 0, symbol.name, symbol.signature});
+  }
+  for (const auto& [decl, name] : tu.fieldNames)
+    fieldIds_.emplace(name, decl);
 }
 
-const ir::Node* Program::body(int declId) const {
+const ir::Node* Program::body(int declId) {
   const auto it = bodies_.find(declId);
-  return it == bodies_.end() ? nullptr : it->second;
+  if (it != bodies_.end())
+    return it->second;
+  return import(declId, true);
+}
+
+ir::Node* Program::import(int declId, bool function) {
+  if (!link_ || !tu_.arena)
+    return nullptr;
+  const auto [slot, fresh] = built_.emplace(declId, nullptr);
+  if (!fresh)
+    return slot->second;
+  const auto wanted = wanted_.find(declId);
+  if (wanted == wanted_.end())
+    return nullptr;
+  const Wanted& w = wanted->second;
+  const auto found =
+      w.external ? link_->external(w.name, w.signature) : link_->internal(w.unit, w.name);
+  if (!found || found->item->function != function)
+    return nullptr;
+  const size_t from = found->unit;
+  std::map<std::string, int> locals; // nothing: each use of this code its own
+  ir::Node* node = unpackNode(found->item->code, *tu_.arena, [&](const PackedDecl& d) {
+    switch (d.kind) {
+    case PackedDecl::Kind::External: {
+      const auto [id, added] = externalIds_.emplace(d.name, nextDecl_);
+      if (added)
+        ++nextDecl_;
+      wanted_.emplace(id->second, Wanted{true, 0, d.name, d.signature});
+      return id->second;
+    }
+    case PackedDecl::Kind::Internal: {
+      const auto [id, added] = internalIds_.emplace(std::make_pair(from, d.name), nextDecl_);
+      if (added)
+        ++nextDecl_;
+      wanted_.emplace(id->second, Wanted{false, from, d.name, {}});
+      return id->second;
+    }
+    case PackedDecl::Kind::Field: {
+      const auto [id, added] = fieldIds_.emplace(d.name, nextDecl_);
+      if (added)
+        ++nextDecl_;
+      return id->second;
+    }
+    case PackedDecl::Kind::Local:
+      break;
+    }
+    return nextDecl_++;
+  });
+  built_[declId] = node;
+  if (function)
+    imported_.push_back(node);
+  return node;
 }
 
 const midend::Cfg* Program::cfg(const ir::Node& fn) {
@@ -117,41 +189,48 @@ const midend::Cfg* Program::cfg(const ir::Node& fn) {
   return slot.get();
 }
 
-const ir::Node* Program::constantGlobal(int declId) const {
+const ir::Node* Program::constantGlobal(int declId) {
   const auto it = constants_.find(declId);
-  return it == constants_.end() ? nullptr : it->second;
+  if (it != constants_.end())
+    return it->second;
+  const auto wanted = wanted_.find(declId);
+  if (!link_ || wanted == wanted_.end())
+    return nullptr;
+  const Wanted& w = wanted->second;
+  const auto found =
+      w.external ? link_->external(w.name, w.signature) : link_->internal(w.unit, w.name);
+  if (!found || found->item->function || !found->item->known)
+    return nullptr;
+  // Constant by its definition, by the evidence of its own unit, or written by
+  // no unit of the whole program.
+  if (!found->item->fixed && !(w.external && link_->neverWritten(w.name)))
+    return nullptr;
+  const ir::Node* var = import(declId, false);
+  if (var)
+    borrowed_.insert(declId);
+  return var;
 }
 
-const ir::Node* Program::destructorOf(const ir::Type* type) const {
+const ir::Node* Program::destructorOf(const ir::Type* type) {
   const auto it = destructors_.find(recordName(type));
   return it == destructors_.end() ? nullptr : body(it->second);
 }
 
-void Program::scanGlobals(const ir::TranslationUnit& tu, const std::vector<ir::Node*>& functions) {
+UnitGlobals scanUnitGlobals(const ir::TranslationUnit& tu) {
+  UnitGlobals out;
   if (!tu.root)
-    return;
-  struct Global {
-    const ir::Node* var = nullptr; ///< the definition
-    bool internal = false, constant = false, written = false, taken = false;
-    std::set<int> writers; ///< declIds of the functions that assign it
-  };
-  std::map<int, Global> globals;
-  std::set<int> callbacks; ///< functions used other than by calling them
+    return out;
+  std::map<int, UnitGlobal>& globals = out.vars;
 
   walk(*tu.root, nullptr, nullptr, [&](const ir::Node& n, const ir::Node*, const ir::Node* fn) {
-    if (n.kind == K::Record) {
-      for (const ir::Node* k : n.kids) {
-        if (k && k->kind == K::Function && !k->isVirtual && k->name.rfind('~', 0) == 0)
-          destructors_.emplace(recordName(n.type), k->declId);
-      }
-    }
     if (n.kind != K::Var || n.declId < 0 || !isScalar(n.type) || (fn && !n.hasStaticStorage) ||
         n.type->spelling.find("volatile") != std::string::npos)
       return;
-    Global& g = globals[n.declId];
+    UnitGlobal& g = globals[n.declId];
     g.internal = g.internal || n.isInternal;
     g.constant = g.constant || isConstObject(n.type);
-    if (!g.var || !n.kids.empty())
+    // The definition: with an initializer, else not merely `extern`.
+    if (!g.var || !n.kids.empty() || (g.var->kids.empty() && !n.hasStaticStorage))
       g.var = &n;
   });
 
@@ -175,7 +254,7 @@ void Program::scanGlobals(const ir::TranslationUnit& tu, const std::vector<ir::N
              use = parents[use];
            }
            if (!(use && use->kind == K::Call && !use->kids.empty() && use->kids.front() == child))
-             callbacks.insert(n.declId);
+             out.callbacks.insert(n.declId);
            return;
          }
          const auto it = globals.find(n.declId);
@@ -192,19 +271,32 @@ void Program::scanGlobals(const ir::TranslationUnit& tu, const std::vector<ir::N
            it->second.taken = true;
          }
        });
+  return out;
+}
 
+void Program::scanGlobals(const ir::TranslationUnit& tu, const std::vector<ir::Node*>& functions) {
+  if (!tu.root)
+    return;
+  walk(*tu.root, nullptr, nullptr, [&](const ir::Node& n, const ir::Node*, const ir::Node*) {
+    if (n.kind != K::Record)
+      return;
+    for (const ir::Node* k : n.kids) {
+      if (k && k->kind == K::Function && !k->isVirtual && k->name.rfind('~', 0) == 0)
+        destructors_.emplace(recordName(n.type), k->declId);
+    }
+  });
+  UnitGlobals globals = scanUnitGlobals(tu);
   for (const ir::Node* fn : functions) {
     if (fn && fn->isVirtual)
-      callbacks.insert(fn->declId);
+      globals.callbacks.insert(fn->declId);
   }
-  for (const auto& [decl, g] : globals) {
+  for (const auto& [decl, g] : globals.vars) {
     const ir::Node* init = g.var->kids.empty() ? nullptr : g.var->kids.back();
-    const bool known =
-        init ? tu.arena && isConstantExpression(init, *tu.arena) : g.internal && !g.constant;
+    const bool known = init ? initializerKnown(tu, *g.var) : g.internal && !g.constant;
     if (known && (g.constant || (g.internal && !g.written && !g.taken)))
       constants_.emplace(decl, g.var);
     if (g.internal && !g.taken && std::none_of(g.writers.begin(), g.writers.end(), [&](int w) {
-          return callbacks.count(w) != 0;
+          return globals.callbacks.count(w) != 0;
         }))
       private_.insert(decl);
   }

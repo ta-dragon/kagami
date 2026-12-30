@@ -19,6 +19,8 @@ struct ParseOptions {
   bool keepGoing = true;              ///< Continue past errors (error recovery)
   /// T-81: keep system-header functions as declarations only (no body).
   bool skipSystemHeaderBodies = false;
+  /// T-89: record linkage and field names (ir::TranslationUnit::symbols).
+  bool linkage = false;
 };
 
 struct ParseResult {
