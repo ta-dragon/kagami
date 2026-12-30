@@ -103,10 +103,11 @@ KAGAMI_REVIEW_CASES(
     Case{"WrongCloseOfStream", "c", "DELETE_MISMATCH", true,
          INC "int close(int); void f(void){ FILE* p = fopen(\"a\", \"r\"); if (p) "
              "close((int)(long)p); }\n"},
-    Case{"ReopenedDescriptor", "c", NOALL, false,
-         POSIX
-         "void f(void){ char b[4]; int d = open(\"a\", 0); if (d < 0) return; read(d, b, 4);\n"
-         "  close(d); d = open(\"b\", 0); if (d >= 0) close(d); }\n"},
+    Case{
+        "ReopenedDescriptor", "c", NOALL, false,
+        POSIX
+        "void f(void){ char b[4]; int d = open(\"a\", 0); if (d < 0) return; (void)read(d, b, 4);\n"
+        "  close(d); d = open(\"b\", 0); if (d >= 0) close(d); }\n"},
     // --- leaks of resources ----------------------------------------------------
     Case{"DescriptorLeak", "c", "RESOURCE_LEAK", true,
          POSIX
