@@ -289,8 +289,41 @@ std::vector<BufferAccess> accessesOf(const Context& context, const engine::Index
   return {a};
 }
 
+namespace {
+
+/// `p = &a[id]` with such an `id`: the pointer is made before the array, to be
+/// used later.
+std::optional<BufferFinding> wrappedAddress(const Context& context,
+                                            const engine::IndexEvent& event) {
+  if (!checkedOnlyAbove(context, event.index))
+    return std::nullopt;
+  const ir::Node& n = *event.node;
+  const auto s = subscript(n);
+  if (!s || !s->index || !fixedSize(context, s->base))
+    return std::nullopt;
+  const auto m = engine::memoryAt(context, event.pointer, s->size);
+  if (!m || !m->sized || !m->offset.exact() || *m->offset.lo != 0)
+    return std::nullopt;
+  BufferFinding f;
+  f.kind = Kind::Before;
+  f.node = event.node;
+  f.buffer = textOf(s->base);
+  f.index = textOf(s->index);
+  f.decls = declsOf(n);
+  f.cwe = {787, 129};
+  f.detail = "index '" + f.index + "' of buffer '" + f.buffer +
+             "' can be negative: it was converted from an unsigned value another function "
+             "read, and only its upper limit is checked";
+  f.value = engine::boundsOf(context, event.index).str();
+  return f;
+}
+
+} // namespace
+
 std::optional<BufferFinding> bufferFinding(const Context& context,
                                            const engine::IndexEvent& event) {
+  if (!event.access)
+    return wrappedAddress(context, event);
   const auto accesses = accessesOf(context, event);
   if (accesses.empty())
     return std::nullopt;

@@ -134,3 +134,13 @@ KAGAMI_REVIEW_CASES(
          "struct S { char* s; int len; };\n"
          "void make(struct S* s, int n){ s->len=n; s->s=malloc(s->len+1); }\n"
          "void end(struct S* s, int i){ if(i>s->len) return; s->s[i]=0; }"});
+
+KAGAMI_REVIEW_CASES(
+    T96SignedAddress,
+    Case{"address_checked_only_above", "c", "BACKWARD_BUFFER_OVERFLOW", true,
+         IDS "int f(struct A* a){ int id=ue(); struct S* s; if(id>=32) return -1;\n"
+             "  s=&a->sps[id]; return s->state; }"},
+    // Sixteen bits cannot read a number that wraps.
+    Case{"narrow_reader", "c", "BACKWARD_BUFFER_OVERFLOW", false,
+         "extern unsigned rb16(void); struct S { int state; }; struct A { struct S sps[32]; };\n"
+         "int f(struct A* a){ int id=rb16(); if(id>=32) return -1; return a->sps[id].state; }"});

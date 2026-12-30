@@ -235,7 +235,9 @@ bool Engine::fromCall(const Value& v, int depth) const {
     return false;
   const SymInfo& info = u_.sym(v.id);
   if (info.source && info.source->kind == ir::Node::Kind::Call && !info.pointer)
-    return info.op.find("len") == std::string::npos; // a length is not data
+    // A length is not data, and `rb16` or `r8` cannot read a large number.
+    return info.op.find("len") == std::string::npos && info.op.find('8') == std::string::npos &&
+           info.op.find("16") == std::string::npos && info.op.find("24") == std::string::npos;
   for (const Value& a : info.args) {
     if (fromCall(a, depth + 1))
       return true;
