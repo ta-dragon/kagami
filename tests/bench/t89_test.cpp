@@ -182,6 +182,25 @@ const Project kProjects[] = {
      {{"a.c", LIBC "void keep(int *p);\nint main(void){ int *p = malloc(4); keep(p); return 0; }"},
       {"b.c",
        "static int *kept;\nvoid keep(int *p){ kept = p; }\nint *get(void){ return kept; }"}}},
+    // --- a parameter declared as an array is the pointer it was given ---
+    {"array_parameter_releases",
+     "LEAK",
+     false,
+     {{"a.c", LIBC "void drop(int *all[]);\n"
+                   "int main(void){ int *all[3]; all[1] = malloc(4); drop(all); return 0; }"},
+      {"b.c", LIBC "void drop(int *all[]){ free(all[1]); }"}}},
+    {"array_parameter_keeps",
+     "LEAK",
+     true,
+     {{"a.c", LIBC "void look(int *all[]);\n"
+                   "int main(void){ int *all[3]; all[1] = malloc(4); look(all); return 0; }"},
+      {"b.c", "void look(int *all[]){ if (all[1]) *all[1] = 0; }"}}},
+    {"array_parameter_element_null",
+     NUL,
+     true,
+     {{"a.c", "void put(int *all[]);\n"
+              "int main(void){ int *all[3]; all[1] = 0; put(all); return 0; }"},
+      {"b.c", "void put(int *all[]){ *all[1] = 1; }"}}},
     // --- globals of the whole program ---
     {"const_global",
      "DIV_BY_ZERO",

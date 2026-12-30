@@ -220,6 +220,9 @@ class Engine {
   Outs evalDelete(State st, const ir::Node* n);
   void readPrinted(State& st, const ir::Node* call, const std::vector<Value>& args);
   bool inCallee() const { return frame_ && frame_->depth > 0; }
+  /// A parameter declared as an array, in a followed call: it is the pointer
+  /// the caller gave (C adjusts its type).
+  bool boundArray(int declId) const;
   /// In a callee: the facts it was entered with, where its own tests of a
   /// value of the caller's have since narrowed them.
   std::optional<Facts> heard(const State& st, const Value& v) const;
