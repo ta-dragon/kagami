@@ -147,61 +147,83 @@ True ones among the new checkers: a stream from `popen` closed with
 
 ### Buffer reports after T-97a
 
-SecVulEval tune, 774 versions of functions:
+SecVulEval tune, 774 versions of functions. "Before" is the tree with T-88 and T-93
+and without T-97a, "after" is the same tree with it:
 
 | reports | before | after |
 |---|---:|---:|
-| `FORWARD_BUFFER_OVERFLOW` | 258 | 171 |
-| `BACKWARD_BUFFER_OVERFLOW` | 231 | 106 |
-| `OFF_BY_ONE` | 44 | 2 |
-| `STR_FUNC_MISUSE`, `ALLOC_SIZE_MISMATCH` | 31, 10 | 31, 10 |
-| fixes found | 7 of 387 | 5 of 387 |
+| `FORWARD_BUFFER_OVERFLOW` | 416 | 263 |
+| `BACKWARD_BUFFER_OVERFLOW` | 265 | 146 |
+| `OFF_BY_ONE` | 56 | 2 |
+| `STR_FUNC_MISUSE`, `ALLOC_SIZE_MISMATCH` | 31, 12 | 31, 12 |
+| fixes found | 8 of 387 | 6 of 387 |
 | fixed versions with a report | 16 of 387 | 11 of 387 |
 
 The two finds that are gone were wrong reports on lines the fix happens to touch
 (OpenSC `myeid_enc_dec_sym`: "can reach 15 (length 16)"; FFmpeg `track_header`: a loop
-counter at -2). CASTLE and Juliet (12,000) recall and clean hits, and the reports on
-cJSON and zlib, are unchanged.
+counter at -2). CASTLE (51.6% / 45.3%) and Juliet (4,000; 31.9% / 29.5%) recall and
+clean hits and the reports on cJSON (1) are unchanged. zlib goes from 128 to 130: two
+`SHIFT_PROBLEM` in `examples/enough.c`. Without T-97a, `main` runs out of budget there
+and never gets that far; with it `main` is finished.
 
 What changed: `x - x` is 0; signed `+` and `-` keep their range when they might
-overflow; `x > 0 || x == 0` is `x >= 0`; pointer comparisons narrow a pointer; a
-pointer offset and an index are not both taken at their largest; a cast to rows
-does not size a block or a pointer parameter; the NUL of a literal is known; a loop
-that did not run is no evidence about its limit; `strlen` and `strcmp` write nothing
-in a loop; a counter from 0 that only goes up stays non-negative; nothing is
-reported where the bounds contradict each other; `OFF_BY_ONE` does not guess from
-arrays the loop does not index, a constant minus one, or `tail[1]`.
+overflow; a constant shifted by a bounded count and an `&` of two known values are
+known; `x > 0 || x == 0` is `x >= 0`; pointer comparisons narrow a pointer; a pointer
+offset and an index are not both taken at their largest; a cast to rows does not size
+a block or a pointer parameter; the NUL of a literal is known; a loop that did not run
+is no evidence about its limit; `strlen` and `strcmp` write nothing in a loop; a
+counter from 0 that only goes up stays non-negative; nothing is reported where the
+bounds contradict each other; `OFF_BY_ONE` does not guess from arrays the loop does
+not index, a constant minus one, or `tail[1]`. In followed calls: a callee's own test
+still bounds the caller's value, and what a callee assumed of a value holds for what
+is computed from it.
 
 ### Judgement of what is left
 
-The 279 buffer and off-by-one reports come from only 29 distinct functions, so all of
-them were read (one report each, with the code that leads to it). **9 right, 5 unclear,
-15 wrong: the aim of "mostly right" is not reached.**
+The forward, backward and off-by-one reports come from 44 distinct functions, so all
+of them were judged (one report each, with the code that leads to it) instead of a
+sample. **13 right, 6 unclear, 25 wrong: the aim of "mostly right" is not reached.** A
+random 40 of the 53 functions with any buffer-family report (string and allocation
+checkers included) gave 15 right, 4 unclear, 21 wrong.
 
 | project, function | report | verdict and reason |
 |---|---|---|
-| FFmpeg `unpack_vlcs` | index 64 of 64 | right |
+| Bento4 `ToString` | index 15 of 15 | right: `<=` for `<` |
 | FFmpeg `aa_read_header` | `TOC[-1]` | right: fewer than two entries leave the index at -1 |
+| FFmpeg `jp2_find_codestream` | index 4 of 4 | right: `||` for `&&` |
+| FFmpeg `unpack_vlcs` | index 64 of 64 | right |
+| OpenSC `setcos_pin_index_44` | index 55 of 14 | right: `sizeof` passed for the number of elements |
 | OpenSC `tcos_compute_signature` | offset -126 | right: the length check is weaker than the buffer |
-| gpac `hevc_parse_vps_extension` | index 16 of 16 | right |
+| file `cdf_clsid_to_mime` | index 1 of 1 | right: the table has no terminator |
 | gpac `gf_eac3_parser_bs` | index 6 of 4 | right |
+| gpac `hevc_parse_vps_extension` | index 16 of 16 | right |
 | htmldoc `pspdf_transform_page` | index 16 of 16 | right: the check only logs |
+| libarchive rar `expand` | index 28 of 28 | right: `>` for `>=` |
 | libarchive `set_str_utf16be` | 2 bytes of `""` | right |
-| libarchive rar `expand` | index 60 of 60 | right: `>` for `>=` |
 | yara `_yr_object_lookup` | index 256 of 256 | right |
 | gpac `gf_ac3_parser_bs` | index 15 of 8 | unclear: the check is twice too weak, a 3-bit read saves it |
+| gpac `long2str` | past the header buffer | unclear: only if the headers outgrow the buffer |
 | gpac `nhmldump_config_side_stream`, `nhmldump_configure_pid` | `strcat` past the end | unclear: only for a name of the largest length |
 | libmobi `mobi_search_links_kf7`, `mobi_find_attrvalue` | index -1 | unclear: needs an input the caller may exclude |
-| vim `ex_else`, `ex_continue`, `ex_catch`, `ex_finally` | index -1 | wrong: the code tests for -1 elsewhere, vim's own invariant excludes it |
+| vim `ex_else`, `ex_continue`, `ex_catch`, `ex_finally` | index -1 | wrong: vim's own invariant excludes it |
 | vim `set_context_in_set_cmd`, `compile_exec` | index -2, offset -1 | wrong: correlated conditions |
+| vim `tagstack_shift` | index 20 of 20 | wrong: a field never exceeds the array |
+| vim `emacs_tags_new_filename` | index 42 of 42 | wrong: a call given one field is taken to change another |
 | leptonica `pixOctreeQuantizePixels`, `pixDitherOctindexWithCmap` | `w - 1` is -1 | wrong: an image has a width |
+| imageworsener `put_sample_convert_from_linear` | channel -2 | wrong: the channel is -1 or a real one |
 | FFmpeg `jpeg2000_decode_tile` | plane -1 | wrong (cause not reduced) |
+| FFmpeg `xor_block` | 8 bytes of 4 | wrong: `(4 - a) & 3` of a non-zero `a` is not 0 |
 | oniguruma `disable_noname_group_capture` | index 2 of 2 | wrong: a member used as size and bound is re-read after calls |
 | oniguruma `concat_opt_exact_str` | index 24 of 24 | wrong: `i + len <= MAX` with `j < len` is not used for `i + j` |
 | libarchive 7zip `read_SubStreamsInfo` | past a block | wrong: the block holds the sum the loop walks |
 | OpenSC `cac_cac1_get_certificate` | byte 4196 of 4096 | wrong: needs what the transmit call writes back |
 | gpac `AVI_close` | index 97 of 8 | wrong: the count is limited where it grows |
 | file `cdf_file_property_info` | index 1025 of 1024 | wrong: `--j` after the loop |
+| nDPI `parseOptions` | index 16 of 16 | wrong: the other branch limits the count while filling |
+| radare2 `r_core_set_asmqjmps` | index 6 of 6 | wrong: the loop adds at most three characters |
+| tcpdump `copy_argv` | 1 byte of 0 | wrong: the two loops over `argv` run alike |
+| yara `_yr_re_fiber_sync` | `stack[-1]` | wrong: the opcodes come in pairs |
+| yara `re_yy_load_buffer_state`, `re_yypush_buffer_state` | index 1 of 1 | wrong: `memset` of the new block is not read back |
 
 The wrong ones need what one function and these summaries do not have: invariants of
 fields and of loops, relations between three values, and what calls write.
