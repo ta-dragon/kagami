@@ -2,6 +2,7 @@
 
 #include "checkers/off_by_one.h"
 
+#include "checkers/buffer_access.h"
 #include "checkers/path_values.h"
 
 #include <algorithm>
@@ -156,19 +157,18 @@ void OffByOneChecker::onOperator(engine::Context& context, const engine::Operato
 }
 
 void OffByOneChecker::onIndex(engine::Context& context, const engine::IndexEvent& event) {
-  for (const Overrun& o : overruns(context, event)) {
-    if (o.kind != Overrun::Kind::Equal)
-      continue;
-    engine::Context::Report r;
-    r.defect = defect(193);
-    r.defect.notes.push_back(o.detail);
-    r.sink = o.node;
-    r.eventKind = "offbyone";
-    r.symbol = o.buffer;
-    r.value = "too many";
-    r.decls = o.decls;
-    context.report(std::move(r));
-  }
+  const auto f = bufferFinding(context, event);
+  if (!f || f->kind != BufferFinding::Kind::Equal)
+    return;
+  engine::Context::Report r;
+  r.defect = defect(193);
+  r.defect.notes.push_back(f->detail);
+  r.sink = f->node;
+  r.eventKind = "offbyone";
+  r.symbol = f->buffer;
+  r.value = "too many";
+  r.decls = f->decls;
+  context.report(std::move(r));
 }
 
 } // namespace kagami::checkers

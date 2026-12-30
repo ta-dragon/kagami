@@ -156,7 +156,7 @@ void RedundantAssignmentChecker::check(const flow::Function& fn,
       continue;
     const ir::Node* value = flow::stripCasts(s.value);
     if (!value || value->kind == K::NullLiteral || value->kind == K::InitList ||
-        flow::hasSideEffects(*s.value))
+        (value->floatValue && *value->floatValue == 0) || flow::hasSideEffects(*s.value))
       continue;
     if (const auto v = fn.constant(s.value); v && (*v == 0 || *v == -1))
       continue;

@@ -59,6 +59,7 @@ struct DerefEvent {
   std::string name;       ///< source text of the pointer
   std::vector<int> decls; ///< variables the pointer expression reads
   bool byCall = false;    ///< the dereference happens inside a callee
+  bool write = false;     ///< the access stores
 };
 
 /// free / fclose / delete / realloc of an object (null pointers excluded).
@@ -112,6 +113,7 @@ struct IndexEvent {
   Value pointer;
   Value index;
   bool access = true; ///< false: only the address is taken
+  bool write = false; ///< the access stores
 };
 
 /// Call of a named function, before its effects.
@@ -158,6 +160,7 @@ struct ConditionSummary {
   Nullness nullness = Nullness::Unknown;
   std::string rangeText;        ///< known integer range of the subject
   bool fromDeref = false;       ///< decided only by an earlier dereference
+  bool fromLength = false;      ///< decided by a string length the engine worked out
   bool nullTest = false;        ///< p, !p, p == 0, p != 0
   bool freshAssignment = false; ///< on every path: assigned, then not read
 };

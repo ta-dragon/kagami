@@ -144,6 +144,9 @@ struct SymInfo {
   SymId origin = 0;
   bool mayBeNull = false; ///< that call may return null
   bool stored = false;    ///< a null a callee put into the caller's memory
+  /// Pointer arithmetic (`args`: pointer and amount, `op`: + or -): size in
+  /// bytes of what the pointer expression points to.
+  long long step = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -203,6 +206,35 @@ class Universe {
     const auto it = extents_.find(r);
     return it == extents_.end() ? nullptr : &it->second;
   }
+  /// Size of the elements of an object that is not a declared array.
+  void setStride(RegionId r, long long bytes) { strides_.emplace(r, bytes); }
+  long long stride(RegionId r) const {
+    if (const Extent* e = extent(r))
+      return e->element;
+    const auto it = strides_.find(r);
+    return it == strides_.end() ? 0 : it->second;
+  }
+  /// A union member: the bytes around it belong to the same object.
+  void setOverlapped(RegionId field) { overlapped_.insert(field); }
+  bool overlapped(RegionId r) const {
+    for (; r; r = regions_[r].parent) {
+      if (overlapped_.count(r))
+        return true;
+    }
+    return false;
+  }
+  /// `sizeof` of the record a member region belongs to.
+  void setRecordSize(RegionId field, long long bytes) { records_.emplace(field, bytes); }
+  long long recordSize(RegionId field) const {
+    const auto it = records_.find(field);
+    return it == records_.end() ? 0 : it->second;
+  }
+  /// The string literal a region holds.
+  void setLiteral(RegionId r, const ir::Node* node) { literals_.emplace(r, node); }
+  const ir::Node* literal(RegionId r) const {
+    const auto it = literals_.find(r);
+    return it == literals_.end() ? nullptr : it->second;
+  }
 
  private:
   std::vector<Region> regions_;
@@ -210,6 +242,9 @@ class Universe {
   std::vector<SymInfo> syms_;
   std::map<std::string, SymId> interned_;
   std::map<RegionId, Extent> extents_;
+  std::map<RegionId, long long> strides_, records_;
+  std::set<RegionId> overlapped_;
+  std::map<RegionId, const ir::Node*> literals_;
   std::set<RegionId> shifted_;
 };
 
@@ -249,6 +284,17 @@ struct Object {
   bool dead = false; ///< a local of a callee that returned; still referred to
 };
 
+/// What the path knows about the terminator of the characters in an object.
+/// Positions count characters of `width` bytes from the start of the object.
+struct StringFact {
+  long long width = 1;          ///< 0: the whole object is zero (calloc)
+  long long nonzero = 0;        ///< the first `nonzero` characters are not NUL
+  std::optional<long long> end; ///< there is a NUL at or before this position
+  Value length;                 ///< symbolic length of the string (Sym 0: none)
+  bool restUnset = false;       ///< nothing after `nonzero` was ever written
+  bool limit = false;           ///< `end` is only the bound of an API (fgets)
+};
+
 /// realloc whose result has not been checked yet.
 struct PendingRealloc {
   RegionId old = 0;
@@ -278,6 +324,7 @@ struct State {
   /// Blocks whose pointer a failed `x = realloc(x, n)` overwrote with null.
   std::vector<std::pair<const ir::Node*, RegionId>> lost;
   std::vector<Relation> relations;
+  FlatMap<RegionId, StringFact> strings;     ///< keyed by the character object
   std::vector<RegionId> uninit;              ///< aggregates declared without initializer
   std::vector<int> fresh;                    ///< declIds assigned and not read since
   FlatMap<const ir::Node*, int> allocations; ///< executions per site

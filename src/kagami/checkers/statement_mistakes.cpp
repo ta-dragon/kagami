@@ -208,6 +208,13 @@ std::optional<TypeLimit> typeLimit(const flow::Function& fn, const ir::Node& n) 
   return std::nullopt;
 }
 
+bool startsLine(const std::string& source, const ir::Node& n) {
+  size_t at = std::min<size_t>(n.loc.offset, source.size());
+  while (at > 0 && (source[at - 1] == ' ' || source[at - 1] == '\t'))
+    --at;
+  return at == 0 || source[at - 1] == '\n';
+}
+
 /// The comparisons that decide an `if`. DEAD_ERROR_CHECK follows the paths to
 /// them and reports those that never go one way.
 std::set<const ir::Node*> ifConditions(const flow::Function& fn) {
@@ -284,7 +291,12 @@ void MisleadingBlockChecker::check(const flow::Function& fn, std::vector<analysi
       if (next->loc.line == h.body->loc.line) {
         // `if (x) a(); b();` — the compact `...; break;` is not taken for this.
         // Behind `return;` and its like, nobody takes the rest for guarded.
-        misleading = next->kind != K::Break && next->kind != K::Continue && !jumps(*h.body);
+        const bool more =
+            i + 2 < n.kids.size() && n.kids[i + 2] && n.kids[i + 2]->loc.line == next->loc.line;
+        // Only when the line is the header, its body and one more: in densely written code
+        // several statements on a line are the style, not a mistake.
+        misleading = next->kind != K::Break && next->kind != K::Continue && !jumps(*h.body) &&
+                     startsLine(*fn.source(), *s) && !more;
       } else if (h.body->loc.line > s->loc.line) {
         bool begins = false;
         const std::string body = indentOf(fn, *h.body);

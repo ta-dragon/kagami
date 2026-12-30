@@ -371,6 +371,7 @@ void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
   st.store.eraseIf([&](const auto& item) { return owned(item.first); });
   markStoredNulls(st);
   st.objects.eraseIf([&](const auto& item) { return owned(item.first); });
+  st.strings.eraseIf([&](const auto& item) { return owned(item.first); });
   for (const RegionId r : referred)
     st.objects[r].dead = true;
   std::erase_if(st.uninit, owned);

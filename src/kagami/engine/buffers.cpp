@@ -1,0 +1,485 @@
+// src/kagami/engine/buffers.cpp — memory views, strings and format lengths.
+
+#include "engine/buffers.h"
+
+#include "midend/int_type.h"
+
+#include <algorithm>
+#include <cctype>
+
+namespace kagami::engine {
+
+namespace {
+
+std::optional<Linear> linear(const Context& context, const Value& v, int depth) {
+  if (v.kind == Value::Kind::Int) {
+    if (!v.type.isSigned && v.type.width >= 64 && v.bits < 0)
+      return std::nullopt;
+    return Linear::constant(v.bits);
+  }
+  if (!v.isSym() || v.id == 0)
+    return std::nullopt;
+  const SymInfo& info = context.universe().sym(v.id);
+  if (info.pointer)
+    return std::nullopt;
+  if (const auto r = context.knownRange(v); r && r->lo == r->hi)
+    return Linear::constant(r->lo);
+  const Linear self{v.id, 1, 0};
+  if (!info.interned || depth > 6)
+    return self;
+  if (info.args.size() == 1 && info.op.rfind("cast", 0) == 0 && info.type) {
+    // A widening conversion keeps the value; so does a narrower one of a
+    // string length in practice.
+    const Value& from = info.args[0];
+    if (from.isSym()) {
+      const SymInfo& source = context.universe().sym(from.id);
+      if (source.op == "strlen" || (source.type && source.type->width <= info.type->width))
+        return linear(context, from, depth + 1);
+    }
+    return self;
+  }
+  if (info.args.size() != 2)
+    return self;
+  const auto a = [&] { return linear(context, info.args[0], depth + 1); };
+  const auto b = [&] { return linear(context, info.args[1], depth + 1); };
+  std::optional<Linear> out;
+  if (info.op == "+") {
+    out = plus(a(), b());
+  } else if (info.op == "-") {
+    out = plus(a(), times(b(), Linear::constant(-1)));
+  } else if (info.op == "*") {
+    out = times(a(), b());
+  } else if (info.op == "<<") {
+    const auto n = b();
+    if (n && n->isConstant() && n->add >= 0 && n->add < 30)
+      out = times(a(), Linear::constant(1LL << n->add));
+  }
+  return out ? out : self;
+}
+
+std::optional<long long> mul(std::optional<long long> a, long long b) { return combine("*", a, b); }
+
+/// Memory of the object `object` itself, at offset 0.
+Memory objectMemory(const Context& context, RegionId object) {
+  const Universe& u = context.universe();
+  Memory m;
+  m.object = object;
+  m.offset = {0, 0};
+  const RegionKind root = u.rootKind(object);
+  switch (root) {
+  case RegionKind::Local:
+    m.storage = Storage::Stack;
+    break;
+  case RegionKind::Global:
+  case RegionKind::Literal:
+    m.storage = Storage::Static;
+    break;
+  case RegionKind::Heap:
+    m.storage = Storage::Heap;
+    break;
+  default:
+    break;
+  }
+  for (RegionId r = object; r; r = u.get(r).parent)
+    m.member = m.member || u.get(r).kind == RegionKind::Field;
+  m.overlapped = u.overlapped(object);
+  const Object* o = context.objectAt(u.rootOf(object));
+  if (root == RegionKind::Heap && o) {
+    m.allocation = o->allocNode;
+    if (o->family == Family::None)
+      m.storage = Storage::Stack; // alloca
+  }
+  if (const Extent* e = u.extent(object)) {
+    m.sized = true;
+    m.size = {e->bytes, e->bytes};
+    m.bytes = Linear::constant(e->bytes);
+    m.element = e->element;
+    // A member array at the end of an over-allocated record stands for more.
+    if (u.get(object).kind == RegionKind::Field && root == RegionKind::Heap) {
+      const RegionId parent = u.get(object).parent;
+      const Object* block = u.get(parent).kind == RegionKind::Heap ? o : nullptr;
+      const long long record = u.recordSize(object);
+      if (block && block->size && record) {
+        const Bounds bytes =
+            multiply(boundsOf(context, block->size->first), boundsOf(context, block->size->second));
+        if (!bytes.hi || *bytes.hi > record)
+          m.sized = false;
+      }
+    }
+    return m;
+  }
+  m.element = u.stride(object);
+  if (o && o->size && u.get(object).parent == 0) {
+    const Bounds count = boundsOf(context, o->size->first);
+    const Bounds each = boundsOf(context, o->size->second);
+    m.sized = true;
+    m.size = multiply(count, each);
+    m.bytes = times(linearOf(context, o->size->first), linearOf(context, o->size->second));
+    if (each.exact() && *each.lo > 1)
+      m.element = *each.lo;
+  }
+  return m;
+}
+
+std::optional<Memory> view(const Context& context, const Value& v, long long stride, int depth) {
+  if (depth > 12)
+    return std::nullopt;
+  const Universe& u = context.universe();
+  if (v.kind == Value::Kind::Addr) {
+    const Region& r = u.get(v.id);
+    const bool element = r.kind == RegionKind::Element;
+    const RegionId object = element ? r.parent : v.id;
+    Memory m = objectMemory(context, object);
+    if (element && r.index < 0) {
+      m.offset = {};
+      m.at.reset();
+      m.computed = true;
+    } else if (element && r.index > 0) {
+      const long long size = m.element ? m.element : stride;
+      if (!size)
+        return std::nullopt;
+      const auto bytes = mul(r.index, size);
+      if (!bytes)
+        return std::nullopt;
+      m.offset = {*bytes, *bytes};
+      m.at = Linear::constant(*bytes);
+    }
+    return m;
+  }
+  if (!v.isSym() || v.id == 0)
+    return std::nullopt;
+  const SymInfo& info = u.sym(v.id);
+  if (!info.pointer)
+    return std::nullopt;
+  if (info.args.size() == 2 && (info.op == "+" || info.op == "-")) {
+    if (!info.step)
+      return std::nullopt;
+    const auto isPointer = [&](const Value& x) {
+      return x.kind == Value::Kind::Addr || (x.isSym() && u.sym(x.id).pointer);
+    };
+    const bool first = isPointer(info.args[0]);
+    auto m = view(context, info.args[first ? 0 : 1], info.step, depth + 1);
+    if (!m)
+      return std::nullopt;
+    const Value& n = info.args[first ? 1 : 0];
+    const Bounds each{info.step, info.step};
+    const Bounds bytes = multiply(boundsOf(context, n), each);
+    auto term = times(linearOf(context, n), Linear::constant(info.step));
+    if (info.op == "-") {
+      m->offset = subtract(m->offset, bytes);
+      term = times(term, Linear::constant(-1));
+    } else {
+      m->offset = add(m->offset, bytes);
+    }
+    m->at = plus(m->at, term);
+    if (m->at && m->at->isConstant())
+      m->offset = {m->at->add, m->at->add};
+    m->computed = true;
+    return m;
+  }
+  if (info.region && u.get(info.region).kind != RegionKind::Pointee)
+    return view(context, Value::address(info.region), stride, depth + 1);
+  // What a parameter or a call result points to: the size is unknown.
+  Memory m;
+  m.object = info.region;
+  m.offset = {0, 0};
+  m.element = info.region ? u.stride(info.region) : 0;
+  return m;
+}
+
+} // namespace
+
+std::optional<Linear> linearOf(const Context& context, const Value& v) {
+  return linear(context, v, 0);
+}
+
+std::optional<Linear> plus(const std::optional<Linear>& a, const std::optional<Linear>& b) {
+  if (!a || !b || (a->sym && b->sym && a->sym != b->sym))
+    return std::nullopt;
+  const auto add = combine("+", a->add, b->add);
+  const auto scale = combine("+", a->scale, b->scale);
+  if (!add || !scale)
+    return std::nullopt;
+  return Linear{*scale ? (a->sym ? a->sym : b->sym) : 0, *scale, *add};
+}
+
+std::optional<Linear> times(const std::optional<Linear>& a, const std::optional<Linear>& b) {
+  if (!a || !b || (a->sym && b->sym))
+    return std::nullopt;
+  const Linear& k = a->sym ? *b : *a;
+  const Linear& x = a->sym ? *a : *b;
+  const auto add = combine("*", x.add, k.add);
+  const auto scale = combine("*", x.scale, k.add);
+  if (!add || !scale)
+    return std::nullopt;
+  return Linear{*scale ? x.sym : 0, *scale, *add};
+}
+
+std::optional<long long> difference(const std::optional<Linear>& a,
+                                    const std::optional<Linear>& b) {
+  if (!a || !b || a->sym != b->sym || a->scale != b->scale)
+    return std::nullopt;
+  return combine("-", a->add, b->add);
+}
+
+std::optional<Memory> memoryAt(const Context& context, const Value& pointer, long long stride) {
+  return view(context, pointer, stride, 0);
+}
+
+Memory wholeArray(const Context& context, Memory m) {
+  const Universe& u = context.universe();
+  while (m.object) {
+    const Region r = u.get(m.object);
+    if (r.kind != RegionKind::Element || r.index < 0)
+      break;
+    Memory outer = objectMemory(context, r.parent);
+    const Extent* inner = u.extent(m.object);
+    if (!inner || !outer.sized)
+      break;
+    const auto bytes = mul(r.index, inner->bytes);
+    if (!bytes)
+      break;
+    outer.offset = add(m.offset, {*bytes, *bytes});
+    outer.at = plus(m.at, Linear::constant(*bytes));
+    outer.computed = m.computed;
+    m = outer;
+  }
+  return m;
+}
+
+Length lengthAt(const Context& context, const Memory& m, long long width) {
+  Length out;
+  out.chars.lo = 0;
+  if (!m.object || width <= 0 || !m.offset.exact() || *m.offset.lo < 0 || *m.offset.lo % width)
+    return out;
+  const long long at = *m.offset.lo / width;
+  StringFact literal;
+  const StringFact* f = nullptr;
+  if (const ir::Node* node = context.universe().literal(m.object)) {
+    literal = literalFact(*node);
+    f = &literal;
+  } else {
+    f = context.state().strings.find(m.object);
+  }
+  if (!f || (f->width && f->width != width))
+    return out;
+  if (f->width == 0) { // zero filled
+    out.chars = {0, 0};
+    out.exact = Linear::constant(0);
+    return out;
+  }
+  if (at == 0 && f->length.isSym() && f->length.id) {
+    out.symbol = f->length;
+    out.exact = linearOf(context, f->length);
+    if (const Bounds b = boundsOf(context, f->length); b.lo && *b.lo > 0)
+      out.chars.lo = *b.lo;
+  }
+  if (at > f->nonzero)
+    return out;
+  out.chars.lo = std::max(*out.chars.lo, f->nonzero - at);
+  if (f->end && !f->limit && *f->end >= at) {
+    out.chars.hi = *f->end - at;
+    if (*f->end == f->nonzero)
+      out.exact = Linear::constant(*f->end - at);
+  }
+  if (!f->end && m.sized && m.size.exact() && !m.overlapped && at * width < *m.size.lo) {
+    const long long room = *m.size.lo / width;
+    if (f->restUnset || f->nonzero >= room) {
+      out.unterminated = true;
+      out.chars = {room - at, std::nullopt};
+    }
+  }
+  return out;
+}
+
+StringFact literalFact(const ir::Node& literal) {
+  StringFact f;
+  const ir::Type* t = literal.type;
+  if (!t || !t->arraySize || !*t->arraySize)
+    return f;
+  const long long n = static_cast<long long>(*t->arraySize);
+  f.width = std::max<long long>(1, t->sizeBytes / n);
+  const auto text = literalText(literal);
+  const long long length = text ? static_cast<long long>(text->size()) : n - 1;
+  f.end = std::min(length, n - 1);
+  // Without the spelling, an embedded NUL is possible.
+  f.nonzero = text ? *f.end : 0;
+  return f;
+}
+
+std::optional<std::string> literalText(const ir::Node& literal) {
+  const std::string& s = literal.stringValue;
+  std::string out;
+  bool inside = false, any = false;
+  for (size_t i = 0; i < s.size(); ++i) {
+    const char c = s[i];
+    if (!inside) {
+      if (c == '"')
+        inside = any = true;
+      else if (c == 'R')
+        return std::nullopt; // raw literal
+      continue;
+    }
+    if (c == '"') {
+      inside = false;
+      continue;
+    }
+    if (c != '\\' || i + 1 >= s.size()) {
+      out += c;
+      continue;
+    }
+    const char e = s[++i];
+    int digits = 0, limit = 0, value = 1;
+    if (e >= '0' && e <= '7') {
+      --i;
+      limit = 3;
+    } else if (e == 'x' || e == 'u' || e == 'U') {
+      limit = e == 'x' ? 8 : e == 'u' ? 4 : 8;
+    }
+    if (limit) {
+      value = 0;
+      for (; digits < limit && i + 1 < s.size(); ++digits) {
+        const unsigned char d = static_cast<unsigned char>(s[i + 1]);
+        if (e >= '0' && e <= '7' ? d < '0' || d > '7' : !std::isxdigit(d))
+          break;
+        value |= d != '0';
+        ++i;
+      }
+    }
+    if (!value)
+      return out; // the string ends at its first NUL
+    out += '?';
+  }
+  return any ? std::optional<std::string>(out) : std::nullopt;
+}
+
+std::optional<Formatted> formatted(const Context& context, const std::vector<Value>& args,
+                                   size_t format) {
+  if (format >= args.size())
+    return std::nullopt;
+  const Universe& u = context.universe();
+  const auto memory = memoryAt(context, args[format]);
+  const ir::Node* literal = memory && memory->object ? u.literal(memory->object) : nullptr;
+  if (!literal || !memory->offset.exact() || *memory->offset.lo != 0)
+    return std::nullopt;
+  const auto text = literalText(*literal);
+  if (!text)
+    return std::nullopt;
+  const std::string& s = *text;
+  Formatted out;
+  long long lo = 0;
+  std::optional<long long> hi = 0;
+  size_t next = format + 1;
+  const auto number = [&](size_t& i) -> std::optional<long long> {
+    std::optional<long long> v;
+    for (; i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])) && v.value_or(0) < 100000;
+         ++i)
+      v = v.value_or(0) * 10 + (s[i] - '0');
+    return v;
+  };
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] != '%') {
+      ++lo;
+      hi = combine("+", hi, 1);
+      continue;
+    }
+    ++i;
+    while (i < s.size() && std::string("-+ #0'").find(s[i]) != std::string::npos)
+      ++i;
+    std::optional<long long> width, precision;
+    bool starWidth = false, starPrecision = false;
+    if (i < s.size() && s[i] == '*') {
+      starWidth = true;
+      ++i;
+      ++next;
+    } else {
+      width = number(i);
+    }
+    if (i < s.size() && s[i] == '.') {
+      ++i;
+      if (i < s.size() && s[i] == '*') {
+        starPrecision = true;
+        ++i;
+        ++next;
+      } else {
+        precision = number(i).value_or(0);
+      }
+    }
+    while (i < s.size() && std::string("hljztLqI").find(s[i]) != std::string::npos)
+      ++i;
+    if (i >= s.size())
+      break;
+    const char c = s[i];
+    long long least = 0;
+    std::optional<long long> most;
+    if (c == '%') {
+      least = 1;
+      most = 1;
+    } else if (c == 'c' || c == 'C') {
+      least = most.emplace(1);
+      ++next;
+    } else if (c == 's' || c == 'S') {
+      const size_t arg = next++;
+      if (arg < args.size() && !starPrecision) {
+        Bounds chars{0, std::nullopt};
+        if (const auto m = memoryAt(context, args[arg]); m && m->object) {
+          // The element size of the argument is the character size.
+          const ir::Node* source = u.literal(m->object);
+          const StringFact* f = context.state().strings.find(m->object);
+          const long long size = source ? literalFact(*source).width
+                                 : f    ? std::max<long long>(1, f->width)
+                                        : 1;
+          chars = lengthAt(context, *m, size).chars;
+        }
+        least = chars.lo.value_or(0);
+        most = chars.hi;
+        if (precision) {
+          least = std::min(least, *precision);
+          most = most ? std::min(*most, *precision) : *precision;
+        } else {
+          out.strings.push_back(arg);
+        }
+      }
+    } else if (std::string("diouxXp").find(c) != std::string::npos) {
+      least = precision && *precision == 0 ? 0 : 1;
+      if (next < args.size()) {
+        const Bounds b = boundsOf(context, args[next]);
+        if (b.lo && b.hi) {
+          const auto digits = [&](long long v) {
+            return static_cast<long long>(std::to_string(v).size());
+          };
+          most = c == 'd' || c == 'i' || c == 'u'
+                     ? std::optional<long long>(std::max(digits(*b.lo), digits(*b.hi)))
+                     : std::nullopt;
+          if (b.exact() && (c == 'd' || c == 'i' || (c == 'u' && *b.lo >= 0)) && !precision)
+            least = *most;
+        }
+      }
+      if (precision) {
+        least = std::max(least, *precision);
+        if (most)
+          most = std::max(*most, *precision);
+      }
+      ++next;
+    } else if (c == 'n') {
+      most = 0;
+      ++next;
+    } else {
+      least = 1;
+      ++next;
+    }
+    if (starWidth || (starPrecision && c != 's'))
+      most.reset();
+    if (width) {
+      least = std::max(least, *width);
+      if (most)
+        most = std::max(*most, *width);
+    }
+    lo += least;
+    hi = combine("+", hi, most);
+  }
+  out.chars = {lo, hi};
+  return out;
+}
+
+} // namespace kagami::engine
