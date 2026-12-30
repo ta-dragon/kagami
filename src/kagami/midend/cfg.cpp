@@ -428,8 +428,20 @@ class Builder {
       // All three present, or unknown (header produced by a macro).
       static const char* const kGuess[] = {"", "c", "cn", "icn"};
       roles = kGuess[std::min<size_t>(parts, 3)];
-      if (parts > 0 && parts < 3 && s->kids[0] && s->kids[0]->kind == ir::Node::Kind::DeclStmt)
-        roles = parts == 1 ? "i" : "ic";
+      // A header that starts by assigning starts with its initialisation:
+      // `for (i = 0; i < n;)` must not run while `i = 0` holds. A second part
+      // that counts up is the step; `i--` is how a loop counts down.
+      const auto starts = [](const ir::Node* n) {
+        const ir::Node* e = unwrap(n);
+        return n && (n->kind == ir::Node::Kind::DeclStmt ||
+                     (e && e->kind == ir::Node::Kind::Binary && e->opSpelling == "="));
+      };
+      const auto steps = [](const ir::Node* n) {
+        const ir::Node* e = unwrap(n);
+        return e && (e->opSpelling == "++" || e->opSpelling == "+=");
+      };
+      if (parts > 0 && parts < 3 && starts(s->kids[0]))
+        roles = parts == 1 ? "i" : steps(s->kids[1]) ? "in" : "ic";
     }
     ir::Node* init = nullptr;
     ir::Node* cond = nullptr;

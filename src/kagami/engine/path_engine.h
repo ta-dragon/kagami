@@ -175,6 +175,7 @@ struct ConditionSummary {
   bool fromLength = false;      ///< decided by a string length the engine worked out
   bool nullTest = false;        ///< p, !p, p == 0, p != 0
   bool freshAssignment = false; ///< on every path: assigned, then not read
+  bool inMacro = false;         ///< the `if` is written in a macro's definition
 };
 
 class Engine;
@@ -189,6 +190,8 @@ class Context {
   /// path", "never written" and "never released" rest on statements that may
   /// be missing.
   bool incomplete() const;
+  /// An allocation result given to code that may have tested it.
+  bool handed(const Value& v) const;
   Nullness nullness(const Value& v) const;
   std::optional<midend::IntRange> range(const Value& v) const;
   /// Only what the path established, not the range of the type.

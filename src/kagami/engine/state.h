@@ -281,6 +281,9 @@ struct Facts {
   /// A signed value converted from an unsigned one that another function read:
   /// the negative values are as real as the others.
   bool wraps = false;
+  /// An allocation result given to code that was not looked into, which may
+  /// test it (and not return).
+  bool handed = false;
   std::optional<midend::IntRange> seen;
 };
 
@@ -348,6 +351,11 @@ struct State {
   FlatMap<const ir::Node*, int> allocations; ///< executions per site
   FlatMap<unsigned, Loop> loops;             ///< per loop head of the current function
   unsigned splits = 0;                       ///< times the path forked
+  /// How conditions that occur more than once went (Engine::watched_).
+  FlatMap<int, bool> tested;
+  /// The path took one of them both ways although nothing it saw wrote what
+  /// the condition reads: nothing is reported on it.
+  bool doubtful = false;
   std::int32_t lastEvent = -1;
   TaintState taint;
 

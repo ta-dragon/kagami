@@ -406,6 +406,8 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
         p.region = targetOf(ref);
         p.decl = -1;
       }
+      if (boundArray(n->declId))
+        p.type = nullptr; // read as what it holds, not as an array
     }
     out.push_back({std::move(st), std::move(p)});
     return out;
@@ -504,7 +506,9 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
         }
         out.push_back({std::move(s), std::move(p)});
       };
-      if (isArrayType(typeOf(base))) {
+      const ir::Node* named = strip(base);
+      if (isArrayType(typeOf(base)) &&
+          !(named && named->kind == K::DeclRef && boundArray(named->declId))) {
         for (PlaceOut& b : place(i.state, base, access)) {
           const RegionId a = b.place.region;
           noteExtent(a, typeOf(base));
@@ -1531,6 +1535,7 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
 
   // Unknown code: whatever it can reach may change or be kept.
   for (size_t i = 0; i < args.size(); ++i) {
+    noteHanded(st, args[i], !target); // a body in this file does its checking here
     if (i < refs.size() && refs[i].region && !isConstTarget(param(i))) {
       escapeRegion(st, refs[i].region);
       havoc(st, refs[i].region);
@@ -1541,6 +1546,18 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
   clobber(st, target != nullptr);
   const Value v = result(name.empty() ? "(call)" : name);
   return done(std::move(st), v);
+}
+
+void Engine::noteHanded(State& st, const Value& v, bool unseen) {
+  if (unseen && v.isSym()) {
+    const SymId origin = u_.sym(v.id).origin;
+    if (origin && u_.sym(origin).mayBeNull)
+      st.facts[origin].handed = true;
+  } else if (v.kind == Value::Kind::Addr) {
+    const Region& root = u_.get(u_.rootOf(v.id));
+    if (root.kind == RegionKind::Local || root.kind == RegionKind::Global)
+      forgetOutcomes(st, root.key, -1);
+  }
 }
 
 /// `%s` reads what it is given.
@@ -1760,7 +1777,11 @@ Conds Engine::condition(State st, const ir::Node* n, const ir::Node* stmt) {
           emit(r.state, &Hooks::onOperator, OperatorEvent{s, a, r.value, nullptr, loop});
           const Value x = isPointerValue(r.value) ? asPointer(a, s->kids[0]) : a;
           const Value y = isPointerValue(a) ? asPointer(r.value, s->kids[1]) : r.value;
+          const bool macro = fromMacro(s);
+          const State before = macro ? r.state : State{};
           Conds compared = branchCompare(std::move(r.state), op, x, y, s, stmt);
+          if (macro)
+            onlyAssumed(compared, before);
           if (op == "==" || op == "!=")
             noteMapFailed(compared, op == "==", s, a, r.value);
           append(out, std::move(compared));
@@ -1806,6 +1827,9 @@ void Engine::vouch(Conds& outs, const Value& result, const ir::Node* call) const
     for (CondOut& c : outs) {
       if (!c.truth)
         continue;
+      // A null found earlier is not shown where the predicate accepts it.
+      if (nullness(c.state, a) == Nullness::Null)
+        c.state.facts[a.id].assumed = true;
       c.state.facts[a.id].vouched = true;
       if (origin)
         c.state.facts[origin].vouched = true;
@@ -1852,8 +1876,27 @@ Conds Engine::branchCompare(State st, const std::string& op, const Value& a, con
     record(s, std::move(e));
     out.push_back({std::move(s), truth});
   };
-  confirm(st, a);
-  confirm(st, b);
+  const auto constant = [](const Value& v) {
+    return v.kind == Value::Kind::Int || v.kind == Value::Kind::Null;
+  };
+  if (constant(b))
+    confirm(st, a);
+  if (constant(a))
+    confirm(st, b);
+  // `i <= n` with a counter at 0 is no check that leaves `n` zero.
+  std::vector<SymId> unchecked;
+  const auto spelled = [](const ir::Node* e) {
+    const ir::Node* s = strip(e);
+    return s && (s->intValue || s->kind == K::SizeOf);
+  };
+  if (loop_ && stmt == loop_ && n->kids.size() == 2 && !spelled(n->kids[0]) &&
+      !spelled(n->kids[1])) {
+    for (const Value& v : {a, b}) {
+      const Facts* f = v.isSym() ? st.facts.find(v.id) : nullptr;
+      if (v.isSym() && !(f && f->zeroAdmitted))
+        unchecked.push_back(v.id);
+    }
+  }
   State whenTrue = st, whenFalse = std::move(st);
   const bool canBeTrue = assume(whenTrue, op, a, b, true);
   const bool canBeFalse = assume(whenFalse, op, a, b, false);
@@ -1866,6 +1909,12 @@ Conds Engine::branchCompare(State st, const std::string& op, const Value& a, con
     take(std::move(whenTrue), true);
   if (canBeFalse)
     take(std::move(whenFalse), false);
+  for (const SymId s : unchecked) {
+    for (CondOut& c : out) {
+      if (Facts* f = c.state.facts.find(s))
+        f->zeroAdmitted = false;
+    }
+  }
   return out;
 }
 

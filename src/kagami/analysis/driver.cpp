@@ -271,6 +271,8 @@ bool hasBody(const ir::Node& fn) {
                      [](const ir::Node* k) { return k && k->kind == ir::Node::Kind::Compound; });
 }
 
+} // namespace
+
 /// Functions whose IR may lack statements: those with a compile error inside,
 /// or all of them when an error lies outside every function (missing header).
 std::set<const ir::Node*> incompleteFunctions(const ir::TranslationUnit& tu,
@@ -293,6 +295,8 @@ std::set<const ir::Node*> incompleteFunctions(const ir::TranslationUnit& tu,
   }
   return out;
 }
+
+namespace {
 
 /// Input that leaves its buffer is seen twice: as unchecked input
 /// (UNTRUSTED_COPY) and as the access itself (the buffer checkers), at the
@@ -391,7 +395,7 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
   std::unique_ptr<engine::Program> program;
   std::unique_ptr<engine::Members> members;
   if (!hooks.empty()) {
-    program = std::make_unique<engine::Program>(tu, fns, incomplete);
+    program = std::make_unique<engine::Program>(tu, fns, incomplete, options.link, options.unit);
     members = std::make_unique<engine::Members>(fns);
     run.members = members.get();
   }
@@ -499,6 +503,10 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
   for (const auto& [fn, lists] : found)
     rest.emplace_back(fn->id, fn);
   std::sort(rest.begin(), rest.end());
+  // T-89: functions of other units, built when a call asked for them.
+  std::set<const ir::Node*> imported;
+  if (program)
+    imported.insert(program->imported().begin(), program->imported().end());
   for (const auto& [id, fn] : rest) {
     Row row;
     row.fn = fn;
@@ -507,6 +515,11 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
     row.others.resize(checkers.size());
     take(row);
     finishLocations(tu, options, row.result.defects);
+    if (imported.count(fn)) {
+      row.result.imported = true;
+      for (Defect& d : row.result.defects)
+        d.imported = true;
+    }
     if (!row.result.defects.empty())
       out.results.push_back(std::move(row.result));
   }
@@ -531,7 +544,10 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
       out.results.push_back(std::move(tuResult));
   }
 
-  Anchorer anchorer(tu, fns, options.projectRoot);
+  std::vector<ir::Node*> known = fns;
+  if (program)
+    known.insert(known.end(), program->imported().begin(), program->imported().end());
+  Anchorer anchorer(tu, known, options.projectRoot);
   for (AnalysisResult& result : out.results) {
     for (Defect& defect : result.defects)
       anchorer.anchor(defect);

@@ -213,6 +213,11 @@ std::optional<TypedRange> convertRange(const TypedRange& v, IntType to) {
       return TypedRange{to, rangeOf(r.lo != 0)};
     return TypedRange{to, typeRange(to)};
   }
+  // An unsigned 64-bit range that ends at LLONG_MAX stands for one without an
+  // upper limit: as a signed value that may be negative.
+  if (!v.type.isSigned && v.type.width >= 64 && to.isSigned && to.width >= 64 &&
+      r.hi == LLONG_MAX && r.lo != r.hi)
+    return std::nullopt;
   if (fitsType(r, to))
     return TypedRange{to, r};
   if (to.width >= 64)

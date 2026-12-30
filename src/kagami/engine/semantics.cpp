@@ -218,7 +218,10 @@ Value Engine::convert(State& st, Value v, const ir::Type* type) {
   if (!from || *from == *t)
     return v;
   const auto r = range(st, v);
-  if (r && midend::fitsType(*r, *t))
+  // An unsigned 64-bit value with no upper limit may turn negative.
+  const bool wraps = !from->isSigned && from->width >= 64 && t->isSigned && t->width >= 64 && r &&
+                     r->hi == LLONG_MAX && r->lo != r->hi;
+  if (r && !wraps && midend::fitsType(*r, *t))
     return v; // value preserved: keep the identity
   const Value out = Value::sym(u_.intern("cast" + std::to_string(t->width) +
                                              (t->isSigned ? "s" : "u") + (t->isBool ? "b" : ""),
@@ -404,6 +407,16 @@ std::optional<bool> Engine::decide(const State& st, CmpOp op, const Value& a, co
   if (isPointerValue(a) || isPointerValue(b)) {
     if (op != CmpOp::Eq)
       return std::nullopt;
+    // A fresh block is no variable and no literal.
+    const auto block = [&](const Value& v) { return v.isSym() && u_.sym(v.id).op == "alloc"; };
+    const auto storage = [&](const Value& v) {
+      if (v.kind != Value::Kind::Addr)
+        return false;
+      const RegionKind k = u_.rootKind(v.id);
+      return k == RegionKind::Local || k == RegionKind::Global || k == RegionKind::Literal;
+    };
+    if ((block(a) && storage(b)) || (block(b) && storage(a)))
+      return false;
     const Nullness na = nullness(st, a), nb = nullness(st, b);
     if (na == Nullness::Null && nb == Nullness::Null)
       return true;
@@ -431,9 +444,14 @@ std::optional<bool> Engine::decide(const State& st, CmpOp op, const Value& a, co
   if (!ca || !cb)
     return std::nullopt;
   const IntRange x = ca->range, y = cb->range;
+  // An unsigned 64-bit value can lie above what a range can say.
+  const auto unbounded = [](const Value& v, IntType t, const IntRange& r) {
+    return v.kind != Value::Kind::Int && !t.isSigned && t.width >= 64 && r.hi == LLONG_MAX;
+  };
+  const bool xAbove = unbounded(a, *ta, *ra), yAbove = unbounded(b, *tb, *rb);
   switch (op) {
   case CmpOp::Eq: {
-    if (x.hi < y.lo || y.hi < x.lo)
+    if ((!xAbove && x.hi < y.lo) || (!yAbove && y.hi < x.lo))
       return false;
     if (x.lo == x.hi && y.lo == y.hi && x.lo == y.lo)
       return true;
@@ -446,15 +464,15 @@ std::optional<bool> Engine::decide(const State& st, CmpOp op, const Value& a, co
     break;
   }
   case CmpOp::Lt:
-    if (x.hi < y.lo)
+    if (!xAbove && x.hi < y.lo)
       return true;
-    if (x.lo >= y.hi)
+    if (!yAbove && x.lo >= y.hi)
       return false;
     break;
   case CmpOp::Le:
-    if (x.hi <= y.lo)
+    if (!xAbove && x.hi <= y.lo)
       return true;
-    if (x.lo > y.hi)
+    if (!yAbove && x.lo > y.hi)
       return false;
     break;
   }
@@ -648,10 +666,19 @@ bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, boo
       return true;
     }
     const Nullness na = nullness(st, a), nb = nullness(st, b);
+    // `p == q` with `q` found null is no test of `p` against null.
+    const auto matched = [&](const Value& v, const Value& other) {
+      const bool unknown = v.isSym() && nullness(st, v) == Nullness::Unknown;
+      if (!(truth ? setNull(st, v) : setNonNull(st, v)))
+        return false;
+      if (truth && unknown && other.isSym())
+        st.facts[v.id].assumed = true;
+      return true;
+    };
     if (na == Nullness::Null)
-      return truth ? setNull(st, b) : setNonNull(st, b);
+      return matched(b, a);
     if (nb == Nullness::Null)
-      return truth ? setNull(st, a) : setNonNull(st, a);
+      return matched(a, b);
     if (truth && na == Nullness::NonNull && !setNonNull(st, b))
       return false;
     if (truth && nb == Nullness::NonNull && !setNonNull(st, a))
@@ -804,6 +831,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
     return fresh(p.name, p.type);
   if (options_.program && p.decl >= 0 && !locals_.count(p.decl) && !st.store.find(p.region)) {
     if (const ir::Node* var = options_.program->constantGlobal(p.decl)) {
+      result_.contextual = result_.contextual || options_.program->borrowed(p.decl);
       result_.contextual = true;
       return constantValue(st, *var);
     }
@@ -971,6 +999,10 @@ void Engine::overwrite(State& st, RegionId region) {
 
 void Engine::store(State& st, const Place& p, Value v) {
   v = convert(st, v, p.type);
+  if (!st.tested.empty()) {
+    const Region r = p.region ? u_.get(p.region) : Region{};
+    forgetOutcomes(st, p.decl, r.kind == RegionKind::Field ? r.key : -1);
+  }
   if (!p.region) {
     escape(st, v);
     clobber(st);

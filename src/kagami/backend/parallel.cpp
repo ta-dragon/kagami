@@ -4,6 +4,8 @@
 
 #include "backend/fingerprint.h"
 #include "core/path.h"
+#include "engine/link.h"
+#include "ir/ir_dump.h" // collectFunctions
 
 #include <algorithm>
 #include <atomic>
@@ -11,6 +13,9 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
+#include <optional>
+#include <set>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -27,22 +32,62 @@ struct WorkerResult {
   std::vector<std::string> files; ///< TU and included files
 };
 
-using WorkerFn = std::function<WorkerResult()>;
+/// One unit, parsed: what a worker analyses.
+struct Parsed {
+  std::unique_ptr<ir::TranslationUnit> owned; ///< parsed here
+  const ir::TranslationUnit* tu = nullptr;    ///< null: see error
+  WorkerResult result;                        ///< status, files, error
+};
 
 struct WorkItem {
   std::string path;
-  WorkerFn run;
+  std::function<Parsed(bool linkage)> parse;
 };
 
-WorkerResult runDirect(const ir::TranslationUnit* tu, const analysis::CheckerRegistry& registry,
-                       const analysis::DriverOptions& driverOptions) {
-  WorkerResult out;
-  if (!tu) {
-    out.error = "null translation unit";
+Parsed parseDirect(const ir::TranslationUnit* tu) {
+  Parsed out;
+  out.tu = tu;
+  if (!tu)
+    out.result.error = "null translation unit";
+  return out;
+}
+
+Parsed parseDir(const std::string& path, const std::vector<std::string>& clangArgs,
+                const analysis::DriverOptions& driverOptions, bool linkage) {
+  Parsed out;
+#ifdef KAGAMI_HAVE_CLANG
+  frontend::ClangFrontend frontend;
+  frontend::ParseOptions parseOptions;
+  parseOptions.clangArgs = clangArgs;
+  parseOptions.skipSystemHeaderBodies = !driverOptions.systemHeaders;
+  parseOptions.linkage = linkage;
+  auto parsed = frontend.parse(path, parseOptions);
+  out.result.tu.status = parsed.status;
+  out.result.tu.diagnostics = std::move(parsed.errors);
+  out.result.files = std::move(parsed.files);
+  if (!parsed.ok) {
+    out.result.error = parsed.error.empty() ? "parse failed: " + path : parsed.error;
     return out;
   }
+  out.owned = std::make_unique<ir::TranslationUnit>(std::move(parsed.tu));
+  out.tu = out.owned.get();
+#else
+  (void)path;
+  (void)clangArgs;
+  (void)driverOptions;
+  (void)linkage;
+  out.result.error = "built without libclang frontend";
+#endif
+  return out;
+}
+
+WorkerResult analyze(Parsed parsed, const analysis::CheckerRegistry& registry,
+                     const analysis::DriverOptions& driverOptions) {
+  WorkerResult out = std::move(parsed.result);
+  if (!parsed.tu)
+    return out;
   try {
-    out.driver = analysis::runAnalysis(*tu, registry, driverOptions);
+    out.driver = analysis::runAnalysis(*parsed.tu, registry, driverOptions);
   } catch (const std::exception& e) {
     out.error = e.what();
   } catch (...) {
@@ -51,38 +96,68 @@ WorkerResult runDirect(const ir::TranslationUnit* tu, const analysis::CheckerReg
   return out;
 }
 
-WorkerResult runDir(const std::string& path, const std::vector<std::string>& clangArgs,
-                    const analysis::CheckerRegistry& registry,
-                    const analysis::DriverOptions& driverOptions) {
-  WorkerResult out;
-#ifdef KAGAMI_HAVE_CLANG
-  frontend::ClangFrontend frontend;
-  frontend::ParseOptions parseOptions;
-  parseOptions.clangArgs = clangArgs;
-  parseOptions.skipSystemHeaderBodies = !driverOptions.systemHeaders;
-  auto parsed = frontend.parse(path, parseOptions);
-  out.tu.status = parsed.status;
-  out.tu.diagnostics = std::move(parsed.errors);
-  out.files = std::move(parsed.files);
-  if (!parsed.ok) {
-    out.error = parsed.error.empty() ? "parse failed: " + path : parsed.error;
-    return out;
+/// `task(i)` for each i below `count`, on `workers` threads. False when a
+/// thread could not be started (the work is done all the same).
+bool forEach(size_t count, unsigned workers, const std::function<void(size_t)>& task) {
+  std::atomic<size_t> next{0};
+  auto work = [&]() {
+    for (;;) {
+      const size_t index = next.fetch_add(1, std::memory_order_relaxed);
+      if (index >= count)
+        return;
+      task(index);
+    }
+  };
+  bool started = true;
+  if (workers == 1) {
+    work(); // jobs=1: deterministic sequential path
+  } else {
+    std::vector<std::thread> threads;
+    threads.reserve(workers - 1);
+    try {
+      for (unsigned i = 1; i < workers; ++i)
+        threads.emplace_back(work);
+    } catch (...) {
+      started = false;
+    }
+    work(); // the calling thread is also a worker
+    for (std::thread& thread : threads) {
+      if (thread.joinable())
+        thread.join();
+    }
   }
-  try {
-    out.driver = analysis::runAnalysis(parsed.tu, registry, driverOptions);
-  } catch (const std::exception& e) {
-    out.error = e.what();
-  } catch (...) {
-    out.error = "unknown worker exception";
-  }
-#else
-  (void)path;
-  (void)clangArgs;
-  (void)registry;
-  (void)driverOptions;
-  out.error = "built without libclang frontend";
-#endif
-  return out;
+  return started;
+}
+
+/// T-89: the first pass. Index what every unit offers, and keep as many of the
+/// parsed units as the budget allows.
+bool indexUnits(const std::vector<WorkItem>& items, const ParallelOptions& options,
+                unsigned workers, engine::LinkIndex& index,
+                std::vector<std::optional<Parsed>>& kept) {
+  std::atomic<size_t> held{0};
+  const bool started = forEach(items.size(), workers, [&](size_t i) {
+    try {
+      Parsed parsed = items[i].parse(true);
+      if (!parsed.tu) {
+        kept[i] = std::move(parsed); // nothing to parse again
+        return;
+      }
+      const ir::TranslationUnit& tu = *parsed.tu;
+      const auto incomplete = analysis::incompleteFunctions(tu, ir::collectFunctions(tu));
+      const bool complete =
+          parsed.result.tu.status == core::TuStatus::Complete && incomplete.empty();
+      index.set(i, engine::exportUnit(tu, incomplete, complete));
+      const size_t nodes = tu.arena ? static_cast<size_t>(tu.arena->nodeCount()) : 0;
+      if (held.fetch_add(nodes) + nodes <= options.linkCacheNodes)
+        kept[i] = std::move(parsed);
+      else
+        held.fetch_sub(nodes);
+    } catch (...) {
+      // The second pass meets the same failure and reports it.
+    }
+  });
+  index.seal();
+  return started;
 }
 
 void canonicalize(ParallelResult& out) {
@@ -109,6 +184,71 @@ void canonicalize(ParallelResult& out) {
                      return std::tie(a.path, a.message) < std::tie(b.path, b.message);
                    });
   std::sort(out.tus.begin(), out.tus.end());
+}
+
+/// T-89: a defect in another unit's function is reported once: by the unit of
+/// that function when it sees it too, else by the first caller's.
+void mergeImported(std::vector<analysis::AnalysisResult>& results) {
+  std::unordered_map<std::string, std::string> fileKeys;
+  const auto fileKey = [&](const std::string& file) -> const std::string& {
+    auto [it, inserted] = fileKeys.emplace(file, std::string());
+    if (inserted)
+      it->second = core::pathKey(file);
+    return it->second;
+  };
+  const auto position = [&](const analysis::Defect& d) {
+    return d.checker.id + '\n' + fileKey(d.location.file) + '\n' + std::to_string(d.location.line) +
+           ':' + std::to_string(d.location.column) + '\n' + d.function;
+  };
+  bool any = false;
+  for (const analysis::AnalysisResult& result : results)
+    any = any || result.imported;
+  if (!any)
+    return;
+  std::map<std::string, analysis::Defect*> own;
+  std::map<std::pair<std::string, std::string>, size_t> rows; // (file, function)
+  for (size_t r = 0; r < results.size(); ++r) {
+    if (results[r].imported)
+      continue;
+    rows.emplace(std::make_pair(fileKey(results[r].file), results[r].function), r);
+    for (analysis::Defect& d : results[r].defects)
+      own.emplace(position(d), &d);
+  }
+  // First what the callers add, then where it goes: `own` points into rows.
+  std::map<std::string, analysis::Defect> added; // by position
+  std::map<std::string, std::pair<std::string, std::string>> rowOf;
+  for (analysis::AnalysisResult& result : results) {
+    if (!result.imported)
+      continue;
+    for (analysis::Defect& d : result.defects) {
+      const std::string at = position(d);
+      analysis::Defect* first = nullptr;
+      if (const auto it = own.find(at); it != own.end())
+        first = it->second;
+      else if (const auto seen = added.find(at); seen != added.end())
+        first = &seen->second;
+      if (first) {
+        first->occurrenceTus.insert(first->occurrenceTus.end(), d.occurrenceTus.begin(),
+                                    d.occurrenceTus.end());
+        continue;
+      }
+      rowOf.emplace(at, std::make_pair(fileKey(result.file), result.function));
+      added.emplace(at, std::move(d));
+    }
+    result.defects.clear();
+  }
+  for (auto& [at, defect] : added) {
+    const auto [row, fresh] = rows.emplace(rowOf.at(at), results.size());
+    if (fresh) {
+      analysis::AnalysisResult result;
+      result.function = defect.function;
+      result.file = defect.location.file;
+      results.push_back(std::move(result));
+    }
+    results[row->second].defects.push_back(std::move(defect));
+  }
+  std::erase_if(results,
+                [](const analysis::AnalysisResult& r) { return r.imported && r.defects.empty(); });
 }
 
 /// T-81: a header defect found through several TUs is kept once. The survivor
@@ -151,7 +291,9 @@ void mergeDuplicates(std::vector<analysis::AnalysisResult>& results) {
   }
 }
 
-ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& options) {
+ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& options,
+                           const analysis::CheckerRegistry& registry,
+                           const analysis::DriverOptions& driverOptions) {
   ParallelResult out;
   if (items.empty()) {
     out.error = "no TU entries";
@@ -162,42 +304,34 @@ ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& o
 
   out.workers = parallelWorkerCount(options, items.size());
   std::vector<WorkerResult> workerResults(items.size());
-  std::atomic<size_t> next{0};
-  auto work = [&]() {
-    for (;;) {
-      const size_t index = next.fetch_add(1, std::memory_order_relaxed);
-      if (index >= items.size())
-        return;
-      try {
-        workerResults[index] = items[index].run();
-      } catch (const std::exception& e) {
-        workerResults[index].error = e.what();
-      } catch (...) {
-        workerResults[index].error = "unknown worker exception";
-      }
-    }
-  };
-
-  if (out.workers == 1) {
-    work(); // jobs=1: deterministic sequential path
-  } else {
-    std::vector<std::thread> threads;
-    threads.reserve(out.workers - 1);
-    bool poolError = false;
-    try {
-      for (unsigned i = 1; i < out.workers; ++i)
-        threads.emplace_back(work);
-    } catch (...) {
-      poolError = true;
-    }
-    work(); // the calling thread is also a worker
-    for (std::thread& thread : threads) {
-      if (thread.joinable())
-        thread.join();
-    }
-    if (poolError)
-      out.error = "cannot create worker thread";
-  }
+  std::vector<std::optional<Parsed>> kept(items.size());
+  const bool linked = options.link && items.size() > 1;
+  engine::LinkIndex index(items.size());
+  bool started = !linked || indexUnits(items, options, out.workers, index, kept);
+  started = forEach(items.size(), out.workers,
+                    [&](size_t i) {
+                      try {
+                        analysis::DriverOptions unit = driverOptions;
+                        if (linked) {
+                          unit.link = &index;
+                          unit.unit = i;
+                        }
+                        Parsed parsed = kept[i] ? std::move(*kept[i]) : items[i].parse(linked);
+                        kept[i].reset();
+                        workerResults[i] = analyze(std::move(parsed), registry, unit);
+                        if (linked) {
+                          for (const size_t other : index.dependencies(i))
+                            workerResults[i].files.push_back(items[other].path);
+                        }
+                      } catch (const std::exception& e) {
+                        workerResults[i].error = e.what();
+                      } catch (...) {
+                        workerResults[i].error = "unknown worker exception";
+                      }
+                    }) &&
+            started;
+  if (!started)
+    out.error = "cannot create worker thread";
 
   // Aggregate by sorted task index, not by completion order.
   for (size_t i = 0; i < items.size(); ++i) {
@@ -229,6 +363,7 @@ ParallelResult runParallel(std::vector<WorkItem> items, const ParallelOptions& o
       out.results.push_back(std::move(result));
     }
   }
+  mergeImported(out.results);
   canonicalize(out);
   mergeDuplicates(out.results);
   assignFingerprints(out.results); // over all TUs, one per surviving defect
@@ -285,11 +420,9 @@ ParallelResult parallelAnalyze(const std::vector<ir::TranslationUnit>& tus,
 
   std::vector<WorkItem> items;
   for (const DirectItem& item : ordered) {
-    items.push_back({item.tu->file, [tu = item.tu, &registry, &driverOptions]() {
-                       return runDirect(tu, registry, driverOptions);
-                     }});
+    items.push_back({item.tu->file, [tu = item.tu](bool) { return parseDirect(tu); }});
   }
-  return runParallel(std::move(items), options);
+  return runParallel(std::move(items), options, registry, driverOptions);
 }
 
 ParallelResult parallelAnalyzeUnits(std::vector<UnitInput> units, const ParallelOptions& options,
@@ -300,15 +433,15 @@ ParallelResult parallelAnalyzeUnits(std::vector<UnitInput> units, const Parallel
   });
   std::vector<WorkItem> items;
   for (const UnitInput& unit : units) {
-    items.push_back({unit.path, [&unit, &options, &registry, &driverOptions]() {
+    items.push_back({unit.path, [&unit, &options, &driverOptions](bool linkage) {
                        std::vector<std::string> args = unit.args;
                        args.insert(args.end(), options.clangArgs.begin(), options.clangArgs.end());
-                       WorkerResult out = runDir(unit.path, args, registry, driverOptions);
-                       out.tu.configuration = unit.configuration;
+                       Parsed out = parseDir(unit.path, args, driverOptions, linkage);
+                       out.result.tu.configuration = unit.configuration;
                        return out;
                      }});
   }
-  ParallelResult out = runParallel(std::move(items), options);
+  ParallelResult out = runParallel(std::move(items), options, registry, driverOptions);
   for (const UnitInput& unit : units)
     out.unitIds.push_back(unit.id);
   return out;
@@ -343,11 +476,11 @@ ParallelResult parallelAnalyzeDir(const ParallelOptions& options,
     rooted.projectRoot = options.dir;
   std::vector<WorkItem> items;
   for (const std::string& path : paths) {
-    items.push_back({path, [path, &options, &registry, &rooted]() {
-                       return runDir(path, options.clangArgs, registry, rooted);
+    items.push_back({path, [path, &options, &rooted](bool linkage) {
+                       return parseDir(path, options.clangArgs, rooted, linkage);
                      }});
   }
-  return runParallel(std::move(items), options);
+  return runParallel(std::move(items), options, registry, rooted);
 #endif
 }
 

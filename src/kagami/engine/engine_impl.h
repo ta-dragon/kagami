@@ -223,8 +223,9 @@ class Engine {
   void shifted(State& st, const ir::Node* left, const Value& amount);
   Conds condition(State st, const ir::Node* n, const ir::Node* stmt);
   /// The function's own test of a value makes what a callee learned its own.
+  /// A callee's test of a value of its caller's does not.
   void confirm(State& st, const Value& v) {
-    if (v.isSym()) {
+    if (v.isSym() && !(inCallee() && (v.id < frame_->symsBefore || inputs_.count(v.id)))) {
       // Testing a result already known (`level - 1` of a level found to be 0)
       // tells nothing.
       Facts* f = st.facts.find(v.id);
@@ -259,6 +260,9 @@ class Engine {
   Outs evalDelete(State st, const ir::Node* n);
   void readPrinted(State& st, const ir::Node* call, const std::vector<Value>& args);
   bool inCallee() const { return frame_ && frame_->depth > 0; }
+  /// A parameter declared as an array, in a followed call: it is the pointer
+  /// the caller gave (C adjusts its type).
+  bool boundArray(int declId) const;
   /// In a callee: the facts it was entered with, where its own tests of a
   /// value of the caller's have since narrowed them.
   std::optional<Facts> heard(const State& st, const Value& v) const;
@@ -272,6 +276,31 @@ class Engine {
   void cap(Places& outs);
   void logCondition(const State& before, const ir::Node* cond, const ir::Node* stmt,
                     const Conds& outs);
+
+  // --- what is no evidence (evidence.cpp) -----------------------------------
+  /// The statement was written in a macro's definition, not in the function.
+  bool fromMacro(const ir::Node* n) const;
+  /// What `outs` learned is the test of a macro's author: it prunes paths only.
+  void onlyAssumed(Conds& outs, const State& before) const;
+  /// Notes which conditions of `fn` occur more than once.
+  void watchConditions(const ir::Node& fn);
+  /// `if (c)` went `truth`: a path that took the same condition the other way
+  /// with nothing written in between is doubtful.
+  void noteOutcome(State& st, const ir::Node* stmt, bool truth) const;
+  void forgetOutcomes(State& st, int decl, int member) const;
+  /// `if (p->prev) .. else head = p->next;` unlinks `p`: on the other arm the
+  /// head is taken not to point at `p`.
+  void unlinked(Conds& outs, const ir::Node* stmt);
+  /// A loop that may run any number of times did not run.
+  void skipped(State& after, const State& before, const std::vector<const ir::Node*>& body,
+               const ir::Node* cond);
+  /// A switch on an enumeration with a case for every value of it.
+  bool coversEnum(const midend::CfgBlock& b);
+  /// Variables only ever assigned constants in the loop: they stay precise.
+  std::set<int> flagsOf(const std::vector<const ir::Node*>& code) const;
+  /// Cursors only ever set to what the loop tests as non-null: `c = c->next`
+  /// in `while (c && c->next)`.
+  std::set<int> guardedCursors(const std::vector<const ir::Node*>& code) const;
 
   // --- values and memory (semantics.cpp) ------------------------------------
   Value fresh(const std::string& name, const ir::Type* type);
@@ -313,6 +342,8 @@ class Engine {
   bool unwritten(const State& st, RegionId region) const;
   void havoc(State& st, RegionId region);
   void overwrite(State& st, RegionId region);
+  /// `v` was passed to code that is not looked into.
+  void noteHanded(State& st, const Value& v, bool unseen);
   /// Returns false when the path ends here (certain null dereference).
   bool deref(State& st, const Value& pointer, const ir::Node* node, const ir::Node* expr,
              bool byCall = false);
@@ -432,6 +463,19 @@ class Engine {
   /// (`for (i = 0; i < n; i++) ...; a[n - 1]`), so it is no evidence.
   bool unentered_ = false;
   NodeSet written_; ///< subscripts, `*p` and `p->m` that are stored to
+
+  /// A condition seen more than once: what it reads, and the `if`s of it.
+  struct Watched {
+    std::set<int> decls, members;
+  };
+  std::vector<Watched> watched_;
+  struct Outcome {
+    int id = 0;
+    bool negated = false;
+  };
+  std::map<const ir::Node*, Outcome> watchedIfs_;
+  std::map<std::string, int> watchedKeys_;
+  std::map<const ir::Node*, const ir::Node*> enumOf_; ///< enumerator → enumeration
 
   // Activations.
   Frame* frame_ = nullptr;
