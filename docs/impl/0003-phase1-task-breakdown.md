@@ -221,6 +221,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-97 | 欠陥のないプログラムへの誤報を減らす: 連結リストの不変条件、「null を返しうる」の文脈、余分な null 検査。再現コードは [svcomp](bench/svcomp.md)、実コードでの誤報の型は [realworld](bench/realworld.md)(ループで要素ごとに解放、末尾の 1 要素配列、添字と無関係な配列への OFF_BY_ONE など) | 同 t97、SV-COMP の clean 側 | T-88 | [ ] |
 | T-97a | T-97 のうちバッファ系(FORWARD/BACKWARD_BUFFER_OVERFLOW、OFF_BY_ONE)の実コードでの誤報。抜き取りは `tools/bench/sample_reports.py` | 同 t97、SecVulEval の調整用で抜き取り 40 件の正誤を記録 | T-90 | [ ] |
 | T-97b | T-97 のうち経路解析系(FORWARD_NULL、NULL_ARITH、USE_AFTER_FREE、DOUBLE_FREE、LEAK、UNINIT_*、DIV_BY_ZERO)の実コードでの誤報 | tests/bench/t97b_test.cpp、SecVulEval の調整用で抜き取り 40 件の正誤を記録 | T-88 | [ ] |
+| T-97c | T-97 のうちテイントと整数(TNT-*、INTEGER_OVERFLOW、TRUNCATED_CONVERSION、DIV_BY_ZERO のテイント分)の誤報。評価スイートを見ずに書いた「安全な書き方」のプログラム集で確かめる | tests/bench/t97c_test.cpp と安全なプログラム集(報告 0 件)、実コードで抜き取り 40 件の正誤を記録 | T-91 | [ ] |
 | T-98 | 全ベンチマークの測り直し(SATE6 SQLite は統合ソースで)と、次の見逃し分析 | [0004](0004-external-benchmarks.md) | T-88〜T-97 | [ ] |
 
 **計 73 タスク(S: 39 / M: 34)**。checker 25 件 = defect 23(T-22…T-42)+ unused 2(T-67)。
