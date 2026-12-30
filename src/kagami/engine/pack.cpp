@@ -212,6 +212,7 @@ class Packer {
     put(body_, n.loc.col);
     put(body_, n.loc.offset);
     put(body_, text(n.name));
+    put(body_, text(n.method));
     put(body_, text(n.identity));
     put(body_, text(n.opSpelling));
     put(body_, text(n.stringValue));
@@ -334,6 +335,7 @@ class Unpacker {
     loc.offset = static_cast<unsigned>(get());
     ir::Node* n = arena_.makeNode(kind, loc);
     n->name = text();
+    n->method = text();
     n->identity = text();
     n->opSpelling = text();
     n->stringValue = text();

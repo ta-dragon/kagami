@@ -201,6 +201,26 @@ const Project kProjects[] = {
      {{"a.c", "void put(int *all[]);\n"
               "int main(void){ int *all[3]; all[1] = 0; put(all); return 0; }"},
       {"b.c", "void put(int *all[]){ *all[1] = 1; }"}}},
+    // --- input, from where it is read to where it is used ---
+    {"input_returned_elsewhere", "COMMAND_INJECTION", true,
+     {{"a.c", "extern int system(const char *); char *fetch(void);\n"
+              "int main(void){ char *c = fetch(); if (c) system(c); return 0; }"},
+      {"b.c", "extern char *getenv(const char *);\nchar *fetch(void){ return getenv(\"X\"); }"}}},
+    {"text_returned_elsewhere", "COMMAND_INJECTION", false,
+     {{"a.c", "extern int system(const char *); char *fetch(void);\n"
+              "int main(void){ char *c = fetch(); if (c) system(c); return 0; }"},
+      {"b.c", "static char ls[] = \"ls\";\nchar *fetch(void){ return ls; }"}}},
+    {"input_used_elsewhere", "COMMAND_INJECTION", true,
+     {{"a.c", "extern char *getenv(const char *); void run(char *c);\n"
+              "int main(void){ run(getenv(\"X\")); return 0; }"},
+      {"b.c", "extern int system(const char *);\nvoid run(char *c){ if (c) system(c); }"}}},
+    {"method_of_a_stream_elsewhere", "PATH_TRAVERSAL", true,
+     {{"io.h", "namespace std { struct ifstream { ifstream(); void open(const char *); }; }\n"
+               "void load(const char *path);"},
+      {"a.cpp", "#include \"io.h\"\nextern \"C\" char *getenv(const char *);\n"
+                "int main(){ load(getenv(\"X\")); }"},
+      {"b.cpp", "#include \"io.h\"\nvoid load(const char *path){ std::ifstream f; "
+                "f.open(path); }"}}},
     // --- globals of the whole program ---
     {"const_global",
      "DIV_BY_ZERO",
