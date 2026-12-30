@@ -11,7 +11,10 @@
 //   - parallelAnalyze handles already parsed TranslationUnits; the TU and
 //     registry must outlive the call. parallelAnalyzeDir adds T-43 scan +
 //     libclang parse in each worker. DriverOptions budgets are isolated per
-//     TU; no cross-TU shared budget or dependency tracking yet.
+//     TU; no cross-TU shared budget.
+//   - T-89: with two or more units a first pass indexes what each offers the
+//     others (engine/link.h). The files a unit may depend on are listed with
+//     the files it includes.
 //   - Workers claim sorted task indices with an atomic counter and write
 //     distinct result slots. After join, results are aggregated in path order,
 //     stable-sorted by (file,function), and defects are stable-sorted by
@@ -43,6 +46,11 @@ struct ParallelOptions {
   unsigned jobs = 0;                   ///< 0 = auto (default), 1 = sequential, N = workers
   uint64_t memoryBudgetBytes = 24ULL * 1024 * 1024 * 1024; ///< spec default 24 GB
   uint64_t bytesPerWorker = 2ULL * 1024 * 1024 * 1024;     ///< spec default 2 GB/TU
+  /// T-89: calls and globals are resolved across the units.
+  bool link = true;
+  /// T-89: parsed units kept from the indexing pass, in IR nodes (about 600
+  /// bytes each); the rest are parsed again. Results do not depend on it.
+  size_t linkCacheNodes = 1'500'000;
 };
 
 /// T-82: one compilation unit; a file may appear once per configuration.

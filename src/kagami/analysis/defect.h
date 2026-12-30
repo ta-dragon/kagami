@@ -81,6 +81,9 @@ struct Defect {
   std::string sinkAnchor;        ///< normalized sink operation, expression and variable
   /// TUs that reported this same header defect (T-81); empty for one TU.
   std::vector<std::string> occurrenceTus;
+  /// T-89: found in a function another unit defines, from a call in this one.
+  /// Not serialized.
+  bool imported = false;
 };
 
 std::string impactToString(Impact i);
@@ -96,6 +99,7 @@ struct AnalysisResult {
   std::string file;
   std::vector<Defect> defects;
   bool truncated = false; ///< a path or step limit cut the exploration short
+  bool imported = false;  ///< T-89: a row for another unit's function
 };
 
 /// Serialize an AnalysisResult (function/file header + defects array).

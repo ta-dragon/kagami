@@ -703,6 +703,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
     return fresh(p.name, p.type);
   if (options_.program && p.decl >= 0 && !locals_.count(p.decl) && !st.store.find(p.region)) {
     if (const ir::Node* var = options_.program->constantGlobal(p.decl)) {
+      result_.contextual = result_.contextual || options_.program->borrowed(p.decl);
       result_.contextual = true;
       return constantValue(st, *var);
     }
