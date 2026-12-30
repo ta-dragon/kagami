@@ -38,7 +38,7 @@ KAGAMI_REVIEW_CASES(T96Counters,
                          "  b[j]=0; (void)b; }"});
 
 #define IDS                                                                                        \
-  "extern unsigned bits(int n); static unsigned ue(void){ return bits(3) + bits(5); }\n"           \
+  "extern unsigned next(void); static unsigned ue(void){ return next() + next(); }\n"              \
   "struct S { int state; }; struct A { struct S sps[32]; };\n"
 
 KAGAMI_REVIEW_CASES(
@@ -144,3 +144,23 @@ KAGAMI_REVIEW_CASES(
     Case{"narrow_reader", "c", "BACKWARD_BUFFER_OVERFLOW", false,
          "extern unsigned rb16(void); struct S { int state; }; struct A { struct S sps[32]; };\n"
          "int f(struct A* a){ int id=rb16(); if(id>=32) return -1; return a->sps[id].state; }"});
+
+KAGAMI_REVIEW_CASES(
+    T96Narrow,
+    // Four bits cannot read a number that wraps, also through a wrapper.
+    Case{"bit_count", "c", "BACKWARD_BUFFER_OVERFLOW", false,
+         "extern unsigned read_int(void* bs, unsigned n); struct S { int state; };\n"
+         "struct A { struct S sps[32]; };\n"
+         "static unsigned logged(void* bs, unsigned n){ return read_int(bs, n); }\n"
+         "int f(struct A* a, void* bs){ int id=logged(bs, 4); if(id>=16) return -1;\n"
+         "  return a->sps[id].state; }"},
+    Case{"computed_length_bounded", "c", "FORWARD_BUFFER_OVERFLOW", false,
+         "typedef __SIZE_TYPE__ size_t; extern void* memcpy(void*, const void*, size_t);\n"
+         "extern void use(const void*);\n"
+         "void f(const unsigned char* p, unsigned n, unsigned k){ unsigned char t[4];\n"
+         "  unsigned s=n-k; if(s>=4) s&=3; if(s){ memcpy(t, p, s); use(t); } }"},
+    Case{"masked_length", "c", "FORWARD_BUFFER_OVERFLOW", false,
+         "typedef __SIZE_TYPE__ size_t; extern void* memcpy(void*, const void*, size_t);\n"
+         "extern void use(const void*);\n"
+         "void f(const unsigned char* p, unsigned s){ unsigned char t[4];\n"
+         "  if(s>=4) s&=3; if(s){ memcpy(t, p, s); use(t); } }"});

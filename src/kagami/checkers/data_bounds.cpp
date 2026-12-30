@@ -287,16 +287,23 @@ std::optional<std::string> unguardedLength(const engine::Context& context, const
   const long long room = *target.size.lo - *target.offset.lo;
   if (room <= 1 || engine::boundsOf(context, length).hi)
     return std::nullopt;
-  // A test of a computed length (`n - k < 4`) bounds it without bounding what
-  // it was computed from.
-  const auto own = context.universe().sym(length.id).type;
-  if (const auto tested = context.testedRange(length);
-      tested && own && tested->hi < midend::typeRange(*own).hi)
-    return std::nullopt;
   const engine::Universe& u = context.universe();
   const engine::Value base = unconverted(u, length);
   if (!base.isSym())
     return std::nullopt;
+  // `n & 3` and `n % 4` have a limit whatever `n` is.
+  if (const engine::SymInfo& made = u.sym(base.id);
+      (made.op == "&" || made.op == "%") &&
+      std::any_of(made.args.begin(), made.args.end(),
+                  [](const engine::Value& a) { return a.kind == engine::Value::Kind::Int; }))
+    return std::nullopt;
+  // The path may bound a computed length (`n & 3`, `n - k < 4`) where the
+  // numbers it is computed from have no bounds.
+  for (const engine::Value& x : {length, base}) {
+    const auto own = u.sym(x.id).type;
+    if (const auto known = context.range(x); known && own && known->hi < midend::typeRange(*own).hi)
+      return std::nullopt;
+  }
   // Anything said of the length, whichever way, is a check not followed here.
   for (const engine::Relation& r : context.state().relations) {
     for (const engine::Value& x : {r.a, r.b}) {

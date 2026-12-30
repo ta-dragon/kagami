@@ -234,10 +234,19 @@ bool Engine::fromCall(const Value& v, int depth) const {
   if (!v.isSym() || depth > 4)
     return false;
   const SymInfo& info = u_.sym(v.id);
-  if (info.source && info.source->kind == ir::Node::Kind::Call && !info.pointer)
-    // A length is not data, and `rb16` or `r8` cannot read a large number.
-    return info.op.find("len") == std::string::npos && info.op.find('8') == std::string::npos &&
-           info.op.find("16") == std::string::npos && info.op.find("24") == std::string::npos;
+  if (info.source && info.source->kind == ir::Node::Kind::Call && !info.pointer) {
+    // A length is not data, `rb16` or `r8` cannot read a large number, and
+    // neither can `read_int(bs, 4)`.
+    for (const char* narrow : {"len", "8", "16", "24"}) {
+      if (info.op.find(narrow) != std::string::npos)
+        return false;
+    }
+    const bool bits =
+        info.op.find("int") != std::string::npos || info.op.find("bit") != std::string::npos;
+    return !bits || std::none_of(info.args.begin(), info.args.end(), [](const Value& a) {
+      return a.kind == Value::Kind::Int && a.bits > 0 && a.bits < 32;
+    });
+  }
   for (const Value& a : info.args) {
     if (fromCall(a, depth + 1))
       return true;
