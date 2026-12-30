@@ -253,6 +253,29 @@ TEST(T97cGets, IsReportedOnce) {
   EXPECT_NE(std::find(cwe.begin(), cwe.end(), 242), cwe.end());
 }
 
+// A followed call must not lose what is known of the caller's strings.
+TEST(T97cFacts, CallersStringSurvivesACall) {
+  const auto defects = analyzeSource(R"(
+char *strcpy(char *, const char *);
+int puts(const char *);
+static int count;
+static void note(int x) {
+  if (x)
+    count++;
+}
+void after_call(int x) {
+  char s[32];
+  strcpy(s, "0123456789abcdef");
+  note(x);
+  char d[8];
+  strcpy(d, s);
+  puts(d);
+})");
+  EXPECT_TRUE(std::any_of(defects.begin(), defects.end(), [](const auto& d) {
+    return d.checker.name == "FORWARD_BUFFER_OVERFLOW" && d.function == "after_call";
+  })) << describe(defects);
+}
+
 INSTANTIATE_TEST_SUITE_P(T97c, Defective, ::testing::ValuesIn(kTwins),
                          [](const auto& info) { return std::string(info.param.name); });
 

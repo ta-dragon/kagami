@@ -746,7 +746,8 @@ void Engine::collect(State& st, const std::set<int>* live, const std::set<int>* 
     const RegionId root = u_.rootOf(region);
     const Region& r = u_.get(root);
     return roots.count(root) || r.kind == RegionKind::Global || r.kind == RegionKind::This ||
-           (r.kind == RegionKind::Local && (!live || live->count(r.key)));
+           // A callee keeps what is known of the caller's buffers.
+           (r.kind == RegionKind::Local && (!live || !own->count(r.key) || live->count(r.key)));
   };
   for (const auto& [region, text] : st.strings) {
     if (holdsText(region))
