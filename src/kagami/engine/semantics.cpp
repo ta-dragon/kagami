@@ -315,6 +315,15 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
             (bits >= 63 || (x << to) < (1LL << bits)))
           st.facts[out.id].range = IntRange{true, x << from, x << to};
       }
+      // A mask that covers all of `x` leaves it: `(4 - a) & 3` of an `a` in 1..3.
+      const auto covers = [](const IntRange& mask, const IntRange& x) {
+        return mask.lo == mask.hi && mask.lo >= 0 && (mask.lo & (mask.lo + 1)) == 0 && x.lo >= 0 &&
+               x.hi <= mask.lo;
+      };
+      if (op == "&" && covers(rb->range, ra->range))
+        st.facts[out.id].range = ra->range;
+      else if (op == "&" && covers(ra->range, rb->range))
+        st.facts[out.id].range = rb->range;
       // What a callee's test says of an operand it says of the result too:
       // `level--` in a callee that found `level` to be 0.
       const auto told = [&](const Value& v) {

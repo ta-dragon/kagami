@@ -167,7 +167,10 @@ class Engine {
   static void unproven(State& after, const State& before);
   static bool counting(const ir::Node* cond);
   void follow(Frame& f, unsigned from, const midend::CfgEdge& e, State state);
-  void widen(State& st, const std::vector<const ir::Node*>& code);
+  /// `test`: the condition at the loop head; `latch`: the statements before
+  /// the back edge.
+  void widen(State& st, const std::vector<const ir::Node*>& code, const ir::Node* test,
+             const std::vector<ir::Node*>& latch);
   /// `live` restricts the variables `own`; other frames' variables are kept.
   void collect(State& st, const std::set<int>* live, const std::set<int>* own);
   std::string fingerprint(const State& st) const;
