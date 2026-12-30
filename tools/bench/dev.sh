@@ -7,6 +7,7 @@
 # with BENCH_JOBS (default 10), and results of the same sources are reused.
 # SAMPLE: number of Juliet cases (default 4000, about a minute; 12000 for the record).
 set -euo pipefail
+{ # read as a whole: bash reads a script while it runs, and it may be edited meanwhile
 src=$(realpath "$1"); name=$2; shift 2
 steps=("$@"); [ ${#steps[@]} -gt 0 ] || steps=(build test bench)
 bench=${KAGAMI_BENCH:-$HOME/kagami-bench}; jobs=${JOBS:-4}
@@ -84,3 +85,5 @@ for step in "${steps[@]}"; do
     *) echo "unknown step $step" >&2; exit 2 ;;
   esac
 done
+exit
+}
