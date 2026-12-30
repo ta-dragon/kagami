@@ -80,6 +80,7 @@ Limits limitsForLevel(analysis::CheckLevel level) {
     l.calleeSteps = 20000;
     l.inlineSteps = 200000;
     l.calleeStates = 16;
+    l.calleeReturns = 12;
   }
   return l;
 }
