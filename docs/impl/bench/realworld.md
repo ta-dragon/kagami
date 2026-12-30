@@ -228,6 +228,52 @@ checkers included) gave 15 right, 4 unclear, 21 wrong.
 The wrong ones need what one function and these summaries do not have: invariants of
 fields and of loops, relations between three values, and what calls write.
 
+### Sizes and lengths (T-96)
+
+New rules: a member counting another member's elements sizes it (from the
+allocations of the file); a signed index converted from an unsigned value that was
+read, checked only from above; a loop that only the data it reads stops; a copy
+into a fixed array by a length from the copied data, or tested against the size
+on another path. Also fixed: after a shift the amount was in range, a mask
+covering a value keeps it, a counter stepped by one is bounded by its loop test.
+
+SecVulEval tune, before and after T-96: fixes found 6 → 7 of 387, fixed versions
+with a report 12 → 12. The new find is gpac `diST_box_read` (CVE-2022-1441: bytes
+read into `str[1024]` until a NUL, with no limit). The two reports naming
+CVE-2021-30014 in `gf_avc_read_pps_bs_internal` count as "near": they are on the
+uses, 3 and 5 lines below the changed checks. LLM4Security tune: no report changed.
+Run time (best of 7, the two builds alternating, shared machine): cJSON
+284 → 271 ms, zlib 1917 → 2170 ms (1.13x).
+
+The new reports on real code are fewer than 40, so all were judged (distinct
+function and message; cJSON has none, zlib lost two wrong ones):
+
+| project, function | report | verdict and reason |
+|---|---|---|
+| file `do_bid_note` | `descsz` not limited on this path, 20 bytes | right: `||` for `&&` |
+| gpac `diST_box_read` | index past 1024 | right: only the data ends the loop |
+| gpac `gf_avc_read_pps_bs_internal` | `pps_id` can be negative | right: exp-golomb read, only `>= 255` tested |
+| gpac `gf_avc_read_pps_bs_internal` | `sps_id` can be negative | right: the same |
+| gpac `avc_parse_slice` | `pps_id` can be negative | right: only `> 255` tested |
+| gpac `svc_parse_slice` | `pps_id` can be negative | right: the same |
+| gpac `hevc_parse_slice_segment` | `pps_id` can be negative | right: only `>= 64` tested |
+| gpac `xml_sax_parse_attribute` | `buffer + att_name_start - 1` reaches byte -1 | wrong: the index is set on every way there unless `current_pos > line_size` |
+| libarchive `read_SubStreamsInfo` | `*usizes++` reaches byte 8 of 0 | wrong: with `unpack_streams == 0` no folder has a stream to store |
+
+Seven of nine are right, a small sample from three projects. The last
+two rows are the only reports from the member sizes: both come from the new
+pairing and both are wrong, so on this code that rule has not paid yet. The
+libarchive one replaces an earlier wrong report on the same line ("byte 16 of
+8"). The case in the subset that needs member sizes (FreeRDP `glyph_cache_put`)
+keeps its block in an array element at an unknown index, which the path engine
+does not follow.
+
+Not done: invariants of the values a member holds; arrays inside records with a
+count member; globals; a comparison of reads against the end pointer or length
+parameter of a buffer (the tcpdump shape); globals overwritten by a new block;
+objects freed without the members their release function frees; `memset` of a new
+block not read back; `i + len <= MAX` with `j < len`.
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and
