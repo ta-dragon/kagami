@@ -228,6 +228,48 @@ checkers included) gave 15 right, 4 unclear, 21 wrong.
 The wrong ones need what one function and these summaries do not have: invariants of
 fields and of loops, relations between three values, and what calls write.
 
+### Taint and integer reports after T-97c
+
+42 reports of the taint, integer, shift and division checkers: all 27 on the SecVulEval
+tune functions and 15 on other source files beside tune cases (598 files, compiled
+with the case's arguments, none that a holdout case names). Judged before T-89 was
+merged. **20 right, 19 wrong, 3 unclear.**
+
+| where | report | verdict and reason |
+|---|---|---|
+| leptonica `pixHtmlViewer`, `alltests_reg` | `COMMAND_INJECTION` | right: an argument goes into `system` |
+| htmldoc `image_load_bmp` | `UNTRUSTED_COPY` | right: `colormap[EOF]` |
+| htmldoc `image_load_gif`, `image_load_bmp` | overflow of a product | right: the largest width and height leave `int` |
+| htmldoc `main` | overflow | right: `strtol` kept in an `int` |
+| radare2 `__ne_get_resources` | `SHIFT_PROBLEM` | right: a failed read returns `UT16_MAX` |
+| radare2 `update_graph_sizes` | overflow | right: a length is not clamped |
+| file `get_offset_from_virtaddr`, `doshn` | overflow | right: offset plus size from the file wraps |
+| LibRaw `identify` | overflow | right: `i*8` with 16000 by 16000 |
+| openjpeg `pgxtoimage`, `pnmtoimage` | overflow | right: numbers from `fscanf` are multiplied |
+| openjpeg `opj_pi_next_{rpcl,pcrl,cprl}` | `DIV_BY_ZERO` | right: a known CVE |
+| leptonica `pixBlockconvTiled` | `DIV_BY_ZERO` | right: `nx` of 0 |
+| jasper `jas_seq2d_create`, `jas_seq2d_input` | overflow | right |
+| libgd `gd2time` | `UNTRUSTED_LOOP_BOUND` | right: the count comes from `argv` |
+| openjpeg `pgxtoimage`, loop over `w*h` | loop bound | unclear: the allocation bounds it |
+| FFmpeg `get_preset_file` | `PATH_TRAVERSAL` | unclear: the user's own `HOME` |
+| radare2 `update_node_dimension` | overflow | unclear: needs a title above `INT_MAX` bytes |
+| gpac `swf_read_sint`, libvncserver `rfbProcessClientNormalMessage` | `TRUNCATED_CONVERSION` | wrong, fixed: a cast of the same width |
+| openjpeg `readuint`, `readushort`, `rawtoimage_common` | conversion, overflow | wrong, fixed: bytes assembled into a word |
+| ImageMagick6 `GetImageChannelKurtosis` | `DIV_BY_ZERO` | wrong, fixed: `area != 0.0` was tested |
+| libarchive `isint`, `isint_w` | overflow | wrong, fixed: the last digit was checked |
+| nDPI `analyzeUnitTest` | overflow | wrong: `rand()*i` is unsigned |
+| radare2 `r_bin_dwarf_parse_aranges_raw` (two revisions) | overflow | wrong: `idx + 8` below a buffer length |
+| FFmpeg `populate_distribution` | overflow | wrong: the value is a byte plus 1 |
+| FFmpeg `mxf_compute_sample_count` | overflow | wrong: excluded by `av_assert2` |
+| FFmpeg `print_report` | overflow | wrong: a quotient by `AV_TIME_BASE` is small |
+| FFmpeg `open_output_file`, `process_input` | overflow of a difference of times | wrong: option values the program has checked |
+| libtiff `setupMap` | overflow | wrong: the range is bounded |
+| binutils `bfd_elf_get_elf_syms` | overflow | wrong: a size checked where it was read |
+| miniupnp `build_chunked_response` | "may be negative" | wrong: `rand` is bounded and positive |
+
+No `FORMAT_STRING` report on a format parameter of unknown origin appeared on any of
+this code, so that rule is unchanged.
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and
