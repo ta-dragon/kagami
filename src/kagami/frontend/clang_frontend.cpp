@@ -983,6 +983,12 @@ class Lowering {
       break;
     }
 
+    // Inside its namespace, or after `using`, a class is written without it.
+    if (const CXType canon = clang_getCanonicalType(t);
+        !type->base && canon.kind == CXType_Record && !clang_equalTypes(t, canon) &&
+        cxstr(clang_getTypeSpelling(canon)) != type->spelling)
+      type->base = lowerType(canon);
+
     if (type->kind == ir::Type::Kind::Record || type->kind == ir::Type::Kind::Enum) {
       type->name = stripTagPrefix(type->spelling);
     } else if (type->kind == ir::Type::Kind::Typedef) {

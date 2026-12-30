@@ -1,0 +1,100 @@
+// T-100: code that runs without being named (destructors, virtual calls) and
+// values that travel through containers and globals. Each report has a correct
+// twin that stays silent. The standard classes are declared here, so that the
+// cases parse the same way everywhere.
+#include "review/support.h"
+
+#define DECLS                                                                                      \
+  "extern \"C\" { char* strcpy(char*, const char*); void* memset(void*, int, "                     \
+  "unsigned long long); void use(int); void touch(void); }\n"
+#define STD                                                                                        \
+  "namespace std {\n"                                                                              \
+  "template<class T> struct vector { vector(); void push_back(const T&); T& operator[](int);\n"    \
+  "  T& back(); T* begin(); void clear(); int size() const; };\n"                                  \
+  "template<class K, class V> struct map { map(); V& operator[](const K&); };\n"                   \
+  "template<class T> struct basic_string { basic_string(); ~basic_string(); };\n"                  \
+  "template<class M> struct lock_guard { explicit lock_guard(M&); ~lock_guard(); };\n"             \
+  "}\n"
+#define FILLED "char text[100]; memset(text, 'A', 99); text[99] = 0;"
+#define SHAPES                                                                                     \
+  "struct Base { virtual void take(char* s) = 0; virtual ~Base() {} };\n"                          \
+  "struct Short : Base { void take(char* s) override { char d[50]; strcpy(d, s); } };\n"           \
+  "struct Wide : Base { void take(char* s) override { char d[200]; strcpy(d, s); } };\n"
+#define NUL "FORWARD_NULL|DEREF_AFTER_NULL|NULL_RETURNS"
+#define OVER "FORWARD_BUFFER_OVERFLOW|BACKWARD_BUFFER_OVERFLOW|ALLOC_SIZE_MISMATCH"
+
+KAGAMI_REVIEW_CASES(
+    T100,
+    // --- destructors of local objects run when the function is left ---
+    Case{"destructor_deletes_again", "cpp", "DOUBLE_FREE", true,
+         "struct Owner { int* p; Owner(int* q) : p(q) {} ~Owner() { delete p; } };\n"
+         "void f(){ int* q = new int(3); Owner o(q); delete q; }"},
+    Case{"destructor_deletes_once", "cpp", "DOUBLE_FREE|USE_AFTER_FREE", false,
+         "struct Owner { int* p; Owner(int* q) : p(q) {} ~Owner() { delete p; } };\n"
+         "void f(){ int* q = new int(3); Owner o(q); *q = 4; }"},
+    Case{"destructor_of_null_member", "cpp", NUL, true,
+         DECLS "struct Lazy { int* p; Lazy() : p(nullptr) {} ~Lazy() { *p = 0; } };\n"
+               "void f(){ Lazy l; touch(); }"},
+    Case{"left_before_declaration", "cpp", "DOUBLE_FREE", false,
+         "struct Owner { int* p; Owner(int* q) : p(q) {} ~Owner() { delete p; } };\n"
+         "void f(int x){ int* q = new int(3); if (x) { delete q; return; } Owner o(q); }"},
+    Case{"object_returned_to_caller", "cpp", "DOUBLE_FREE|USE_AFTER_FREE", false,
+         "struct Buf { int* d; Buf() { d = new int(1); } ~Buf() { delete d; } };\n"
+         "Buf make(){ Buf b; return b; }\n"
+         "int f(){ Buf b = make(); return b.d ? *b.d : 0; }"},
+    Case{"destructor_in_namespace", "cpp", OVER, true,
+         DECLS "namespace n {\nstruct Keep { char* s; Keep(char* t); ~Keep(); };\n"
+               "Keep::Keep(char* t) : s(t) {}\n"
+               "Keep::~Keep() { char d[50]; strcpy(d, s); }\n"
+               "void f(){ " FILLED " Keep* k = new Keep(text); delete k; }\n}"},
+    // --- a virtual call on an object of known class ---
+    Case{"virtual_of_new_object", "cpp", OVER, true,
+         DECLS SHAPES "void f(){ " FILLED " Base* b = new Short; b->take(text); delete b; }"},
+    Case{"virtual_of_other_class", "cpp", OVER, false,
+         DECLS SHAPES "void f(){ " FILLED " Base* b = new Wide; b->take(text); delete b; }"},
+    Case{"virtual_of_temporary", "cpp", OVER, true,
+         DECLS SHAPES "void f(){ " FILLED " Base&& b = Short(); b.take(text); }"},
+    Case{"virtual_of_local_through_pointer", "cpp", OVER, true,
+         DECLS SHAPES "void f(){ " FILLED " Short s; Base* b = &s; b->take(text); }"},
+    Case{"virtual_of_unknown_object", "cpp", OVER, false,
+         DECLS SHAPES "void f(Base* b){ " FILLED " b->take(text); }"},
+    Case{"reference_is_not_its_static_class", "cpp", OVER, false,
+         DECLS "struct Base { virtual void take(char* s) { char d[50]; strcpy(d, s); } };\n"
+               "struct Wide : Base { void take(char* s) override {} };\n"
+               "void f(){ " FILLED " Wide w; Base& b = w; b.take(text); }"},
+    // --- values through standard containers ---
+    Case{"null_through_vector", "cpp", NUL, true,
+         STD "static void sink(std::vector<int*> v){ *v[1] = 1; }\n"
+             "void f(){ int* p = nullptr; std::vector<int*> v; v.push_back(p); v.push_back(p);\n"
+             "  sink(v); }"},
+    Case{"vector_of_two_values", "cpp", NUL, false,
+         STD "static int x;\nstatic void sink(std::vector<int*> v){ *v[1] = 1; }\n"
+             "void f(){ int* p = nullptr; std::vector<int*> v; v.push_back(p); v.push_back(&x);\n"
+             "  sink(v); }"},
+    Case{"vector_cleared", "cpp", NUL, false,
+         STD "void f(){ std::vector<int*> v; v.push_back(nullptr); v.clear(); *v.back() = 1; }"},
+    Case{"vector_written_through_iterator", "cpp", NUL, false,
+         STD "static int x;\nvoid f(){ std::vector<int*> v; v.push_back(nullptr);\n"
+             "  *v.begin() = &x; *v[0] = 1; }"},
+    Case{"zero_through_map", "cpp", "DIV_BY_ZERO", true,
+         STD "static int sink(std::map<int, int>& m){ return 100 / m[1]; }\n"
+             "int f(){ std::map<int, int> m; m[0] = 0; m[1] = 0; return sink(m); }"},
+    Case{"map_of_two_values", "cpp", "DIV_BY_ZERO", false,
+         STD "int f(){ std::map<int, int> m; m[0] = 0; m[1] = 5; return 100 / m[1]; }"},
+    // --- an address kept in a global says nothing new about the text ---
+    Case{"text_after_global_store", "cpp", OVER, true,
+         DECLS "char* kept;\nstatic void sink(){ char d[50]; strcpy(d, kept); }\n"
+               "void f(){ static char text[100]; memset(text, 'A', 99); text[99] = 0;\n"
+               "  kept = text; sink(); }"},
+    Case{"short_text_after_global_store", "cpp", OVER, false,
+         DECLS "char* kept;\nstatic void sink(){ char d[50]; strcpy(d, kept); }\n"
+               "void f(){ static char text[100]; memset(text, 'A', 9); text[9] = 0;\n"
+               "  kept = text; sink(); }"},
+    // --- an object declared for its constructor and destructor is used ---
+    Case{"guard_is_used", "cpp", "UNUSED_VARIABLE", false,
+         STD "struct Mutex {}; extern Mutex m; void f(){ std::lock_guard<Mutex> hold(m); }"},
+    Case{"own_class_is_used", "cpp", "UNUSED_VARIABLE", false,
+         DECLS "struct Timer { Timer(); ~Timer(); }; void f(){ Timer t; touch(); }"},
+    Case{"unused_string", "cpp", "UNUSED_VARIABLE", true,
+         STD "void f(){ std::basic_string<char> s; }"},
+    Case{"unused_number", "cpp", "UNUSED_VARIABLE", true, "void f(){ int n = 3; }"});

@@ -72,8 +72,18 @@ class Program {
   /// A static that code outside this translation unit cannot write.
   bool privateGlobal(int declId) const { return private_.count(declId) != 0; }
 
-  /// Destructor of the record `type`, if this unit defines a non-virtual one.
-  const ir::Node* destructorOf(const ir::Type* type);
+  /// The destructor of the record `type`, if it has one that can be followed.
+  /// A virtual one only when `type` is what the object is (`exact`).
+  const ir::Node* destructorOf(const ir::Type* type, bool exact = false) {
+    return destructorOf(recordName(type), exact);
+  }
+  const ir::Node* destructorOf(const std::string& record, bool exact);
+  /// The body a call of the virtual method `declId` runs on an object of class
+  /// `record`; null when the class does not declare it itself (T-100).
+  const ir::Node* overrider(const std::string& record, int declId);
+  bool isVirtualMethod(int declId) const;
+  /// The full name of a class, however a type spells it.
+  static std::string recordName(const ir::Type* type);
 
  private:
   /// A declaration that another unit's definition may stand behind.
@@ -92,7 +102,13 @@ class Program {
   std::map<const ir::Node*, std::unique_ptr<midend::Cfg>> cfgs_;
   std::map<int, const ir::Node*> constants_;
   std::set<int> private_;
-  std::map<std::string, int> destructors_; ///< record type → declId
+  struct Destructor {
+    int declId = -1;
+    bool isVirtual = false;
+  };
+  std::map<std::string, Destructor> destructors_;             ///< by record
+  std::map<std::string, std::map<std::string, int>> methods_; ///< record → signature
+  std::map<int, std::pair<std::string, bool>> declared_;      ///< method → signature, virtual
 
   const ir::TranslationUnit& tu_;
   const LinkIndex* link_ = nullptr;

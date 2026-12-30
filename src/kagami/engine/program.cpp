@@ -89,17 +89,6 @@ bool isConstantExpression(const ir::Node* n, ir::Arena& arena) {
   }
 }
 
-std::string recordName(const ir::Type* t) {
-  if (!t)
-    return {};
-  std::string s = t->spelling;
-  for (const char* prefix : {"const ", "struct ", "class "}) {
-    if (s.rfind(prefix, 0) == 0)
-      s.erase(0, std::string(prefix).size());
-  }
-  return s;
-}
-
 } // namespace
 
 bool initializerKnown(const ir::TranslationUnit& tu, const ir::Node& var) {
@@ -211,9 +200,39 @@ const ir::Node* Program::constantGlobal(int declId) {
   return var;
 }
 
-const ir::Node* Program::destructorOf(const ir::Type* type) {
-  const auto it = destructors_.find(recordName(type));
-  return it == destructors_.end() ? nullptr : body(it->second);
+std::string Program::recordName(const ir::Type* t) {
+  if (!t)
+    return {};
+  // Inside its namespace a class is named without it: compare the full names.
+  while (t->base)
+    t = t->base;
+  std::string s = t->spelling;
+  for (const char* prefix : {"const ", "struct ", "class "}) {
+    if (s.rfind(prefix, 0) == 0)
+      s.erase(0, std::string(prefix).size());
+  }
+  return s;
+}
+
+const ir::Node* Program::destructorOf(const std::string& record, bool exact) {
+  const auto it = destructors_.find(record);
+  if (it == destructors_.end() || (it->second.isVirtual && !exact))
+    return nullptr;
+  return body(it->second.declId);
+}
+
+bool Program::isVirtualMethod(int declId) const {
+  const auto it = declared_.find(declId);
+  return it != declared_.end() && it->second.second;
+}
+
+const ir::Node* Program::overrider(const std::string& record, int declId) {
+  const auto method = declared_.find(declId);
+  const auto members = methods_.find(record);
+  if (method == declared_.end() || members == methods_.end())
+    return nullptr;
+  const auto it = members->second.find(method->second.first);
+  return it == members->second.end() ? nullptr : body(it->second);
 }
 
 UnitGlobals scanUnitGlobals(const ir::TranslationUnit& tu) {
@@ -280,9 +299,20 @@ void Program::scanGlobals(const ir::TranslationUnit& tu, const std::vector<ir::N
   walk(*tu.root, nullptr, nullptr, [&](const ir::Node& n, const ir::Node*, const ir::Node*) {
     if (n.kind != K::Record)
       return;
+    // A system header's class is not the program's to look into.
+    if (n.isSystemHeader)
+      return;
+    const std::string record = recordName(n.type);
     for (const ir::Node* k : n.kids) {
-      if (k && k->kind == K::Function && !k->isVirtual && k->name.rfind('~', 0) == 0)
-        destructors_.emplace(recordName(n.type), k->declId);
+      if (!k || k->kind != K::Function || k->declId < 0)
+        continue;
+      if (k->name.rfind('~', 0) == 0) {
+        destructors_.emplace(record, Destructor{k->declId, k->isVirtual});
+        continue;
+      }
+      const std::string signature = k->name + " " + (k->type ? k->type->spelling : std::string());
+      methods_[record].emplace(signature, k->declId);
+      declared_.emplace(k->declId, std::make_pair(signature, k->isVirtual));
     }
   });
   UnitGlobals globals = scanUnitGlobals(tu);

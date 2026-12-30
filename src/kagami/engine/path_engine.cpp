@@ -131,6 +131,7 @@ void Engine::collectDeclarations(const ir::Node& fn) {
     return;
   std::set<int>& own = own_[&fn];
   explored_.push_back(&fn);
+  noteLoose(fn);
   // Allocation sites are numbered in the order the functions are explored.
   walkNodes(fn, [&](const ir::Node& n) {
     if (n.declId >= 0 && (n.kind == K::Var || n.kind == K::ParmVar)) {
@@ -384,8 +385,9 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
   if (!normal) {
     const ir::Node* last = b.stmts.empty() ? nullptr : strip(b.stmts.back());
     if (f.cfg->fallthroughExit == block) {
-      exitPath(std::move(state), ExitKind::EndOfBody, f.fn,
-               f.depth > 0 ? fresh("(result)", nullptr) : Value{});
+      for (State& left : leaveScope(f, std::move(state), nullptr))
+        exitPath(std::move(left), ExitKind::EndOfBody, f.fn,
+                 f.depth > 0 ? fresh("(result)", nullptr) : Value{});
     } else if (last && last->kind == K::Throw && !exceptions) {
       exitPath(std::move(state), ExitKind::Throw, last, Value{});
     }

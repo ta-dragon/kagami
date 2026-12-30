@@ -5,9 +5,35 @@
 #include "midend/defuse.h"
 #include "midend/symtab.h"
 
+#include <algorithm>
 #include <unordered_set>
 
 namespace kagami::checkers {
+
+namespace {
+
+/// An object declared for what its constructor and destructor do (a lock
+/// guard, a scope timer): declaring it is the use. A standard string or
+/// container only holds a value, and an unread one is unused.
+bool actsByExisting(const ir::Type* type) {
+  if (!type || type->canonicalKind != ir::Type::Kind::Record || type->isPod)
+    return false;
+  while (type->base)
+    type = type->base;
+  std::string name = type->spelling.substr(0, type->spelling.find('<'));
+  if (name.rfind("const ", 0) == 0)
+    name.erase(0, 6);
+  if (name.rfind("std::", 0) != 0)
+    return true;
+  name.erase(0, name.rfind("::") + 2);
+  static const std::unordered_set<std::string> values = {
+      "basic_string", "vector", "list",     "forward_list",  "deque",  "map",
+      "multimap",     "set",    "multiset", "unordered_map", "bitset", "unordered_set",
+      "pair",         "tuple",  "optional", "complex",       "array"};
+  return values.count(name) == 0;
+}
+
+} // namespace
 
 UnusedVariableChecker::UnusedVariableChecker() {
   meta_.id = "KGM-STY-001";
@@ -37,7 +63,7 @@ UnusedVariableChecker::analyzeFunction(const ir::Node& fn, analysis::AnalysisBud
   std::vector<analysis::Defect> defects;
   for (const midend::Symbol& symbol : table.symbols()) {
     if (symbol.storage != midend::Storage::Local || used.count(symbol.declId) != 0 ||
-        symbol.isImplicit || !symbol.decl.valid())
+        symbol.isImplicit || !symbol.decl.valid() || actsByExisting(symbol.type))
       continue;
 
     analysis::Defect defect;

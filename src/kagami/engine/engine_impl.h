@@ -147,6 +147,8 @@ bool isFloatType(const ir::Type* t);
 const ir::Type* typeOf(const ir::Node* n);
 /// Size of what a pointer or array expression points to (void: 1, unknown: 0).
 long long pointeeBytes(const ir::Node* expr);
+/// A standard sequence or map, whose elements may be followed (containers.cpp).
+bool isContainerType(const ir::Type* type);
 
 class Engine {
  public:
@@ -265,6 +267,29 @@ class Engine {
   void cap(Places& outs);
   void logCondition(const State& before, const ir::Node* cond, const ir::Node* stmt,
                     const Conds& outs);
+
+  // --- what runs by itself (scope.cpp) --------------------------------------
+  const std::vector<const ir::Node*>& scopedObjects(const ir::Node& fn);
+  /// Destructors of the local objects of `f` that exist when it is left at
+  /// the return `at` (null: at its end).
+  std::vector<State> leaveScope(Frame& f, State st, const ir::Node* at);
+  void noteCreated(RegionId region, const ir::Type* type);
+  /// The object `init` constructs for the reference at `reference`, or 0.
+  RegionId madeTemporary(RegionId reference, const ir::Node* init);
+  /// The class of the object at `region`, when it is known what it is.
+  std::string dynamicType(RegionId region) const;
+
+  // --- standard containers (containers.cpp) ---------------------------------
+  bool isElementPlace(const Region& r) const;
+  void emptyContainer(State& st, RegionId container);
+  void spoilContainer(State& st, RegionId container);
+  void putElement(State& st, RegionId container, const Value& v);
+  Value element(State& st, RegionId container, const ir::Node* read);
+  Places elementPlace(State st, const ir::Node* n, const ir::Node* container,
+                      const ir::Node* index);
+  std::optional<Outs> containerCall(State& st, const ir::Node* n, const ir::Node* callee);
+  void noteLoose(const ir::Node& n);
+  void declareContainer(State& st, const ir::Node* var, RegionId region);
 
   // --- what is no evidence (evidence.cpp) -----------------------------------
   /// The statement was written in a macro's definition, not in the function.
@@ -473,6 +498,9 @@ class Engine {
   std::map<const ir::Node*, std::unique_ptr<midend::Cfg>> cfgs_; ///< without a Program
   std::map<const ir::Node*, std::set<int>> own_;                 ///< per explored function
   std::set<const ir::Node*> gaveUp_;                             ///< too costly to explore
+  std::unordered_map<RegionId, std::string> created_;            ///< object → its class
+  std::set<int> loose_; ///< containers written through a range-`for`
+  std::map<const ir::Node*, std::vector<const ir::Node*>> scoped_; ///< see scopedObjects()
   /// Symbols a callee read from memory it did not write: the depth it was at.
   std::unordered_map<SymId, int> inputs_;
   std::vector<const ir::Node*> explored_; ///< functions whose parents_ may be needed
