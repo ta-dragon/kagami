@@ -1,5 +1,6 @@
 // src/kagami/engine/semantics.cpp — values, facts and memory of one path.
 
+#include "engine/bounds.h"
 #include "engine/engine_impl.h"
 
 #include <climits>
@@ -267,6 +268,9 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
   };
   if (t && (op == "*" || op == "&") && (isZero(a) || isZero(b)))
     return Value::integer(0, *t);
+  // So is x - x (`s - from` before anything moved `s`).
+  if (t && op == "-" && a.isSym() && sameValue(a, b))
+    return Value::integer(0, *t);
   const Value out = Value::sym(u_.intern(op, {a, b}, t));
   if (ta && tb) {
     std::optional<TypedRange> ra, rb;
@@ -276,8 +280,18 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
       rb = TypedRange{*tb, *r};
     if (ra && rb) {
       const auto result = midend::binaryRange(op, ra, rb);
-      if (result.value && !result.overflow)
+      if (result.value && !result.overflow) {
         st.facts[out.id].range = result.value->range;
+      } else if (additive && t && t->isSigned && t->width <= 32) {
+        // Signed arithmetic does not wrap: `num - 1` of `num <= 0` stays
+        // negative, so `j < num - 1` cannot let a counter from 0 in.
+        const IntRange x = ra->range, y = rb->range;
+        const long long lo = op == "+" ? x.lo + y.lo : x.lo - y.hi;
+        const long long hi = op == "+" ? x.hi + y.hi : x.hi - y.lo;
+        const long long min = -(1LL << (t->width - 1)), max = -(min + 1);
+        if (lo <= max && hi >= min)
+          st.facts[out.id].range = IntRange{true, std::max(lo, min), std::min(hi, max)};
+      }
     }
   }
   return out;
@@ -555,8 +569,10 @@ bool Engine::exclude(State& st, const Value& v, long long c) {
 /// Record `a op b == truth` (decide() returned nothing).
 bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, bool truth) {
   if (isPointerValue(a) || isPointerValue(b)) {
-    if (op != CmpOp::Eq)
+    if (op != CmpOp::Eq) {
+      st.relations.push_back({static_cast<int>(op), a, b, truth}); // `s > buf`
       return true;
+    }
     const Nullness na = nullness(st, a), nb = nullness(st, b);
     if (na == Nullness::Null)
       return truth ? setNull(st, b) : setNonNull(st, b);

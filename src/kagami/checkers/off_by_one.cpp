@@ -53,7 +53,9 @@ void scan(const ir::Node& n, int decl, Body& out) {
     out.subscripts = true;
     const ir::Node* base = bare(n.kids[0]);
     const ir::Node* index = bare(n.kids[1]);
-    if (isVariable(index, decl) && base && base->type && base->type->arraySize) {
+    // Not `T tail[1]` at the end of a record: it stands for a longer array.
+    if (isVariable(index, decl) && base && base->type && base->type->arraySize &&
+        !(base->kind == K::MemberRef && *base->type->arraySize <= 1)) {
       const ir::Type* element = base->type->elementType;
       out.indexed.push_back({textOf(base), static_cast<long long>(*base->type->arraySize),
                              element && element->sizeBytes == 1});
@@ -81,13 +83,15 @@ void localArrays(const ir::Node& n, std::vector<Array>& out) {
   }
 }
 
-/// `X - 1`
+/// `len - 1` of a named value; `MAX - 1` of two constants says what it means.
 bool isMinusOne(const ir::Node* n) {
   n = bare(n);
   if (!n || n->kind != K::Binary || n->opSpelling != "-" || n->kids.size() != 2)
     return false;
+  const ir::Node* of = bare(n->kids[0]);
   const ir::Node* one = bare(n->kids[1]);
-  return one && one->kind == K::IntegerLiteral && one->intValue == 1;
+  return of && (of->kind == K::DeclRef || of->kind == K::MemberRef) && one &&
+         one->kind == K::IntegerLiteral && one->intValue == 1;
 }
 
 bool mentionsSizeof(const ir::Node& n) {
@@ -123,8 +127,10 @@ void OffByOneChecker::onOperator(engine::Context& context, const engine::Operato
       scan(*k, variable->declId, body);
   }
   std::vector<Array> arrays = body.indexed;
-  if (!body.subscripts)
-    localArrays(context.function(), arrays); // the bound alone, as `sum += i`
+  // The bound alone, as `sum += i`: only `i <= 8` written for an array of 8, not
+  // whatever array happens to be about that long.
+  if (!body.subscripts && !strict && limit->kind == K::IntegerLiteral)
+    localArrays(context.function(), arrays);
   for (const Array& a : arrays) {
     const bool many = last == a.length && !body.guarded;
     // `i < len - 1` misses the last element, unless that is left on purpose:

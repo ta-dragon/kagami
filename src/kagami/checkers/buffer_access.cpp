@@ -259,7 +259,7 @@ std::vector<BufferAccess> accessesOf(const Context& context, const engine::Index
   a.write = event.write;
   a.amount = event.index;
   const Bounds i = engine::boundsOf(context, event.index);
-  a.start = engine::add(m->offset, scaled(i, s->size));
+  a.start = engine::together(m->offset, scaled(i, s->size));
   a.at = engine::plus(m->at, scaled(engine::linearOf(context, event.index), s->size));
   // Naming a sub-array (`a[n]` of `int a[n][m]`) reads nothing: one past is
   // legal.

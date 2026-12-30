@@ -1,0 +1,96 @@
+// T-97a: wrong buffer reports seen on real code. Every pattern has the code that
+// must stay silent and its defective twin, which must be reported.
+#include "review/support.h"
+
+#define LIBC                                                                                       \
+  "typedef __SIZE_TYPE__ size_t;\n"                                                                \
+  "extern size_t strlen(const char*); extern int sprintf(char*, const char*, ...);\n"              \
+  "extern int get(void); extern void use(const void*);\n"
+
+#define FWD "FORWARD_BUFFER_OVERFLOW"
+#define BWD "BACKWARD_BUFFER_OVERFLOW"
+#define OBO "OFF_BY_ONE"
+#define ANY FWD "|" BWD "|" OBO
+
+KAGAMI_REVIEW_CASES(T97Values,
+                    // `n > 0 || n == 0` is how `n >= 0` is written where the latter would warn.
+                    Case{"not_negative_test", "c", ANY, false,
+                         "char a[4];\n"
+                         "void f(unsigned plen){ if(32<plen) return; unsigned n=(plen+7)/8;\n"
+                         "  if(n>0 || n==0){ if(plen%8) a[n-1]=0; } }"},
+                    Case{"tested_for_zero", "c", ANY, true,
+                         "char a[4];\n"
+                         "void f(unsigned n){ if(n>4) return; if(n==0 || n>1) a[n-1]=0; }"},
+                    // x - x is 0, also before anything moved x.
+                    Case{"difference_of_itself", "c", ANY, false,
+                         "typedef unsigned long long u64;\n"
+                         "int f(u64 from){ char b[16]; u64 s=from;\n"
+                         "  if(s-from>1){ const char*p=b+s-2-from; return p[0]; } return 0; }"},
+                    Case{"difference_not_tested", "c", BWD, true,
+                         "typedef unsigned long long u64;\n"
+                         "int f(u64 from){ char b[16]; u64 s=from;\n"
+                         "  if(s-from<1){ const char*p=b+s-2-from; return p[0]; } return 0; }"},
+                    // Signed arithmetic does not wrap: the loop is never entered.
+                    Case{"signed_limit_below_counter", "c", ANY, false,
+                         LIBC "void f(void){ int a[256]; int n=get(); if(n>200) return; if(n<=0)\n"
+                              "  for(int j=0;j<n-1;j++) a[j]=1;\n"
+                              "  use(a); }"},
+                    Case{"signed_index_below_zero", "c", BWD, true,
+                         LIBC
+                         "void f(void){ int a[256]; int n=get(); if(n<=0) a[n-1]=1; use(a); }"});
+
+KAGAMI_REVIEW_CASES(
+    T97PointerOrder,
+    Case{"above_the_start", "c", ANY, false,
+         "void f(int n){ char b[64]; if(n<1||n>60) return; char*s=b+n-2; if(s>b) *s=0; }"},
+    Case{"not_compared", "c", BWD, true,
+         "void f(int n){ char b[64]; if(n<1||n>60) return; char*s=b+n-2; *s=0; }"},
+    Case{"trim_zeros", "c", ANY, false,
+         LIBC "void f(double y){ char t[64]; char*s; sprintf(t,\"%.1f\",y);\n"
+              "  for(s=t+strlen(t)-1; s>t && *s=='0'; s--) *s=0;\n"
+              "  if(*s=='.') *s=0; use(t); }"},
+    Case{"trim_past_the_start", "c", BWD, true,
+         "void f(void){ char t[64]; t[0]=0; char*s=t-1; if(*s=='.') *s=0; }"});
+
+KAGAMI_REVIEW_CASES(
+    T97Rows,
+    // A block or a pointer cast to rows holds as many as there are bytes.
+    Case{"rows_in_block", "c", ANY, false,
+         LIBC "extern void* malloc(size_t); extern void* memcpy(void*, const void*, size_t);\n"
+              "void f(void){ char*b=malloc(64); if(!b) return; int(*r)[2]=(int(*)[2])b;\n"
+              "  memcpy(r[1], r[0], sizeof *r); r[2][1]=0; use(b); }"},
+    Case{"row_past_block", "c", FWD, true,
+         LIBC "extern void* malloc(size_t); extern void* memcpy(void*, const void*, size_t);\n"
+              "void f(void){ char*b=malloc(8); if(!b) return; int(*r)[2]=(int(*)[2])b;\n"
+              "  memcpy(r[1], r[0], sizeof *r); use(b); }"},
+    Case{"rows_of_parameter", "c", ANY, false,
+         LIBC "extern void* memcpy(void*, const void*, size_t);\n"
+              "void f(int(*r)[2]){ memcpy(r[1], r[0], sizeof *r); r[2][0]=0; }"},
+    Case{"past_one_row", "c", FWD, true, "void f(int(*r)[2]){ (*r)[2]=0; }"},
+    // The two parts of a position cannot both be at their largest.
+    Case{"correlated_parts", "c", ANY, false,
+         "void f(int pad, const char*in){ char b[16]; if(pad<=0||pad>16) return;\n"
+         "  char*p=b+16-pad; for(int i=0;i<pad;i++) p[i]=in[i]; }"},
+    Case{"parts_past_the_end", "c", FWD, true,
+         "void f(int pad){ char b[16]; if(pad<0||pad>16) return; char*p=b+pad; p[8]=0; }"});
+
+KAGAMI_REVIEW_CASES(
+    T97OffByOne,
+    // The loop does not index by its counter.
+    Case{"counter_without_index", "c", ANY, false,
+         "int f(void){ unsigned short m[4][3]; int c,s=0; for(c=0;c<4;c++) s+=c; (void)m; return "
+         "s; }"},
+    Case{"bound_alone", "c", OBO, true,
+         "int f(void){ int b[8]; int s=0; for(int i=0;i<=8;i++) s+=i; (void)b; return s; }"},
+    // `MAX - 1` says what it means.
+    Case{"constant_minus_one", "c", ANY, false,
+         "void f(void){ char x; int b[8]; for(int i=0;i<8-1;i++) b[i]=0; b[7]=0; (void)x; }"},
+    Case{"length_minus_one", "c", OBO, true,
+         "void f(void){ int b[8]; int n=8; for(int i=0;i<n-1;i++) b[i]=0; (void)b; }"},
+    // `T tail[1]` stands for a longer array.
+    Case{"trailing_array", "c", ANY, false,
+         "struct m { int n; int tail[1]; };\n"
+         "void f(struct m*p){ for(int i=0;i<2;i++) p->tail[i]=0; }"},
+    Case{"member_array", "c", OBO, true,
+         "struct m { int tail[2]; int n; };\n"
+         "void f(struct m*p){ for(int i=0;i<=2;i++) p->tail[i]=0; }"});

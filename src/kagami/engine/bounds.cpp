@@ -5,6 +5,7 @@
 #include "midend/int_type.h"
 
 #include <algorithm>
+#include <climits>
 
 namespace kagami::engine {
 
@@ -162,6 +163,18 @@ Bounds boundsOf(const Context& context, const Value& v) { return bounds(context,
 
 Bounds add(const Bounds& a, const Bounds& b) {
   return {combine("+", a.lo, b.lo), combine("+", a.hi, b.hi)};
+}
+
+Bounds together(const Bounds& a, const Bounds& b) {
+  Bounds out = add(a, b);
+  if (a.exact() || b.exact())
+    return out;
+  const auto one = combine("+", a.hi, b.lo), other = combine("+", a.lo, b.hi);
+  if (out.hi && (one || other))
+    out.hi = std::max(one.value_or(LLONG_MIN), other.value_or(LLONG_MIN));
+  if (out.lo && out.hi && (one || other))
+    out.lo = std::max(*out.lo, std::min(one.value_or(LLONG_MAX), other.value_or(LLONG_MAX)));
+  return out;
 }
 
 Bounds subtract(const Bounds& a, const Bounds& b) {
