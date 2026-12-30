@@ -123,6 +123,7 @@ Memory objectMemory(const Context& context, RegionId object) {
     const Bounds count = boundsOf(context, o->size->first);
     const Bounds each = boundsOf(context, o->size->second);
     m.sized = true;
+    m.from = u.sizeSource(object);
     m.size = multiply(count, each);
     m.bytes = times(linearOf(context, o->size->first), linearOf(context, o->size->second));
     if (each.exact() && *each.lo > 1)

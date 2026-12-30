@@ -9,6 +9,7 @@
 #include "analysis/anchor.h"
 
 #include "core/path.h"
+#include "engine/members.h"
 #include "engine/path_engine.h"
 #include "ir/ir_dump.h" // collectFunctions
 #include "midend/cfg.h"
@@ -388,8 +389,12 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
 
   // What the calls of the unit can be followed into (T-88).
   std::unique_ptr<engine::Program> program;
-  if (!hooks.empty())
+  std::unique_ptr<engine::Members> members;
+  if (!hooks.empty()) {
     program = std::make_unique<engine::Program>(tu, fns, incomplete);
+    members = std::make_unique<engine::Members>(fns);
+    run.members = members.get();
+  }
 
   struct Row {
     const ir::Node* fn = nullptr;

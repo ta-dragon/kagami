@@ -50,6 +50,7 @@ struct Memory {
   bool overlapped = false;                        ///< in a union: its size bounds no library call
   bool computed = false;                          ///< reached by pointer arithmetic
   const ir::Node* allocation = nullptr;           ///< heap block: where it was made
+  const std::string* from = nullptr;              ///< why it is taken to have this size
 };
 
 /// `stride`: size of what the pointer expression points to (0: unknown).

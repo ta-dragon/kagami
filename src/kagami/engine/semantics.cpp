@@ -828,6 +828,8 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
     if (frame_->depth > 0 && !(root.kind == RegionKind::Local && frame_->own->count(root.key)))
       inputs_[v.id] = frame_->depth;
     taintRead(st, p.region, v, p.type);
+    if (options_.members && isPointerType(p.type))
+      sizeMember(st, p.region, v);
     return v;
   }
   // Reading a freed block is USE_AFTER_FREE, whatever it held.

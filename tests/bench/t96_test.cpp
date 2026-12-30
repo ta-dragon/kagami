@@ -104,3 +104,33 @@ KAGAMI_REVIEW_CASES(
     Case{"parameter_length", "c", "FORWARD_BUFFER_OVERFLOW", false,
          COPY "void f(const unsigned char* p, unsigned n){ unsigned char d[20];\n"
               "  memcpy(d, p, n); use(d); }"});
+
+#define CACHE                                                                                      \
+  "typedef __SIZE_TYPE__ size_t; extern void* calloc(size_t, size_t); extern void free(void*);\n"  \
+  "struct C { void** entries; unsigned number; };\n"                                               \
+  "void make(struct C* c, unsigned n){ c->number=n; c->entries=calloc(c->number, "                 \
+  "sizeof(void*));\n"                                                                              \
+  "}\n"
+
+KAGAMI_REVIEW_CASES(
+    T96Members,
+    // `entries` holds `number` elements wherever the two are seen.
+    Case{"equal_to_count", "c", "OFF_BY_ONE", true,
+         CACHE "void put(struct C* c, unsigned i, void* p){ if(i>c->number) return;\n"
+               "  c->entries[i]=p; }"},
+    Case{"below_count", "c", "OFF_BY_ONE|FORWARD_BUFFER_OVERFLOW", false,
+         CACHE "void put(struct C* c, unsigned i, void* p){ if(i>=c->number) return;\n"
+               "  c->entries[i]=p; }"},
+    Case{"written_apart", "c", "OFF_BY_ONE|FORWARD_BUFFER_OVERFLOW", false,
+         CACHE "void grow(struct C* c){ c->number++; }\n"
+               "void put(struct C* c, unsigned i, void* p){ if(i>c->number) return;\n"
+               "  c->entries[i]=p; }"},
+    Case{"set_from_elsewhere", "c", "OFF_BY_ONE|FORWARD_BUFFER_OVERFLOW", false,
+         CACHE "void take(struct C* c, void** e){ c->entries=e; }\n"
+               "void put(struct C* c, unsigned i, void* p){ if(i>c->number) return;\n"
+               "  c->entries[i]=p; }"},
+    Case{"one_more_allocated", "c", "OFF_BY_ONE|FORWARD_BUFFER_OVERFLOW", false,
+         "typedef __SIZE_TYPE__ size_t; extern void* malloc(size_t);\n"
+         "struct S { char* s; int len; };\n"
+         "void make(struct S* s, int n){ s->len=n; s->s=malloc(s->len+1); }\n"
+         "void end(struct S* s, int i){ if(i>s->len) return; s->s[i]=0; }"});

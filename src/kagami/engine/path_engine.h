@@ -250,13 +250,17 @@ class Hooks {
   virtual void onSize(Context&, const SizeEvent&) {}
 };
 
+class Members;
+
 struct RunOptions {
   Limits limits;
   const ir::TranslationUnit* tu = nullptr;    ///< enum constants; may be null
   analysis::AnalysisBudget* budget = nullptr; ///< extra shared step budget
   /// Callee name → definition: calls are followed one level (executor only).
   const std::map<std::string, const ir::Node*>* inlineCallees = nullptr;
-  Program* program = nullptr;  ///< the unit's functions and globals (T-88)
+  Program* program = nullptr; ///< the unit's functions and globals (T-88)
+  /// Which members hold the sizes of which (T-96).
+  const Members* members = nullptr;
   bool keepExitStates = false; ///< keep variables and collect exit states
   /// declIds of functions of this TU that may return null.
   const std::set<int>* nullReturners = nullptr;

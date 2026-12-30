@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "engine/members.h"
 #include "engine/path_engine.h"
 
 #include <functional>
@@ -213,6 +214,9 @@ class Engine {
               bool accumulates);
   void pointerArith(const State& st, const ir::Node* n, const ir::Node* expr, const Value& pointer);
   void divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d);
+  /// `field` was read as `pointer`: the block it points to is as large as the
+  /// member that counts it says.
+  void sizeMember(State& st, RegionId field, const Value& pointer);
   /// Computed from what a function without a body here returned.
   bool fromCall(const Value& v, int depth) const;
   /// After a shift the amount is taken to have been in range.
