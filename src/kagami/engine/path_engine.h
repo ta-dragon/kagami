@@ -42,7 +42,7 @@ struct Limits {
   size_t calleeSteps = 1000; ///< steps of one call, nested ones included
   size_t inlineSteps = 3000; ///< steps in callees per root function
   size_t calleeStates = 8;   ///< distinct states per CFG block of a callee
-  size_t calleeReturns = 8;  ///< distinct states a call may leave
+  size_t calleeReturns = 6;  ///< distinct states a call may leave
   int iterations = 256;      ///< loop iterations run through as they are
 };
 
