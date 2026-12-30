@@ -527,3 +527,142 @@ TEST(T91, TraceShowsSourceAndSink) {
     EXPECT_EQ(d.events.back().kind, "sink") << kinds;
   }
 }
+
+// --- Across functions (T-88) -------------------------------------------------
+
+namespace {
+
+/// The source, the sink or the check is in a function `code` defines; `bad` and
+/// `good` name where the report belongs (or must not be).
+void acrossCalls(const std::string& checker, const std::string& code,
+                 const std::string& bad = "bad", const std::string& good = "good") {
+  const auto ds = analyzeC("int puts(const char *); void exit(int);\n" + code);
+  EXPECT_GE(count(ds, checker, bad), 1) << checker << "\n" << code << describe(ds);
+  EXPECT_EQ(count(ds, checker, good), 0) << checker << "\n" << code << describe(ds);
+}
+
+} // namespace
+
+TEST(T91Calls, InputReturned) {
+  acrossCalls("COMMAND_INJECTION",
+              "static char *ask(void) { static char b[64]; if (!fgets(b, 64, stdin)) b[0] = 0; "
+              "return b; }\n"
+              "static char *fixed(void) { static char b[8] = \"ls\"; return b; }\n"
+              "void bad(void) { system(ask()); }\n"
+              "void good(void) { system(fixed()); }\n");
+  acrossCalls("COMMAND_INJECTION",
+              "static char *ask(void) { char *p = malloc(64); if (!p) exit(1); "
+              "if (!fgets(p, 64, stdin)) p[0] = 0; return p; }\n"
+              "static char *fixed(void) { return strdup(\"ls\"); }\n"
+              "void bad(void) { char *c = ask(); system(c); free(c); }\n"
+              "void good(void) { char *c = fixed(); if (c) system(c); free(c); }\n");
+  acrossCalls("INTEGER_OVERFLOW", "static int ask(void) { return atoi(getenv(\"N\")); }\n"
+                                  "static int fixed(void) { return 7; }\n"
+                                  "int bad(void) { return ask() * 1000; }\n"
+                                  "int good(void) { return fixed() * 1000; }\n");
+}
+
+TEST(T91Calls, InputThroughAPointerArgument) {
+  acrossCalls("COMMAND_INJECTION",
+              "static void fill(char *p) { if (!fgets(p, 64, stdin)) p[0] = 0; }\n"
+              "static void reset(char *p) { strcpy(p, \"ls\"); }\n"
+              "void bad(void) { char b[64] = \"\"; fill(b); system(b); }\n"
+              "void good(void) { char b[64] = \"\"; fill(b); reset(b); system(b); }\n");
+  // A callee that was followed did what its body says and no more.
+  acrossCalls("COMMAND_INJECTION",
+              "static void nothing(char *p) { (void)p; }\n"
+              "void bad(void) { char b[64] = \"\"; if (fgets(b, 64, stdin)) { nothing(b); "
+              "system(b); } }\n"
+              "void good(void) { char b[64] = \"ls\"; nothing(b); system(b); }\n");
+  acrossCalls("DYNAMIC_ALLOCATION_UNBOUNDED",
+              "struct request { int count; };\n"
+              "static void load(struct request *r) { r->count = atoi(getenv(\"N\")); }\n"
+              "static void preset(struct request *r) { r->count = 4; }\n"
+              "void bad(void) { struct request r; load(&r); free(malloc(r.count)); }\n"
+              "void good(void) { struct request r; preset(&r); free(malloc(r.count)); }\n");
+}
+
+TEST(T91Calls, InputInARecordPassedByValue) {
+  acrossCalls("COMMAND_INJECTION",
+              "struct job { int id; char name[32]; };\n"
+              "static struct job ask(void) { struct job j; j.id = 1; "
+              "if (!fgets(j.name, 32, stdin)) j.name[0] = 0; return j; }\n"
+              "static struct job fixed(void) { struct job j; j.id = 1; strcpy(j.name, \"ls\"); "
+              "return j; }\n"
+              "static void runBad(struct job j) { system(j.name); }\n"
+              "static void runGood(struct job j) { system(j.name); }\n"
+              "void a(void) { struct job j = ask(); runBad(j); }\n"
+              "void b(void) { struct job j = fixed(); runGood(j); }\n",
+              "runBad", "runGood");
+}
+
+TEST(T91Calls, SinkInTheCallee) {
+  acrossCalls("COMMAND_INJECTION",
+              "static void runBad(const char *c) { system(c); }\n"
+              "static void runGood(const char *c) { system(c); }\n"
+              "void a(void) { char b[64]; if (fgets(b, 64, stdin)) runBad(b); }\n"
+              "void b(void) { runGood(\"ls\"); }\n",
+              "runBad", "runGood");
+  acrossCalls(
+      "UNTRUSTED_COPY",
+      "static void putBad(char *d, int i) { d[i] = 1; }\n"
+      "static void putGood(char *d, int i) { d[i] = 1; }\n"
+      "void a(void) { char d[16]; int i = atoi(getenv(\"I\")); if (i >= 0) putBad(d, i); }\n"
+      "void b(void) { char d[16]; int i = atoi(getenv(\"I\")); if (i >= 0 && i < 16) "
+      "putGood(d, i); }\n",
+      "putBad", "putGood");
+}
+
+TEST(T91Calls, InputKeptInAPrivateGlobal) {
+  acrossCalls("COMMAND_INJECTION",
+              "static const char *badData, *goodData;\n"
+              "static void runBad(void) { system(badData); }\n"
+              "static void runGood(void) { system(goodData); }\n"
+              "void a(void) { char b[64]; if (fgets(b, 64, stdin)) { badData = b; log_line(b); "
+              "runBad(); } }\n"
+              "void b(void) { goodData = \"ls\"; log_line(\"go\"); runGood(); }\n",
+              "runBad", "runGood");
+}
+
+TEST(T91Calls, CheckInTheCallee) {
+  // A predicate the caller acts on.
+  acrossCalls(
+      "UNTRUSTED_COPY",
+      "static int inRange(int i) { return i >= 0 && i < 16; }\n"
+      "static int notFive(int i) { return i != 5; }\n"
+      "void bad(void) { char d[16]; int i = atoi(getenv(\"I\")); if (notFive(i)) d[i] = 1; }\n"
+      "void good(void) { char d[16]; int i = atoi(getenv(\"I\")); if (inRange(i)) d[i] = 1; "
+      "}\n");
+  // One that does not return for bad values, against one that only remarks.
+  acrossCalls(
+      "UNTRUSTED_COPY",
+      "static void require(int i) { if (i < 0 || i >= 16) exit(1); }\n"
+      "static void remark(int i) { if (i < 0 || i >= 16) puts(\"odd\"); }\n"
+      "void bad(void) { char d[16]; int i = atoi(getenv(\"I\")); remark(i); d[i] = 1; }\n"
+      "void good(void) { char d[16]; int i = atoi(getenv(\"I\")); require(i); d[i] = 1; }\n");
+  acrossCalls("COMMAND_INJECTION",
+              "static int known(const char *c) { return strcmp(c, \"ls\") == 0; }\n"
+              "static int empty(const char *c) { return c[0] == 0; }\n"
+              "void bad(void) { char b[64]; if (fgets(b, 64, stdin) && !empty(b)) system(b); }\n"
+              "void good(void) { char b[64]; if (fgets(b, 64, stdin) && known(b)) system(b); }\n");
+  acrossCalls("COMMAND_INJECTION",
+              "static int plain(const char *s) { for (; *s; s++) if (!isalnum(*s)) return 0; "
+              "return 1; }\n"
+              "static int count(const char *s) { int n = 0; for (; *s; s++) n++; return n; }\n"
+              "void bad(void) { char b[64]; if (fgets(b, 64, stdin) && count(b)) system(b); }\n"
+              "void good(void) { char b[64]; if (fgets(b, 64, stdin) && plain(b)) system(b); }\n");
+}
+
+TEST(T91Calls, InputKeptInAMember) {
+  // C++: without the prelude, whose C declarations are not all C++.
+  const auto ds = analyzeSource(R"(
+extern "C" { char *getenv(const char *); int system(const char *); char *strncpy(char *, const char *, unsigned long); }
+struct Bad { char cmd[64]; void set(const char *c) { strncpy(cmd, c, 63); } void runBad() { system(cmd); } };
+struct Good { char cmd[64]; void set(const char *c) { strncpy(cmd, c, 63); } void runGood() { system(cmd); } };
+void a() { Bad r{}; const char *c = getenv("X"); if (c) { r.set(c); r.runBad(); } }
+void b() { Good r{}; r.set("ls"); r.runGood(); }
+)",
+                                "cpp");
+  EXPECT_GE(count(ds, "COMMAND_INJECTION", "runBad"), 1) << describe(ds);
+  EXPECT_EQ(count(ds, "COMMAND_INJECTION", "runGood"), 0) << describe(ds);
+}

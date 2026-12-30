@@ -85,8 +85,8 @@ std::string Engine::nameOf(int decl) const {
 }
 
 const ir::Node* Engine::parentOf(const ir::Node* n) {
-  if (parents_.empty()) {
-    std::vector<const ir::Node*> todo{&fn_};
+  for (; parented_ < explored_.size(); ++parented_) {
+    std::vector<const ir::Node*> todo{explored_[parented_]};
     while (!todo.empty()) {
       const ir::Node* p = todo.back();
       todo.pop_back();
@@ -100,9 +100,13 @@ const ir::Node* Engine::parentOf(const ir::Node* n) {
   return it == parents_.end() ? nullptr : it->second;
 }
 
+const ir::Node* Engine::functionOf(const ir::Node* n) {
+  while (n && n->kind != K::Function)
+    n = parentOf(n);
+  return n;
+}
+
 void Engine::record(State& st, PathEvent e) {
-  if (inlineDepth_ > 0)
-    return;
   e.prev = st.lastEvent;
   st.lastEvent = static_cast<std::int32_t>(events_.size());
   events_.push_back(std::move(e));
@@ -124,10 +128,29 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
     wanted.insert(decls.begin(), decls.end());
     seen.insert(decls.begin(), decls.end());
   };
+  // Calls whose result feeds a kept step: what they return does too.
+  std::unordered_set<const ir::Node*> results;
+  const std::function<void(const ir::Node*)> resultsIn = [&](const ir::Node* n) {
+    if (!n)
+      return;
+    if (n->kind == K::Call)
+      results.insert(n);
+    for (const ir::Node* k : n->kids)
+      resultsIn(k);
+  };
+  resultsIn(r.sink);
   for (size_t i = path.size(); i-- > 0;) {
     const PathEvent& e = *path[i];
-    if (e.kind == PathEvent::Kind::Branch)
+    if (e.kind == PathEvent::Kind::Branch || e.kind == PathEvent::Kind::Call)
       continue;
+    if (e.kind == PathEvent::Kind::Return) {
+      if (results.count(e.stmt)) {
+        keep[i] = true; // marks the call; not an event of its own
+        want(e.sources);
+        resultsIn(e.node);
+      }
+      continue;
+    }
     if (e.kind == PathEvent::Kind::Decl) { // only an uninitialised read cares
       keep[i] = r.eventKind == "uninit" && seen.count(e.target) != 0;
       continue;
@@ -144,9 +167,25 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
     if (variable && !e.accumulates)
       wanted.erase(e.target);
     want(e.sources);
+    resultsIn(e.node);
     if (e.region)
       objects.insert(e.region);
   }
+
+  // The calls the sink is in, and those in which something was kept.
+  std::vector<size_t> open;
+  for (size_t i = 0; i < path.size(); ++i) {
+    if (path[i]->kind == PathEvent::Kind::Call) {
+      open.push_back(i);
+    } else if (path[i]->kind == PathEvent::Kind::Return && !open.empty()) {
+      const size_t call = open.back();
+      open.pop_back();
+      for (size_t k = call + 1; k <= i && !keep[call]; ++k)
+        keep[call] = keep[k];
+    }
+  }
+  for (const size_t call : open)
+    keep[call] = true;
 
   // Branches: those about the values involved, and those that decided
   // whether a kept step or the sink was reached.
@@ -179,12 +218,16 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
   std::vector<analysis::DefectEvent> out;
   std::set<RegionId> allocated;
   for (size_t i = 0; i < path.size(); ++i) {
-    if (!keep[i])
+    if (!keep[i] || path[i]->kind == PathEvent::Kind::Return)
       continue;
     const PathEvent& e = *path[i];
     analysis::DefectEvent d;
     d.loc = location(e.node);
     switch (e.kind) {
+    case PathEvent::Kind::Call:
+      d.kind = "call";
+      d.symbol = e.text;
+      break;
     case PathEvent::Kind::Branch:
       d.kind = "branch";
       d.condition = e.text;
@@ -229,6 +272,21 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
       continue;
     out.push_back(std::move(d));
   }
+  // Iterations that were run through: the first and the last say what happened.
+  using Step = std::tuple<std::string, std::string, int, int, bool>;
+  const auto stepOf = [](const analysis::DefectEvent& d) {
+    return Step{d.kind, d.loc.file, d.loc.line, d.loc.column, d.taken};
+  };
+  std::map<Step, std::pair<size_t, size_t>> ends; // first and last occurrence
+  for (size_t i = 0; i < out.size(); ++i)
+    ends.try_emplace(stepOf(out[i]), i, i).first->second.second = i;
+  std::vector<analysis::DefectEvent> once;
+  for (size_t i = 0; i < out.size(); ++i) {
+    const auto& [first, last] = ends[stepOf(out[i])];
+    if (i == first || i == last)
+      once.push_back(std::move(out[i]));
+  }
+  out = std::move(once);
   // An allocation that was never stored (discarded, returned directly).
   if (r.region && u_.get(r.region).kind == RegionKind::Heap && !allocated.count(r.region)) {
     if (const Object* o = st.objects.find(r.region); o && o->allocNode) {
@@ -265,11 +323,14 @@ std::vector<analysis::DefectEvent> Engine::trace(const State& st, const Context:
 }
 
 void Engine::report(const State& st, size_t checker, Context::Report r) {
-  if (inlineDepth_ > 0 || !r.sink)
+  if (!r.sink)
     return;
+  const ir::Node* owner = functionOf(r.sink);
+  if (!owner)
+    owner = frame_->fn;
   analysis::Defect d = r.defect;
   d.location = location(r.sink);
-  d.function = fn_.name;
+  d.function = owner->name;
   d.events = trace(st, r);
 
   // The variable the sink computes, for the fingerprint anchor.
@@ -283,10 +344,12 @@ void Engine::report(const State& st, size_t checker, Context::Report r) {
   const std::pair<int, int> key{r.sink->id, r.cause ? r.cause->id : -1};
   std::vector<analysis::Defect>& found = result_.defects[checker];
   const auto [it, added] = reported_[checker].emplace(key, found.size());
-  if (added)
+  if (added) {
     found.push_back(std::move(d));
-  else if (d.events.size() < found[it->second].events.size())
+    result_.sites[checker].push_back({key.first, key.second, owner, inCondition_});
+  } else if (d.events.size() < found[it->second].events.size()) {
     found[it->second] = std::move(d); // the shortest path explains it best
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -295,14 +358,37 @@ void Engine::report(const State& st, size_t checker, Context::Report r) {
 
 const State& Context::state() const { return *state_; }
 const Universe& Context::universe() const { return engine_->u_; }
-const ir::Node& Context::function() const { return engine_->fn_; }
+const ir::Node& Context::function() const { return *engine_->frame_->fn; }
 bool Context::incomplete() const { return engine_->options_.incomplete; }
-Nullness Context::nullness(const Value& v) const { return engine_->nullness(*state_, v); }
+// What a callee's test established is not something to report on.
+Nullness Context::nullness(const Value& v) const {
+  const Nullness n = engine_->nullness(*state_, v);
+  const Facts* f = facts(v);
+  if (n == Nullness::Null && ((f && f->assumed) || engine_->heard(*state_, v)))
+    return Nullness::Unknown;
+  return n;
+}
 std::optional<midend::IntRange> Context::range(const Value& v) const {
+  const auto entry = engine_->heard(*state_, v);
+  const Facts* f = facts(v);
+  if (entry || (f && f->assumed)) {
+    if (const auto known = knownRange(v))
+      return known;
+    const auto type = engine_->intTypeOfValue(v);
+    return type ? std::optional<midend::IntRange>(midend::typeRange(*type)) : std::nullopt;
+  }
   return engine_->range(*state_, v);
 }
 std::optional<midend::IntRange> Context::knownRange(const Value& v) const {
+  if (const auto entry = engine_->heard(*state_, v))
+    return entry->assumed ? entry->seen : entry->range;
+  if (const Facts* f = facts(v); f && f->assumed)
+    return f->seen;
   return engine_->knownRange(*state_, v);
+}
+bool Context::vouched(const Value& v) const {
+  const Facts* f = facts(v);
+  return f && f->vouched && engine_->inCallee();
 }
 std::optional<midend::IntType> Context::intType(const Value& v) const {
   return engine_->intTypeOfValue(v);

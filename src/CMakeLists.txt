@@ -94,12 +94,14 @@ add_library(kagami_core STATIC
   kagami/checkers/endless.cpp
   kagami/checkers/reachable_assert.cpp
   kagami/checkers/lock_usage.cpp
+  kagami/engine/call.cpp
   kagami/engine/bounds.cpp
   kagami/engine/buffers.cpp
   kagami/engine/eval.cpp
   kagami/engine/executor.cpp
   kagami/engine/models.cpp
   kagami/engine/path_engine.cpp
+  kagami/engine/program.cpp
   kagami/engine/summary.cpp
   kagami/engine/semantics.cpp
   kagami/engine/strings.cpp

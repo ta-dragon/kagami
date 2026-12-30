@@ -1,6 +1,7 @@
 // src/kagami/engine/engine_impl.h — internals of the path engine.
 //
 //   path_engine.cpp  exploration: blocks, edges, loops, merging, exits
+//   call.cpp         calls explored from their call sites
 //   eval.cpp         expression and condition evaluation
 //   semantics.cpp    values, facts, memory
 //   trace.cpp        reports and event traces
@@ -20,10 +21,10 @@ using NodeSet = std::unordered_set<const ir::Node*>;
 
 /// One step recorded on a path; the chain is a tree in an arena.
 struct PathEvent {
-  enum class Kind { Assign, Alloc, Branch, Free, Escape, Havoc, Decl, Source, Flow };
+  enum class Kind { Assign, Alloc, Branch, Free, Escape, Havoc, Decl, Source, Flow, Call, Return };
   Kind kind = Kind::Assign;
   const ir::Node* node = nullptr; ///< where it happened
-  const ir::Node* stmt = nullptr; ///< Branch: the controlling statement
+  const ir::Node* stmt = nullptr; ///< Branch: the controlling statement; Return: the call
   int target = -1;                ///< declId written / released
   RegionId region = 0;            ///< object concerned
   std::vector<int> sources;       ///< declIds the written value reads
@@ -85,19 +86,44 @@ struct ConditionLog {
   std::int32_t event = -1; ///< path of the first observation
 };
 
-/// Per-function exploration data.
-struct Frame {
-  const midend::Cfg* cfg = nullptr;
-  const ir::Node* fn = nullptr;
+/// What exploring a CFG needs to know of it; the same for every activation.
+struct Shape {
   std::vector<int> order; ///< reverse postorder number per block
   std::set<std::pair<unsigned, unsigned>> backEdges;
   /// Per loop header: everything that can run between two visits of it.
   std::map<unsigned, std::vector<const ir::Node*>> loopBodies;
   std::vector<std::set<int>> live; ///< declIds referenced from each block on
+};
+
+/// One activation: the function explored on its own, or a call of one.
+struct Frame {
+  const midend::Cfg* cfg = nullptr;
+  const ir::Node* fn = nullptr;
+  const Shape* shape = nullptr;
+  Frame* parent = nullptr;
+  const State* before = nullptr; ///< a callee: the caller's state at the call
+  int depth = 0;
+  RegionId self = 0;                  ///< the object `this` points to
+  const std::set<int>* own = nullptr; ///< automatic variables and parameters
+  size_t stepLimit = 0;               ///< bound of Engine::inlineSteps_
+  bool failed = false;                ///< a limit cut this call short
+  bool outOfSteps = false;            ///< the limit was stepLimit
   std::vector<std::unordered_set<std::string>> visited;
+  std::vector<size_t> plain; ///< per block: states outside a loop run through
   std::map<std::pair<int, std::uint64_t>, std::pair<unsigned, State>> work;
   std::uint64_t sequence = 0;
-  Outs returns; ///< inlined calls: states and return values
+
+  // Calls only: the state at entry, to tell what the callee did from what the
+  // caller knew, and the states that returned.
+  const ir::Node* call = nullptr;
+  SymId symsBefore = 0;
+  std::set<RegionId> heapBefore;
+  FlatMap<SymId, Facts> entryFacts;
+  size_t entryRelations = 0;
+  unsigned entrySplits = 0;
+  FlatMap<unsigned, Loop> loops; ///< of the caller
+  Outs returns;
+  std::vector<std::string> returnKeys; ///< parallel to returns
 };
 
 /// Does `callee` name a function? libclang gives builtins a type of their own;
@@ -133,21 +159,45 @@ class Engine {
 
   // --- setup (path_engine.cpp) ----------------------------------------------
   void collectDeclarations(const ir::Node& fn);
-  void prepare(Frame& f);
-  static void findLoops(Frame& f);
-  void explore(Frame& f, State initial);
+  const Shape& shapeOf(const midend::Cfg& cfg);
+  static void findLoops(const midend::Cfg& cfg, Shape& shape);
+  void explore(Frame& f, std::vector<State> initial);
   void processBlock(Frame& f, unsigned block, State state);
   void leaveBlock(Frame& f, unsigned block, State state);
+  static void unproven(State& after, const State& before);
+  static bool counting(const ir::Node* cond);
   void follow(Frame& f, unsigned from, const midend::CfgEdge& e, State state);
   void widen(State& st, const std::vector<const ir::Node*>& code);
-  void collect(State& st, const std::set<int>* live);
+  /// `live` restricts the variables `own`; other frames' variables are kept.
+  void collect(State& st, const std::set<int>* live, const std::set<int>* own);
   std::string fingerprint(const State& st) const;
-  void exitPath(const Frame& f, State st, ExitKind kind, const ir::Node* node);
+  void exitPath(State st, ExitKind kind, const ir::Node* node, const Value& value);
   void finishConditions();
   /// Leaks of objects nothing refers to any more, on a path that traps.
   void lostObjects(const State& st, const ir::Node* at);
   bool step();
-  void truncate() { truncated_ = true; }
+  /// A limit cut the current activation short.
+  void truncate() {
+    if (frame_ && frame_->depth > 0)
+      frame_->failed = true;
+    else
+      truncated_ = true;
+  }
+
+  // --- calls (call.cpp) -----------------------------------------------------
+  /// The definition a call of `callee` (a declaration id) may be explored in.
+  const ir::Node* bodyOf(int declId, const std::string& name) const;
+  /// The states and values after `call` ran `fn` on `st`; nothing when it was
+  /// not explored completely and the caller has to assume anything.
+  std::optional<Outs> exploreCall(const State& st, const ir::Node* call, const ir::Node& fn,
+                                  const std::vector<Value>& args, const std::vector<Place>& refs,
+                                  RegionId self);
+  /// A path of the current call returns `value`.
+  void markStoredNulls(State& st);
+  void leaveCallee(State st, Value value, const ir::Node* at);
+  /// Objects the call allocated: lost in it, or now the caller's.
+  void settleObjects(State& st, const Value& value, const ir::Node* at);
+  Value constantValue(const State& st, const ir::Node& var);
 
   // --- statements and expressions (eval.cpp) --------------------------------
   std::vector<State> exec(Frame& f, State st, const ir::Node* s);
@@ -161,6 +211,13 @@ class Engine {
   void pointerArith(const State& st, const ir::Node* n, const ir::Node* expr, const Value& pointer);
   void divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d);
   Conds condition(State st, const ir::Node* n, const ir::Node* stmt);
+  /// The function's own test of a value makes what a callee learned its own.
+  void confirm(State& st, const Value& v) {
+    if (v.isSym()) {
+      if (Facts* f = st.facts.find(v.id))
+        f->assumed = false;
+    }
+  }
   Conds branchValue(State st, const Value& v, const ir::Node* n, const ir::Node* stmt);
   Conds branchCompare(State st, const std::string& op, const Value& a, const Value& b,
                       const ir::Node* n, const ir::Node* stmt);
@@ -168,22 +225,31 @@ class Engine {
   Outs evalBinary(State st, const ir::Node* n);
   Outs evalAssign(State st, const ir::Node* n);
   Outs evalCall(State st, const ir::Node* n);
+  Outs evalConstruct(State st, const ir::Node* n, const ir::Node& ctor);
   Outs evalOperatorCall(State st, const ir::Node* n, const ir::Node* op);
   void handOver(State& st, RegionId object);
   /// `arg` bound to a reference or only discarded: evaluated without reading
   /// a variable that was never written.
   Outs evalUnread(State st, const ir::Node* arg);
+  /// `target`: the body the call runs, when known; `self`: its object.
   Outs applyCall(State st, const ir::Node* call, const ir::Node* callee, std::vector<Value> args,
-                 const std::vector<Place>& refs);
-  /// The call's effects apart from taint.
+                 const std::vector<Place>& refs, const ir::Node* target, RegionId self);
+  /// The model of the library function a call means, if it means one.
+  const FunctionModel* modelOf(const ir::Node* call, const ir::Node* callee,
+                               const std::vector<Value>& args, const ir::Node* target) const;
+  /// The effects of a call that is not followed, apart from taint.
   Outs applyEffects(State st, const ir::Node* call, const ir::Node* callee, std::vector<Value> args,
-                    const std::vector<Place>& refs);
+                    const std::vector<Place>& refs, const ir::Node* target);
   Outs evalNew(State st, const ir::Node* n);
   Outs classTest(State st, const ir::Node* n);
   Outs evalDelete(State st, const ir::Node* n);
   void readPrinted(State& st, const ir::Node* call, const std::vector<Value>& args);
+  bool inCallee() const { return frame_ && frame_->depth > 0; }
+  /// In a callee: the facts it was entered with, where its own tests of a
+  /// value of the caller's have since narrowed them.
+  std::optional<Facts> heard(const State& st, const Value& v) const;
+  void vouch(Conds& outs, const Value& result, const ir::Node* call) const;
   void noteMapFailed(Conds& outs, bool equal, const ir::Node* n, const Value& a, const Value& b);
-  Outs inlineCall(State st, const ir::Node& callee, const std::vector<Value>& args);
   Outs havocExpression(State st, const ir::Node* n);
   /// Every operand in order, forking as needed.
   Outs evalAll(State st, const std::vector<ir::Node*>& kids);
@@ -225,7 +291,10 @@ class Engine {
   void escapeRegion(State& st, RegionId region);
   void escapeContents(State& st, RegionId region);
   void escapeAll(State& st, std::vector<Value> values, std::vector<RegionId> regions);
-  void clobber(State& st);
+  /// `hidden`: the code is a function of this unit that was not explored, so
+  /// it may write the unit's own statics too.
+  void clobber(State& st, bool hidden = false);
+  bool keptByOthers(RegionId region) const;
   /// Nothing was ever written to `region`.
   bool unwritten(const State& st, RegionId region) const;
   void havoc(State& st, RegionId region);
@@ -264,11 +333,15 @@ class Engine {
   void taintInit(State& st, RegionId region, const Value& v);
   void taintZero(State& st, const Value& v, const ir::Node* n);
   void taintBuilt(State& st, const Value& object, const std::vector<Value>& parts);
+  /// What is known of the members of a record, by their way down from it.
+  std::vector<std::pair<std::vector<RegionId>, Taint>> memberTaint(const State& st,
+                                                                   RegionId record) const;
   void checkedText(State& st, const Value& x, const Value& other, bool equal);
   Value divisorOfConstant(Value v) const;
   void taintChecked(State& st, CmpOp op, const Value& a, const Value& b, bool truth);
+  /// `self`: the object of a member function call, when known.
   TaintPlan taintBefore(const State& st, const ir::Node* call, const ir::Node* callee,
-                        const std::string& name, const std::vector<Value>& args);
+                        const std::string& name, const std::vector<Value>& args, RegionId self);
   void taintAfter(State& st, const TaintPlan& plan, const Value& result);
   void taintOperator(State& st, const ir::Node* n, const std::string& name,
                      const std::vector<const ir::Node*>& operands, const std::vector<Value>& values,
@@ -307,6 +380,7 @@ class Engine {
   // --- reports (trace.cpp) --------------------------------------------------
   void record(State& st, PathEvent e);
   void report(const State& st, size_t checker, Context::Report r);
+  const ir::Node* functionOf(const ir::Node* n);
   const char* allocationKind(const State& st, RegionId region) const {
     const Object* o = st.objects.find(region);
     return o && isResource(o->family) ? "acquire" : "alloc";
@@ -318,7 +392,7 @@ class Engine {
 
   template <class Event>
   void emit(const State& st, void (Hooks::*hook)(Context&, const Event&), const Event& e) {
-    if (inlineDepth_ > 0)
+    if (quiet_)
       return;
     for (size_t i = 0; i < hooks_.size(); ++i) {
       context_.state_ = &st;
@@ -337,11 +411,24 @@ class Engine {
   RunResult result_;
   bool truncated_ = false;
   bool stopped_ = false;
-  int inlineDepth_ = 0;
+  bool quiet_ = false;             ///< evaluating an initializer: no hooks
+  bool inCondition_ = false;       ///< a ConditionSummary is being delivered
   const ir::Node* loop_ = nullptr; ///< loop whose condition is being evaluated
   NodeSet written_;                ///< subscripts, `*p` and `p->m` that are stored to
 
-  // Declarations of the function.
+  // Activations.
+  Frame* frame_ = nullptr;
+  size_t inlineSteps_ = 0; ///< steps taken in callees
+  std::map<const midend::Cfg*, std::unique_ptr<Shape>> shapes_;
+  std::map<const ir::Node*, std::unique_ptr<midend::Cfg>> cfgs_; ///< without a Program
+  std::map<const ir::Node*, std::set<int>> own_;                 ///< per explored function
+  std::set<const ir::Node*> gaveUp_;                             ///< too costly to explore
+  /// Symbols a callee read from memory it did not write: the depth it was at.
+  std::unordered_map<SymId, int> inputs_;
+  std::vector<const ir::Node*> explored_; ///< functions whose parents_ may be needed
+  size_t parented_ = 0;                   ///< of explored_
+
+  // Declarations of the explored functions; declIds are unique in the unit.
   std::set<int> locals_;                 ///< automatic variables and parameters
   std::map<int, std::string> names_;     ///< declId → name
   std::map<int, const ir::Node*> decls_; ///< declId → Var / ParmVar
@@ -350,6 +437,7 @@ class Engine {
   std::map<int, std::string> fields_;    ///< declId → member name
   std::map<int, RegionId> references_;   ///< reference variable → object
   std::map<const ir::Node*, int> sites_; ///< allocation site → token number
+  int heapSites_ = 0, resourceSites_ = 0;
   std::map<RegionId, std::string> tokens_;
 
   std::vector<PathEvent> events_;

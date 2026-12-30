@@ -687,7 +687,7 @@ void Engine::taintInit(State& st, RegionId region, const Value& v) {
 
 /// An object built from `parts` (initializer list, constructor).
 void Engine::taintBuilt(State& st, const Value& object, const std::vector<Value>& parts) {
-  if (!object.isSym())
+  if (!object.isSym() && object.kind != Value::Kind::Aggregate)
     return;
   std::optional<Taint> out;
   for (const Value& v : parts) {
@@ -697,8 +697,26 @@ void Engine::taintBuilt(State& st, const Value& object, const std::vector<Value>
     if (t)
       out = out ? mergeTaint(*out, *t) : *t;
   }
-  if (out)
+  if (!out)
+    return;
+  if (object.isSym())
     st.taint.values[object.id] = *out;
+  else
+    st.taint.text[object.id] = *out;
+}
+
+std::vector<std::pair<std::vector<RegionId>, Taint>> Engine::memberTaint(const State& st,
+                                                                         RegionId record) const {
+  std::vector<std::pair<std::vector<RegionId>, Taint>> out;
+  for (const auto& [region, taint] : st.taint.text) {
+    if (!region || region == record || !u_.within(region, record))
+      continue;
+    std::vector<RegionId> path;
+    for (RegionId r = region; r != record; r = u_.get(r).parent)
+      path.push_back(r);
+    out.emplace_back(std::move(path), taint);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -900,7 +918,8 @@ Outs Engine::classTest(State st, const ir::Node* n) {
 // ---------------------------------------------------------------------------
 
 TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::Node* callee,
-                              const std::string& name, const std::vector<Value>& args) {
+                              const std::string& name, const std::vector<Value>& args,
+                              RegionId self) {
   TaintPlan plan;
   plan.call = call;
   const bool function = isFunctionName(callee);
@@ -940,7 +959,7 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
   if (method) {
     const ir::Node* base = callee->kids.empty() ? nullptr : strip(callee->kids.front());
     const std::string& m = callee->method;
-    if (!base || base->kind != K::DeclRef || base->declId < 0)
+    if (!base)
       return plan;
     if (isInputStream(base)) {
       if ((m == "getline" || m == "get" || m == "read" || m == "readsome") && !args.empty() &&
@@ -951,10 +970,17 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
       }
       return plan;
     }
-    if (!anything || isPointerType(typeOf(callee->kids.front())))
+    // The object: what the call was found to work on, or the variable named.
+    RegionId region = self;
+    std::vector<int> named;
+    declRefs(base, named);
+    if (!region && base->kind == K::DeclRef && base->declId >= 0 &&
+        !isPointerType(typeOf(callee->kids.front())))
+      region = u_.region(locals_.count(base->declId) ? RegionKind::Local : RegionKind::Global, 0,
+                         base->declId);
+    if (!anything || !region)
       return plan;
-    const Value object = Value::address(u_.region(
-        locals_.count(base->declId) ? RegionKind::Local : RegionKind::Global, 0, base->declId));
+    const Value object = Value::address(region);
     const auto own = textTaint(st, object);
     if (m == "c_str" || m == "data" || m == "substr" || m == "str") {
       if (own)
@@ -966,7 +992,7 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
         in = anyOfArg(i);
       if (in) {
         TaintStep& s = step(TaintStep::Op::Add, object, *in);
-        s.toDecls = {base->declId};
+        s.toDecls = named;
         s.fromDecls = declsOf(0);
       } else if (m == "assign") {
         step(TaintStep::Op::Clear, object, {});

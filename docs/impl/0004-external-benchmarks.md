@@ -88,6 +88,7 @@ Juliet: a sample of 4,000 cases, not the 12,000 of the baseline.
 | merged | CASTLE tune / holdout | clean hit | Juliet tune / holdout | clean hit | SecVulEval tune | clean hit |
 |---|---|---|---|---|---|---|
 | T-90, T-92, T-93, T-94 | 39.1% / 36.0% | 0/43, 2/57 | 27.1% / 24.8% | 2.5% / 2.6% | 1.8% (7/387) | 4.1% (16/387) |
+| + T-88 | 51.6% / 45.3% | 0/43, 1/57 | 31.9% / 29.5% | 1.8% / 1.9% | 2.1% (8/387) | 4.1% (16/387) |
 
 A sample of T-93's reports on SecVulEval tune code was mostly right (overlapping
 `strcpy`, `%d` for a `long`, `sscanf` results dropped). Ignored

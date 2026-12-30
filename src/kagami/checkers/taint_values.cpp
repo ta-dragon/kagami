@@ -247,7 +247,8 @@ std::string sourceName(const Taint& taint) {
     while (callee && callee->kind != ir::Node::Kind::DeclRef &&
            callee->kind != ir::Node::Kind::MemberRef && !callee->kids.empty())
       callee = callee->kids.back();
-    if (callee && callee->name.rfind("operator", 0) != 0 && !callee->name.empty())
+    if (callee && callee->name.rfind("operator", 0) != 0 && !callee->name.empty() &&
+        callee->name != "cin" && callee->name != "wcin") // `cin >> x` reads it
       return callee->name + "()";
   }
   return "std::cin";
