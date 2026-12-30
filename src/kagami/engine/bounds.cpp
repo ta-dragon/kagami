@@ -5,6 +5,7 @@
 #include "midend/int_type.h"
 
 #include <algorithm>
+#include <climits>
 
 namespace kagami::engine {
 
@@ -79,10 +80,15 @@ std::optional<Bounds> derived(const Context& context, const SymInfo& info, int d
     out = {0, std::min(*a.hi, *b.lo - 1)};
   } else if (op == "<<" && b.exact() && *b.lo >= 0 && *b.lo < 62 && natural) {
     out = multiply(a, {1LL << *b.lo, 1LL << *b.lo});
+  } else if (op == "<<" && a.exact() && *a.lo > 0 && b.lo && b.hi && *b.lo >= 0 && *b.hi < 62 &&
+             *a.lo <= (LLONG_MAX >> *b.hi)) {
+    out = {*a.lo << *b.lo, *a.lo << *b.hi}; // `1 << (3 * level)`
   } else if (op == ">>" && b.exact() && *b.lo >= 0 && *b.lo < 63 && natural) {
     out = {*a.lo >> *b.lo, std::nullopt};
     if (a.hi)
       out.hi = *a.hi >> *b.lo;
+  } else if (op == "&" && a.exact() && b.exact()) {
+    out = {*a.lo & *b.lo, *a.lo & *b.lo}; // `(4 - align) & 3` of an `align` found to be 0
   } else if (op == "&" && natural && a.hi && b.lo && *b.lo >= 0 && b.hi) {
     out = {0, std::min(*a.hi, *b.hi)};
   }
@@ -126,6 +132,10 @@ Bounds bounds(const Context& context, const Value& v, int depth) {
       out.lo = std::max(*out.lo, facts->lo);
     if (facts && out.hi && !highOpen)
       out.hi = std::min(*out.hi, facts->hi);
+    // The operands put it above what was tested: keep the contradiction, so
+    // that nothing is reported of it.
+    if (facts && out.lo && !out.hi && !highOpen && facts->hi < *out.lo)
+      out.hi = facts->hi;
   } else if (facts) {
     const auto type = info.type ? midend::typeRange(*info.type) : midend::IntRange{};
     if (!lowOpen && (!info.type || facts->lo != type.lo))
@@ -162,6 +172,18 @@ Bounds boundsOf(const Context& context, const Value& v) { return bounds(context,
 
 Bounds add(const Bounds& a, const Bounds& b) {
   return {combine("+", a.lo, b.lo), combine("+", a.hi, b.hi)};
+}
+
+Bounds together(const Bounds& a, const Bounds& b) {
+  Bounds out = add(a, b);
+  if (a.exact() || b.exact())
+    return out;
+  const auto one = combine("+", a.hi, b.lo), other = combine("+", a.lo, b.hi);
+  if (out.hi && (one || other))
+    out.hi = std::max(one.value_or(LLONG_MIN), other.value_or(LLONG_MIN));
+  if (out.lo && out.hi && (one || other))
+    out.lo = std::max(*out.lo, std::min(one.value_or(LLONG_MAX), other.value_or(LLONG_MAX)));
+  return out;
 }
 
 Bounds subtract(const Bounds& a, const Bounds& b) {

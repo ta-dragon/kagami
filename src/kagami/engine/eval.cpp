@@ -1683,6 +1683,28 @@ Conds Engine::branchValue(State st, const Value& v, const ir::Node* n, const ir:
   return out;
 }
 
+namespace {
+
+/// For `x > 0 || x == 0`, written where `x >= 0` would warn (-Wtype-limits),
+/// the `x > 0`. As two paths the second one would look like a test for zero.
+const ir::Node* notNegativeTest(const ir::Node& either) {
+  const auto variable = [](const ir::Node* n, const char* op) {
+    int decl = -1;
+    if (n && n->kind == K::Binary && n->opSpelling == op && n->kids.size() == 2) {
+      const ir::Node* x = strip(n->kids[0]);
+      const ir::Node* zero = strip(n->kids[1]);
+      if (x && x->kind == K::DeclRef && zero && zero->intValue && *zero->intValue == 0)
+        decl = x->declId;
+    }
+    return decl;
+  };
+  const ir::Node* above = strip(either.kids[0]);
+  const int decl = variable(above, ">");
+  return decl >= 0 && variable(strip(either.kids[1]), "==") == decl ? above : nullptr;
+}
+
+} // namespace
+
 Conds Engine::condition(State st, const ir::Node* n, const ir::Node* stmt) {
   Conds out;
   const ir::Node* s = strip(n);
@@ -1694,6 +1716,13 @@ Conds Engine::condition(State st, const ir::Node* n, const ir::Node* stmt) {
   }
   if (s && s->kind == K::Binary && s->kids.size() >= 2) {
     const std::string& op = s->opSpelling;
+    if (const ir::Node* above = op == "||" ? notNegativeTest(*s) : nullptr) {
+      for (Out& l : eval(std::move(st), above->kids[0]))
+        for (Out& zero : eval(std::move(l.state), above->kids[1]))
+          append(out, branchCompare(std::move(zero.state), ">=", l.value, zero.value, above, stmt));
+      cap(out);
+      return out;
+    }
     if (op == "&&" || op == "||") {
       const bool decisive = op == "||"; // the left value that ends it
       for (CondOut& l : condition(std::move(st), s->kids[0], s)) {
