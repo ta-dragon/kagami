@@ -17,6 +17,8 @@ void NullReturnsChecker::onDeref(engine::Context& context, const engine::DerefEv
   const engine::SymInfo& result = context.universe().sym(origin);
   if (!result.mayBeNull && !nullFns_.count(result.op))
     return;
+  if (context.vouched(event.pointer) || context.vouched(engine::Value::sym(origin)))
+    return;
   engine::Context::Report r;
   r.defect = defect(476, "MEM03-C");
   r.defect.notes.push_back("pointer '" + event.name + "' from a null-returning callee, unchecked");

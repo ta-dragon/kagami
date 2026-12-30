@@ -136,6 +136,9 @@ were drawn at random and read with a few lines around them (not a full audit). P
 | `if (a - b > 1) p = buf + a - 2 - b;`: a tested difference is forgotten | radare2 `string_scan_range` | T-97a |
 | a pointer to array rows into a larger block is held to one row | LibRaw `xtrans_interpolate` | T-97a |
 | `if (j == sizeof(buf)) --j;` after a loop that ends there | file `cdf_file_property_info` | open |
+| `container_of`: "pointer '0' is null at dereference" for the offset of a member | radare2 `r_core_getreloc` | open |
+| `for (i = 0; a[i]; i++) free(a[i]);`: the next element is taken for the freed one | krb5 `free_berdata` | open |
+| uthash `HASH_DEL(list, r); free(r);` in `HASH_ITER`: the head is taken for the freed item | nDPI `deleteScanners`, `mergeTables`, `cutBackTo` | open |
 | a project assertion is not seen as a check | FFmpeg `av_assert2(size)` | open |
 
 True ones among the new checkers: a stream from `popen` closed with

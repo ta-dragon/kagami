@@ -9,11 +9,16 @@
 // then everything they modify becomes unknown. Checkers only implement hooks:
 // they read the state of the current path and report a sink, and the engine
 // builds the event trace of that path.
+//
+// With a Program (T-88) calls of functions defined in the unit are explored
+// from the caller's state, hooks included, and loops whose bound the path
+// decides are run through instead of being generalised.
 
 #pragma once
 
 #include "analysis/budget.h"
 #include "analysis/defect.h"
+#include "engine/program.h"
 #include "engine/state.h"
 #include "ir/ir.h"
 #include "midend/cfg.h"
@@ -31,6 +36,14 @@ struct Limits {
   size_t statesPerBlock = 48; ///< distinct states explored per CFG block
   size_t steps = 20000;       ///< statements and conditions per function
   size_t forks = 64;          ///< paths one expression may split into
+  // Calls explored from their call sites (RunOptions::program).
+  int depth = 4;             ///< nested calls
+  size_t calleeBlocks = 120; ///< CFG blocks of an explored callee
+  size_t calleeSteps = 1000; ///< steps of one call, nested ones included
+  size_t inlineSteps = 3000; ///< steps in callees per root function
+  size_t calleeStates = 8;   ///< distinct states per CFG block of a callee
+  size_t calleeReturns = 6;  ///< distinct states a call may leave
+  int iterations = 256;      ///< loop iterations run through as they are
 };
 
 Limits limitsForLevel(analysis::CheckLevel level);
@@ -168,6 +181,8 @@ class Context {
   std::optional<midend::IntRange> range(const Value& v) const;
   /// Only what the path established, not the range of the type.
   std::optional<midend::IntRange> knownRange(const Value& v) const;
+  /// In a callee: an external predicate of the caller's was true of `v`.
+  bool vouched(const Value& v) const;
   std::optional<midend::IntType> intType(const Value& v) const;
   /// The variable the expression around `node` computes ("" when none).
   std::string targetName(const ir::Node& node) const;
@@ -221,16 +236,30 @@ struct RunOptions {
   analysis::AnalysisBudget* budget = nullptr; ///< extra shared step budget
   /// Callee name → definition: calls are followed one level (executor only).
   const std::map<std::string, const ir::Node*>* inlineCallees = nullptr;
+  Program* program = nullptr;  ///< the unit's functions and globals (T-88)
   bool keepExitStates = false; ///< keep variables and collect exit states
   /// declIds of functions of this TU that may return null.
   const std::set<int>* nullReturners = nullptr;
   bool incomplete = false; ///< see Context::incomplete
 };
 
+/// Where a defect was found: what makes two reports the same one.
+struct ReportSite {
+  int sink = -1, cause = -1;          ///< node ids
+  const ir::Node* function = nullptr; ///< contains the sink
+  bool condition = false;             ///< from a ConditionSummary
+};
+
 struct RunResult {
   std::vector<std::vector<analysis::Defect>> defects; ///< parallel to the hooks
-  bool truncated = false;                             ///< a limit cut the exploration short
-  bool budgetExhausted = false;                       ///< RunOptions::budget ran out
+  std::vector<std::vector<ReportSite>> sites;         ///< parallel to defects
+  /// Every `if` of the function was seen going both ways. A run which knows
+  /// less takes no fewer of them, so it has no condition to report either.
+  bool conditionsSettled = false;
+  /// The Program was used: the result differs from the function on its own.
+  bool contextual = false;
+  bool truncated = false;       ///< a limit cut the exploration short
+  bool budgetExhausted = false; ///< RunOptions::budget ran out
   size_t steps = 0;
   size_t states = 0; ///< block states explored
   bool forkedOnUnknown = false;

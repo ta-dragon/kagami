@@ -45,6 +45,14 @@ add_library(kagami_core STATIC
   kagami/capture/macros.cpp
   kagami/dashboard/api.cpp
   kagami/dashboard/serve.cpp
+  kagami/checkers/api_call.cpp
+  kagami/checkers/api_checkers.cpp
+  kagami/checkers/api_crypto.cpp
+  kagami/checkers/api_dangerous.cpp
+  kagami/checkers/api_exception.cpp
+  kagami/checkers/api_pointer.cpp
+  kagami/checkers/api_return.cpp
+  kagami/checkers/ast_checker.cpp
   kagami/checkers/div_by_zero.cpp
   kagami/checkers/deref_after_null.cpp
   kagami/checkers/delete_mismatch.cpp
@@ -84,12 +92,14 @@ add_library(kagami_core STATIC
   kagami/checkers/endless.cpp
   kagami/checkers/reachable_assert.cpp
   kagami/checkers/lock_usage.cpp
+  kagami/engine/call.cpp
   kagami/engine/bounds.cpp
   kagami/engine/buffers.cpp
   kagami/engine/eval.cpp
   kagami/engine/executor.cpp
   kagami/engine/models.cpp
   kagami/engine/path_engine.cpp
+  kagami/engine/program.cpp
   kagami/engine/summary.cpp
   kagami/engine/semantics.cpp
   kagami/engine/strings.cpp
