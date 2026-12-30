@@ -78,8 +78,11 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
       return std::nullopt; // recursion
   }
   const size_t total = options_.limits.inlineSteps;
-  if (limited && inlineSteps_ >= total)
+  if (limited && (inlineSteps_ >= total || options_.program->costly(fn)))
     return std::nullopt;
+  // Whether this call has all the steps one may take; with fewer, running out
+  // of them says nothing about the callee.
+  const bool whole = caller.depth == 0 && total - inlineSteps_ >= options_.limits.calleeSteps;
   const midend::Cfg* cfg = nullptr;
   if (options_.program) {
     cfg = options_.program->cfg(fn);
@@ -194,12 +197,14 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
   result_.contextual = true;
 
   if (f.failed) {
+    if (limited && (!f.outOfSteps || whole))
+      options_.program->noteCostly(fn);
     if (caller.depth == 0)
       gaveUp_.insert(&fn); // do not spend the budget on it again
     return std::nullopt;
   }
   if (f.returns.size() > options_.limits.calleeReturns && limited) {
-    gaveUp_.insert(&fn);
+    options_.program->noteCostly(fn);
     return std::nullopt;
   }
   const unsigned splits = f.entrySplits + (f.returns.size() > 1);

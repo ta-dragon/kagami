@@ -39,9 +39,9 @@ struct Limits {
   // Calls explored from their call sites (RunOptions::program).
   int depth = 4;             ///< nested calls
   size_t calleeBlocks = 120; ///< CFG blocks of an explored callee
-  size_t calleeSteps = 2000; ///< steps of one call, nested ones included
-  size_t inlineSteps = 6000; ///< steps in callees per root function
-  size_t calleeStates = 16;  ///< distinct states per CFG block of a callee
+  size_t calleeSteps = 1000; ///< steps of one call, nested ones included
+  size_t inlineSteps = 3000; ///< steps in callees per root function
+  size_t calleeStates = 8;   ///< distinct states per CFG block of a callee
   size_t calleeReturns = 12; ///< distinct states a call may leave
   int iterations = 256;      ///< loop iterations run through as they are
 };

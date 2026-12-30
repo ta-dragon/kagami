@@ -94,6 +94,7 @@ struct Frame {
   const std::set<int>* own = nullptr; ///< automatic variables and parameters
   size_t stepLimit = 0;               ///< bound of Engine::inlineSteps_
   bool failed = false;                ///< a limit cut this call short
+  bool outOfSteps = false;            ///< the limit was stepLimit
   std::vector<std::unordered_set<std::string>> visited;
   std::vector<size_t> plain; ///< per block: states outside a loop run through
   std::map<std::pair<int, std::uint64_t>, std::pair<unsigned, State>> work;

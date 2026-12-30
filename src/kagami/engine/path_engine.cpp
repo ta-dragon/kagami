@@ -79,6 +79,7 @@ Limits limitsForLevel(analysis::CheckLevel level) {
     l.depth = 6;
     l.calleeSteps = 20000;
     l.inlineSteps = 200000;
+    l.calleeStates = 16;
   }
   return l;
 }
@@ -293,6 +294,7 @@ bool Engine::step() {
   }
   if (frame_->depth > 0) { // callees have a budget of their own
     if (inlineSteps_ >= frame_->stepLimit) {
+      frame_->outOfSteps = true;
       truncate();
       return false;
     }
