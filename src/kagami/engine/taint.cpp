@@ -3,6 +3,7 @@
 // say about it. The checkers decide what tainted data must not reach.
 
 #include "engine/engine_impl.h"
+#include "engine/models.h"
 
 #include <string_view>
 
@@ -28,79 +29,141 @@ const Names kCharResults{"getchar",      "getc",   "fgetc", "getwchar", "getwc",
 /// The result is any value of the range of rand().
 const Names kRandomResults{"rand", "random", "lrand48", "mrand48", "rand_r"};
 
+// Which arguments a library call reads and writes is described once, in
+// engine/models.h (findTransfer); the tables below add only what it does not
+// describe.
+
 /// A buffer argument is filled with input. `size`/`count`: arguments bounding
 /// how much (-1: none).
 struct BufferSource {
-  std::string_view name;
   int out, size, count;
   bool terminated; ///< the size includes the terminating NUL
 };
-constexpr BufferSource kBufferSources[] = {
-    {"fgets", 0, 1, -1, true},
-    {"fgetws", 0, 1, -1, true},
-    {"gets", 0, -1, -1, false},
-    {"gets_s", 0, 1, -1, true},
-    {"_getws", 0, -1, -1, false},
-    {"_getws_s", 0, 1, -1, true},
-    {"fread", 0, 1, 2, false},
-    {"fread_unlocked", 0, 1, 2, false},
-    {"read", 1, 2, -1, false},
-    {"_read", 1, 2, -1, false},
-    {"pread", 1, 2, -1, false},
-    {"recv", 1, 2, -1, false},
-    {"recvfrom", 1, 2, -1, false},
-    {"recvmsg", 1, -1, -1, false},
-    {"getline", 0, -1, -1, false},
-    {"getdelim", 0, -1, -1, false},
-    {"ReadFile", 1, 2, -1, false},
-    {"ReadConsoleA", 1, 2, -1, false},
-    {"ReadConsoleW", 1, 2, -1, false},
-    {"RegQueryValueExA", 4, -1, -1, false},
-    {"RegQueryValueExW", 4, -1, -1, false},
-    {"RegGetValueA", 5, -1, -1, false},
-    {"RegGetValueW", 5, -1, -1, false},
-    {"GetEnvironmentVariableA", 1, 2, -1, true},
-    {"GetEnvironmentVariableW", 1, 2, -1, true},
+struct NamedSource {
+  std::string_view name;
+  BufferSource source;
 };
+constexpr NamedSource kMoreBufferSources[] = {
+    {"gets_s", {0, 1, -1, true}},
+    {"_getws", {0, -1, -1, false}},
+    {"_getws_s", {0, 1, -1, true}},
+    {"fread_unlocked", {0, 1, 2, false}},
+    {"_read", {1, 2, -1, false}},
+    {"recvmsg", {1, -1, -1, false}},
+    {"getline", {0, -1, -1, false}},
+    {"getdelim", {0, -1, -1, false}},
+    {"ReadFile", {1, 2, -1, false}},
+    {"ReadConsoleA", {1, 2, -1, false}},
+    {"ReadConsoleW", {1, 2, -1, false}},
+    {"RegQueryValueExA", {4, -1, -1, false}},
+    {"RegQueryValueExW", {4, -1, -1, false}},
+    {"RegGetValueA", {5, -1, -1, false}},
+    {"RegGetValueW", {5, -1, -1, false}},
+    {"GetEnvironmentVariableA", {1, 2, -1, true}},
+    {"GetEnvironmentVariableW", {1, 2, -1, true}},
+};
+
+std::optional<BufferSource> bufferSource(const std::string& name) {
+  if (const TransferModel* t = findTransfer(name)) {
+    switch (t->op) {
+    case Transfer::Gets:
+      return BufferSource{t->dst, -1, -1, false};
+    case Transfer::Line:
+      return BufferSource{t->dst, t->count, -1, true};
+    case Transfer::Read:
+      return BufferSource{t->dst, t->count, -1, false};
+    case Transfer::ReadItems:
+      return BufferSource{t->dst, t->count, t->times, false};
+    default:
+      return std::nullopt;
+    }
+  }
+  for (const NamedSource& s : kMoreBufferSources) {
+    if (s.name == name)
+      return s.source;
+  }
+  return std::nullopt;
+}
 
 /// scanf and relatives: every argument after the format receives input.
 struct ScanSource {
-  std::string_view name;
   int format;
   int input; ///< only when this argument is tainted (-1: always)
 };
-constexpr ScanSource kScanSources[] = {
-    {"scanf", 0, -1},    {"wscanf", 0, -1},    {"fscanf", 1, -1},  {"fwscanf", 1, -1},
-    {"sscanf", 1, 0},    {"swscanf", 1, 0},    {"scanf_s", 0, -1}, {"wscanf_s", 0, -1},
-    {"fscanf_s", 1, -1}, {"fwscanf_s", 1, -1}, {"sscanf_s", 1, 0}, {"swscanf_s", 1, 0},
-    {"_tscanf", 0, -1},  {"_ftscanf", 1, -1},  {"_stscanf", 1, 0},
+struct NamedScan {
+  std::string_view name;
+  ScanSource scan;
+};
+constexpr NamedScan kMoreScanSources[] = {
+    {"scanf_s", {0, -1}},   {"wscanf_s", {0, -1}}, {"fscanf_s", {1, -1}},
+    {"fwscanf_s", {1, -1}}, {"sscanf_s", {1, 0}},  {"swscanf_s", {1, 0}},
+    {"_tscanf", {0, -1}},   {"_ftscanf", {1, -1}}, {"_stscanf", {1, 0}},
 };
 
-/// {destination, source} string and memory copies.
+std::optional<ScanSource> scanSource(const std::string& name) {
+  if (const TransferModel* t = findTransfer(name)) {
+    if (t->op != Transfer::Scan)
+      return std::nullopt;
+    const bool ofText = name == "sscanf" || name == "swscanf";
+    return ScanSource{t->src, ofText ? 0 : -1};
+  }
+  for (const NamedScan& s : kMoreScanSources) {
+    if (s.name == name)
+      return s.scan;
+  }
+  return std::nullopt;
+}
+
+/// String and memory copies.
 struct Copy {
-  std::string_view name;
-  int from;
+  int dst, src;
   bool append;
 };
-constexpr Copy kCopies[] = {
-    {"strcpy", 1, false},    {"strncpy", 1, false},  {"stpcpy", 1, false},
-    {"stpncpy", 1, false},   {"strlcpy", 1, false},  {"memcpy", 1, false},
-    {"memmove", 1, false},   {"mempcpy", 1, false},  {"wcscpy", 1, false},
-    {"wcsncpy", 1, false},   {"wmemcpy", 1, false},  {"wmemmove", 1, false},
-    {"lstrcpyA", 1, false},  {"lstrcpyW", 1, false}, {"_mbscpy", 1, false},
-    {"strcpy_s", 2, false},  {"wcscpy_s", 2, false}, {"strncpy_s", 2, false},
-    {"wcsncpy_s", 2, false}, {"memcpy_s", 2, false}, {"memmove_s", 2, false},
-    {"strcat", 1, true},     {"strncat", 1, true},   {"strlcat", 1, true},
-    {"wcscat", 1, true},     {"wcsncat", 1, true},   {"lstrcatA", 1, true},
-    {"lstrcatW", 1, true},   {"_mbscat", 1, true},   {"strcat_s", 2, true},
-    {"wcscat_s", 2, true},   {"strncat_s", 2, true}, {"wcsncat_s", 2, true},
+struct NamedCopy {
+  std::string_view name;
+  Copy copy;
+};
+constexpr NamedCopy kMoreCopies[] = {
+    {"mempcpy", {0, 1, false}},  {"_mbscpy", {0, 1, false}},   {"strcpy_s", {0, 2, false}},
+    {"wcscpy_s", {0, 2, false}}, {"strncpy_s", {0, 2, false}}, {"wcsncpy_s", {0, 2, false}},
+    {"memcpy_s", {0, 2, false}}, {"memmove_s", {0, 2, false}}, {"_mbscat", {0, 1, true}},
+    {"strcat_s", {0, 2, true}},  {"wcscat_s", {0, 2, true}},   {"strncat_s", {0, 2, true}},
+    {"wcsncat_s", {0, 2, true}},
 };
 
-/// Formatted output into memory: the destination is argument 0.
-const Names kFormatted{"sprintf",    "snprintf",   "_snprintf",   "swprintf",
-                       "_snwprintf", "_swprintf",  "sprintf_s",   "swprintf_s",
-                       "_sprintf_s", "wsprintfA",  "wsprintfW",   "asprintf",
-                       "_stprintf",  "_sntprintf", "_snprintf_s", "_snwprintf_s"};
+std::optional<Copy> copyOf(const std::string& name) {
+  if (const TransferModel* t = findTransfer(name)) {
+    switch (t->op) {
+    case Transfer::Copy:
+    case Transfer::StrCopy:
+    case Transfer::StrNCopy:
+    case Transfer::StrLCopy:
+      return Copy{t->dst, t->src, false};
+    case Transfer::StrCat:
+    case Transfer::StrNCat:
+    case Transfer::StrLCat:
+      return Copy{t->dst, t->src, true};
+    default:
+      return std::nullopt;
+    }
+  }
+  for (const NamedCopy& c : kMoreCopies) {
+    if (c.name == name)
+      return c.copy;
+  }
+  return std::nullopt;
+}
+
+/// Formatted output into the memory of argument 0.
+const Names kMoreFormatted{"_swprintf",  "sprintf_s",   "swprintf_s",  "_sprintf_s",
+                           "wsprintfA",  "wsprintfW",   "asprintf",    "_stprintf",
+                           "_sntprintf", "_snprintf_s", "_snwprintf_s"};
+
+bool formatsIntoFirst(const std::string& name) {
+  if (const TransferModel* t = findTransfer(name)) // the v- forms: values unseen
+    return (t->op == Transfer::Format || t->op == Transfer::FormatN) && t->src >= 0;
+  return kMoreFormatted.count(name) != 0;
+}
 
 /// The result points into (or copies) the text of argument 0.
 const Names kTextOfFirst{"strchr",  "strrchr", "strstr",  "strcasestr", "strpbrk",  "memchr",
@@ -399,21 +462,19 @@ bool isClassTable(const ir::Node* n) {
 
 std::vector<size_t> unboundedTextOutputs(const CallEvent& event) {
   std::vector<size_t> out;
-  for (const ScanSource& scan : kScanSources) {
-    const size_t format = static_cast<size_t>(scan.format);
-    if (scan.name != event.name || format + 1 >= event.node->kids.size() ||
-        event.name.ends_with("_s"))
-      continue;
-    const auto text = literalText(event.node->kids[format + 1]);
-    if (!text)
-      break;
+  const auto scan = scanSource(event.name);
+  if (!scan || event.name.ends_with("_s"))
+    return out;
+  const size_t format = static_cast<size_t>(scan->format);
+  if (format + 1 >= event.node->kids.size())
+    return out;
+  if (const auto text = literalText(event.node->kids[format + 1])) {
     size_t at = format + 1;
     for (const Conversion& c : conversions(*text)) {
       if ((c.kind == 's' || (c.kind == '[' && !c.whitelist)) && !c.width && at < event.args.size())
         out.push_back(at);
       ++at;
     }
-    break;
   }
   return out;
 }
@@ -825,8 +886,7 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
                               const std::string& name, const std::vector<Value>& args) {
   TaintPlan plan;
   plan.call = call;
-  const bool function = callee && callee->kind == K::DeclRef && callee->type &&
-                        callee->type->canonicalKind == ir::Type::Kind::Function;
+  const bool function = isFunctionName(callee);
   const bool method = callee && callee->kind == K::MemberRef && !callee->method.empty();
   const bool anything = !st.taint.values.empty() || !st.taint.text.empty();
   // `call->kids` holds the callee first, except for a constructor.
@@ -935,10 +995,9 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
     step(TaintStep::Op::Result, Value{}, entering(Taint::kRandom));
     return plan;
   }
-  for (const BufferSource& source : kBufferSources) {
-    if (source.name != name || static_cast<size_t>(source.out) >= args.size() ||
-        !isPointerValue(args[source.out]))
-      continue;
+  if (const auto found = bufferSource(name);
+      found && static_cast<size_t>(found->out) < args.size() && isPointerValue(args[found->out])) {
+    const BufferSource& source = *found;
     Taint t = entering(Taint::kExternal);
     std::uint32_t limit = capacityOf(args[source.out]);
     const auto constant = [&](int i) -> long long {
@@ -959,9 +1018,9 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
     step(TaintStep::Op::Set, args[source.out], t).toDecls = declsOf(source.out);
     return plan;
   }
-  for (const ScanSource& scan : kScanSources) {
-    if (scan.name != name || static_cast<size_t>(scan.format) >= args.size())
-      continue;
+  if (const auto found = scanSource(name);
+      found && static_cast<size_t>(found->format) < args.size()) {
+    const ScanSource& scan = *found;
     std::optional<Taint> input;
     if (scan.input >= 0) {
       input = textOfArg(scan.input);
@@ -998,26 +1057,26 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
   }
 
   // --- propagation -----------------------------------------------------------
-  for (const Copy& copy : kCopies) {
-    if (copy.name != name || args.empty() || static_cast<size_t>(copy.from) >= args.size() ||
-        !isPointerValue(args[0]))
-      continue;
+  if (const auto copy = copyOf(name);
+      copy && static_cast<size_t>(std::max(copy->dst, copy->src)) < args.size() &&
+      isPointerValue(args[copy->dst])) {
     if (!anything)
       return plan;
-    std::optional<Taint> in = textOfArg(copy.from);
-    const RegionId to = args[0].kind == Value::Kind::Addr ? args[0].id : 0;
+    std::optional<Taint> in = textOfArg(copy->src);
+    const Value& out = args[copy->dst];
+    const RegionId to = out.kind == Value::Kind::Addr ? out.id : 0;
     const bool start = !to || u_.get(to).kind != RegionKind::Element || u_.get(to).index == 0;
     if (in) {
       TaintStep& s =
-          step(copy.append || !start ? TaintStep::Op::Add : TaintStep::Op::Set, args[0], *in);
-      s.toDecls = declsOf(0);
-      s.fromDecls = declsOf(copy.from);
-    } else if (!copy.append && start) {
-      step(TaintStep::Op::Clear, args[0], {});
+          step(copy->append || !start ? TaintStep::Op::Add : TaintStep::Op::Set, out, *in);
+      s.toDecls = declsOf(copy->dst);
+      s.fromDecls = declsOf(copy->src);
+    } else if (!copy->append && start) {
+      step(TaintStep::Op::Clear, out, {});
     }
     return plan;
   }
-  if (kFormatted.count(name) && !args.empty() && isPointerValue(args[0])) {
+  if (formatsIntoFirst(name) && !args.empty() && isPointerValue(args[0])) {
     if (!anything)
       return plan;
     size_t format = 0;
@@ -1107,7 +1166,7 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
   }
 
   // --- unknown code ----------------------------------------------------------
-  if (!anything || findModel(name) || kKeeps.count(name))
+  if (!anything || findModel(name) || findTransfer(name) || kKeeps.count(name))
     return plan;
   const ir::Type* type = callee->type;
   if (!type || type->kind != ir::Type::Kind::Function)

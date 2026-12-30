@@ -41,6 +41,8 @@ struct Place {
   std::string name;
   std::vector<int> refs; ///< variables naming it
   bool unionMember = false;
+  /// `&p[i]` with an unknown or negative `i`: the address is `p + i`.
+  std::optional<Value> address;
 };
 
 struct Out {
@@ -98,6 +100,9 @@ struct Frame {
   Outs returns; ///< inlined calls: states and return values
 };
 
+/// Does `callee` name a function? libclang gives builtins a type of their own;
+/// those with a model (glibc's alloca is one) count too.
+bool isFunctionName(const ir::Node* callee);
 /// True for Binary spellings that assign.
 bool isAssignOp(const std::string& op);
 bool isComparisonOp(const std::string& op);
@@ -114,6 +119,8 @@ bool isReferenceType(const ir::Type* t);
 bool isFloatType(const ir::Type* t);
 /// Type of an expression, looking through untyped wrappers.
 const ir::Type* typeOf(const ir::Node* n);
+/// Size of what a pointer or array expression points to (void: 1, unknown: 0).
+long long pointeeBytes(const ir::Node* expr);
 
 class Engine {
  public:
@@ -266,6 +273,36 @@ class Engine {
                      const std::vector<const ir::Node*>& operands, const std::vector<Value>& values,
                      const Value& result);
 
+  /// `pointer op amount`, where `step` is the size of what it points to.
+  Value offsetPointer(State& st, const std::string& op, const Value& pointer, const Value& amount,
+                      long long step);
+
+  // --- strings (strings.cpp) ------------------------------------------------
+  /// The character object a write goes to, as it was before the write.
+  struct StringTarget {
+    RegionId object = 0;
+    long long index = 0; ///< -1: unknown
+    bool scalar = false;
+    std::optional<StringFact> before;
+  };
+  struct StringEffect {
+    RegionId object = 0;
+    std::optional<StringFact> fact;
+  };
+  /// Read-only view of `st`, for what engine/buffers.h asks.
+  const Context& query(const State& st);
+  StringTarget stringTarget(const State& st, const Place& p) const;
+  void noteStore(State& st, const StringTarget& target, const Place& p, const Value& v);
+  void forgetStrings(State& st, RegionId region);
+  /// What a library call leaves in its destination (computed before it runs).
+  std::optional<StringEffect> stringEffect(State& st, const std::string& name, const ir::Node* call,
+                                           const std::vector<Value>& args);
+  void apply(State& st, const std::optional<StringEffect>& effect);
+  Value stringLength(State& st, const ir::Node* call, const ir::Node* argument,
+                     const Value& pointer, long long width);
+  void noteDuplicate(State& st, const Value& block, const ir::Node* argument, const Value& source,
+                     long long width);
+
   // --- reports (trace.cpp) --------------------------------------------------
   void record(State& st, PathEvent e);
   void report(const State& st, size_t checker, Context::Report r);
@@ -301,12 +338,14 @@ class Engine {
   bool stopped_ = false;
   int inlineDepth_ = 0;
   const ir::Node* loop_ = nullptr; ///< loop whose condition is being evaluated
+  NodeSet written_;                ///< subscripts, `*p` and `p->m` that are stored to
 
   // Declarations of the function.
   std::set<int> locals_;                 ///< automatic variables and parameters
   std::map<int, std::string> names_;     ///< declId → name
   std::map<int, const ir::Node*> decls_; ///< declId → Var / ParmVar
   std::set<int> addressTaken_;
+  std::set<int> measured_;               ///< variables given the length of a string
   std::map<int, std::string> fields_;    ///< declId → member name
   std::map<int, RegionId> references_;   ///< reference variable → object
   std::map<const ir::Node*, int> sites_; ///< allocation site → token number

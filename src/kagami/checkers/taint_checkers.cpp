@@ -8,6 +8,8 @@
 
 #include "checkers/path_values.h"
 #include "checkers/taint_values.h"
+#include "engine/buffers.h"
+#include "engine/models.h"
 #include "midend/int_type.h"
 
 #include <initializer_list>
@@ -104,15 +106,18 @@ std::string receiverClass(const engine::CallEvent& event) {
   return t ? t->spelling : std::string();
 }
 
-/// The elements from `pointer` to the end of its object.
+/// The elements from `pointer` to the end of its object; `library`: as a
+/// library function may run over it (over the rows of an array of arrays).
 std::optional<long long> room(const engine::Context& context, const Value& pointer,
-                              long long element) {
+                              long long element, bool library = true) {
   if (!element)
     return std::nullopt;
-  const auto target = targetOf(context, pointer, element);
-  if (!target || !target->capacity || !target->offset.exact())
+  auto m = engine::memoryAt(context, pointer, element);
+  if (m && library)
+    m = engine::wholeArray(context, *m);
+  if (!m || !m->sized || !m->size.hi || !m->offset.exact() || (m->overlapped && library))
     return std::nullopt;
-  return (*target->capacity - *target->offset.lo) / element;
+  return (*m->size.hi - *m->offset.lo) / element;
 }
 
 long long pointeeSize(const ir::Node* expr) {
@@ -390,20 +395,48 @@ void ConfigControlChecker::onCall(engine::Context& context, const engine::CallEv
 
 namespace {
 
-/// Functions that move as many elements as an argument says.
-struct Transfer {
-  std::string_view name;
+/// A call that moves as much as an argument says (engine/models.h).
+struct Moved {
   int to, from; ///< pointer arguments (-1: none)
   int size, count;
 };
-constexpr Transfer kTransfers[] = {
-    {"memcpy", 0, 1, 2, -1},   {"memmove", 0, 1, 2, -1},  {"wmemcpy", 0, 1, 2, -1},
-    {"wmemmove", 0, 1, 2, -1}, {"memset", 0, -1, 2, -1},  {"wmemset", 0, -1, 2, -1},
-    {"strncpy", 0, -1, 2, -1}, {"wcsncpy", 0, -1, 2, -1}, {"strncat", 0, -1, 2, -1},
-    {"wcsncat", 0, -1, 2, -1}, {"recv", 1, -1, 2, -1},    {"recvfrom", 1, -1, 2, -1},
-    {"read", 1, -1, 2, -1},    {"fread", 0, -1, 1, 2},    {"fgets", 0, -1, 1, -1},
-    {"fgetws", 0, -1, 1, -1},  {"write", -1, 1, 2, -1},   {"send", -1, 1, 2, -1},
-    {"fwrite", -1, 0, 1, 2},   {"snprintf", 0, -1, 1, -1}};
+
+std::optional<Moved> movedBy(const std::string& name) {
+  const engine::TransferModel* t = engine::findTransfer(name);
+  if (!t || t->count < 0)
+    return std::nullopt;
+  using T = engine::Transfer;
+  switch (t->op) {
+  case T::Copy:
+    return Moved{t->dst, t->src, t->count, -1};
+  case T::Fill:
+  case T::StrNCopy:
+  case T::StrNCat:
+  case T::StrLCopy:
+  case T::StrLCat:
+  case T::FormatN:
+  case T::Line:
+  case T::Read:
+    return Moved{t->dst, -1, t->count, -1};
+  case T::ReadItems:
+    return Moved{t->dst, -1, t->count, t->times};
+  case T::Write:
+    return Moved{-1, t->src, t->count, -1};
+  case T::WriteItems:
+    return Moved{-1, t->src, t->count, t->times};
+  default:
+    return std::nullopt;
+  }
+}
+
+/// Writes its whole source: the string copies and sprintf.
+bool copiesAll(const std::string& name) {
+  if (name == "vsprintf") // its values are not seen
+    return true;
+  const engine::TransferModel* t = engine::findTransfer(name);
+  return t && (t->op == engine::Transfer::StrCopy || t->op == engine::Transfer::StrCat ||
+               t->op == engine::Transfer::Format);
+}
 
 /// Data whose length nothing limits, or limits to more than `capacity`.
 bool mayNotFit(const Taint& t, long long capacity) {
@@ -415,10 +448,11 @@ bool mayNotFit(const Taint& t, long long capacity) {
 void UntrustedCopyChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
   const std::string& name = event.name;
   const size_t args = event.args.size();
-  for (const Transfer& t : kTransfers) {
-    if (t.name != name || static_cast<size_t>(t.size) >= args ||
+  if (const auto moved = movedBy(name)) {
+    const Moved& t = *moved;
+    if (static_cast<size_t>(t.size) >= args ||
         (t.count >= 0 && static_cast<size_t>(t.count) >= args))
-      continue;
+      return;
     for (const int at : {t.size, t.count}) {
       if (at < 0)
         continue;
@@ -451,16 +485,13 @@ void UntrustedCopyChecker::onCall(engine::Context& context, const engine::CallEv
   }
 
   // Copies that stop only at the end of the text.
-  static constexpr std::string_view copies[] = {"strcpy",   "stpcpy",   "wcscpy",
-                                                "lstrcpyA", "lstrcpyW", "strcat",
-                                                "wcscat",   "lstrcatA", "lstrcatW"};
-  const bool copy = std::find(std::begin(copies), std::end(copies), name) != std::end(copies);
-  if ((copy || name == "sprintf" || name == "vsprintf") && args >= 2) {
+  if (copiesAll(name) && args >= 2) {
     const auto capacity = room(context, event.args[0], pointeeSize(argumentOf(event, 0)));
     if (!capacity)
       return;
     // A precision ("%.8s") limits what a conversion writes.
-    if (!copy) {
+    const engine::TransferModel* model = engine::findTransfer(name);
+    if (!model || model->op == engine::Transfer::Format) {
       const ir::Node* format = argumentOf(event, 1);
       while (format && format->kind != K::StringLiteral && !format->kids.empty())
         format = format->kids.back();
@@ -514,7 +545,7 @@ void UntrustedCopyChecker::onIndex(engine::Context& context, const engine::Index
   const ir::Node& n = *event.node;
   if (n.kids.size() < 2 || !n.type || !n.type->sizeBytes)
     return;
-  const auto capacity = room(context, event.pointer, n.type->sizeBytes);
+  const auto capacity = room(context, event.pointer, n.type->sizeBytes, false);
   // Character classification tables and the like.
   if (!capacity && taint->has(Taint::kByte | Taint::kCharacter))
     return;
@@ -664,16 +695,15 @@ void UnboundedWorkChecker::onOperator(engine::Context& context,
 // ---------------------------------------------------------------------------
 
 void SignExtensionChecker::onCall(engine::Context& context, const engine::CallEvent& event) {
-  static constexpr Sink sinks[] = {{"malloc", 0},        {"realloc", 1},  {"calloc", 0, 1},
-                                   {"alloca", 0},        {"_alloca", 0},  {"__builtin_alloca", 0},
-                                   {"aligned_alloc", 1}, {"memcpy", 2},   {"memmove", 2},
-                                   {"memset", 2},        {"wmemcpy", 2},  {"wmemmove", 2},
-                                   {"wmemset", 2},       {"strncpy", 2},  {"wcsncpy", 2},
-                                   {"strncat", 2},       {"wcsncat", 2},  {"snprintf", 1},
-                                   {"read", 2},          {"recv", 2},     {"write", 2},
-                                   {"send", 2},          {"fread", 1, 2}, {"fwrite", 1, 2},
-                                   {"memcmp", 2},        {"strncmp", 2}};
-  for (const Sink& sink : sinks) {
+  // Unsigned sizes: of allocations, and of the calls that move memory.
+  static constexpr Sink sinks[] = {{"malloc", 0},        {"realloc", 1}, {"calloc", 0, 1},
+                                   {"alloca", 0},        {"_alloca", 0}, {"__builtin_alloca", 0},
+                                   {"aligned_alloc", 1}, {"strncmp", 2}};
+  std::vector<Sink> sized(std::begin(sinks), std::end(sinks));
+  if (const engine::TransferModel* t = engine::findTransfer(event.name);
+      t && t->count >= 0 && t->op != engine::Transfer::Line) // fgets takes an int
+    sized = {{event.name, t->count, t->times}};
+  for (const Sink& sink : sized) {
     if (sink.name != event.name)
       continue;
     for (const int at : {sink.first, sink.second}) {

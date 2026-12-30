@@ -2,6 +2,7 @@
 
 #include "engine/models.h"
 
+#include <initializer_list>
 #include <map>
 #include <utility>
 
@@ -127,6 +128,30 @@ std::map<std::string, FunctionModel> buildModels() {
     m[n].keepsArguments = false;
     m[n].stream = argument;
   }
+  // Wide-character, BSD, POSIX and formatting relatives of the above.
+  for (const char* n : {"strnlen", "wcsnlen", "wcschr", "wcsrchr", "wcsstr"}) {
+    m[n].keepsArguments = false;
+    m[n].pure = true;
+    m[n].readsArguments = true;
+  }
+  for (const char* n : {"putws", "_putws", "fputws"}) {
+    m[n].keepsArguments = false;
+    m[n].pure = true;
+  }
+  for (const char* n : {"stpcpy", "stpncpy", "strlcpy", "strlcat", "bcopy", "bzero"}) {
+    m[n].keepsArguments = false;
+    m[n].readsArguments = true;
+  }
+  for (const char* n : {"vsprintf", "vsnprintf", "vswprintf", "_snprintf", "_snwprintf", "fgetws",
+                        "wscanf", "swscanf", "fwscanf"})
+    m[n].keepsArguments = false;
+  m["gets"].keepsArguments = false;
+  m["gets"].returnsFirst = true;
+  m["gets"].mayReturnNull = true;
+  m["fgetws"].returnsFirst = true;
+  m["fgetws"].mayReturnNull = true;
+  m["fgetws"].stream = 2;
+
   // strtok and bsearch keep or call back what they are given: unknown code.
   for (const char* n : {"getenv", "strchr", "strrchr", "strstr", "strpbrk", "memchr", "strtok",
                         "strtok_r", "bsearch", "localtime", "gmtime", "fgets", "readdir"})
@@ -134,7 +159,73 @@ std::map<std::string, FunctionModel> buildModels() {
   return m;
 }
 
+std::map<std::string, TransferModel> buildTransfers() {
+  std::map<std::string, TransferModel> m;
+  const auto add = [&](std::initializer_list<const char*> names, TransferModel t) {
+    for (const char* n : names)
+      m[n] = t;
+  };
+  using T = Transfer;
+  //                  dst src count times wide
+  add({"memcpy", "memmove", "__builtin_memcpy", "__builtin_memmove"}, {T::Copy, 0, 1, 2});
+  add({"wmemcpy", "wmemmove"}, {T::Copy, 0, 1, 2, -1, true});
+  add({"bcopy"}, {T::Copy, 1, 0, 2});
+  add({"memset", "__builtin_memset"}, {T::Fill, 0, 1, 2});
+  add({"wmemset"}, {T::Fill, 0, 1, 2, -1, true});
+  add({"bzero"}, {T::Fill, 0, -1, 1});
+  add({"memcmp"}, {T::Compare, 0, 1, 2});
+  add({"wmemcmp"}, {T::Compare, 0, 1, 2, -1, true});
+  add({"strcpy", "stpcpy", "__builtin_strcpy", "lstrcpyA"}, {T::StrCopy, 0, 1});
+  add({"wcscpy", "lstrcpyW"}, {T::StrCopy, 0, 1, -1, -1, true});
+  add({"strncpy", "stpncpy", "__builtin_strncpy"}, {T::StrNCopy, 0, 1, 2});
+  add({"wcsncpy"}, {T::StrNCopy, 0, 1, 2, -1, true});
+  add({"strcat", "__builtin_strcat", "lstrcatA"}, {T::StrCat, 0, 1});
+  add({"lstrcatW"}, {T::StrCat, 0, 1, -1, -1, true});
+  add({"wcscat"}, {T::StrCat, 0, 1, -1, -1, true});
+  add({"strncat"}, {T::StrNCat, 0, 1, 2});
+  add({"wcsncat"}, {T::StrNCat, 0, 1, 2, -1, true});
+  add({"strlcpy"}, {T::StrLCopy, 0, 1, 2});
+  add({"strlcat"}, {T::StrLCat, 0, 1, 2});
+  add({"sprintf"}, {T::Format, 0, 1});
+  add({"snprintf", "_snprintf", "__builtin_snprintf"}, {T::FormatN, 0, 2, 1});
+  add({"vsnprintf"}, {T::FormatN, 0, -1, 1});
+  add({"swprintf", "_snwprintf"}, {T::FormatN, 0, 2, 1, -1, true});
+  add({"vswprintf"}, {T::FormatN, 0, -1, 1, -1, true});
+  add({"gets"}, {T::Gets, 0});
+  add({"fgets"}, {T::Line, 0, -1, 1});
+  add({"fgetws"}, {T::Line, 0, -1, 1, -1, true});
+  add({"read", "recv", "recvfrom", "pread"}, {T::Read, 1, -1, 2});
+  add({"write", "send", "sendto", "pwrite"}, {T::Write, -1, 1, 2});
+  add({"fread"}, {T::ReadItems, 0, -1, 1, 2});
+  add({"fwrite"}, {T::WriteItems, -1, 0, 1, 2});
+  add({"scanf"}, {T::Scan, -1, 0});
+  add({"fscanf", "sscanf"}, {T::Scan, -1, 1});
+  add({"wscanf"}, {T::Scan, -1, 0, -1, -1, true});
+  add({"fwscanf", "swscanf"}, {T::Scan, -1, 1, -1, -1, true});
+  add({"strlen", "__builtin_strlen"}, {T::Length, -1, 0});
+  add({"wcslen"}, {T::Length, -1, 0, -1, -1, true});
+  add({"puts", "fputs", "atoi", "atol", "atoll", "atof", "strtol", "strtoul", "strtoll", "strtoull",
+       "strtod", "strchr", "strrchr", "getenv", "system"},
+      {T::Strings, -1, 0});
+  add({"strcmp", "strstr", "strcasecmp", "strpbrk"}, {T::Strings, 1, 0});
+  add({"wcscmp", "wcsstr"}, {T::Strings, 1, 0, -1, -1, true});
+  add({"putws", "_putws", "fputws", "wcschr", "wcsrchr"}, {T::Strings, -1, 0, -1, -1, true});
+  add({"printf"}, {T::Print, -1, 0});
+  add({"fprintf"}, {T::Print, -1, 1});
+  add({"wprintf"}, {T::Print, -1, 0, -1, -1, true});
+  add({"fwprintf"}, {T::Print, -1, 1, -1, -1, true});
+  add({"strdup", "_strdup"}, {T::Duplicate, -1, 0});
+  add({"wcsdup"}, {T::Duplicate, -1, 0, -1, -1, true});
+  return m;
+}
+
 } // namespace
+
+const TransferModel* findTransfer(const std::string& name) {
+  static const std::map<std::string, TransferModel> transfers = buildTransfers();
+  const auto it = transfers.find(name);
+  return it == transfers.end() ? nullptr : &it->second;
+}
 
 const FunctionModel* findModel(const std::string& name) {
   static const std::map<std::string, FunctionModel> models = buildModels();

@@ -1,6 +1,7 @@
 // src/kagami/engine/eval.cpp — statements, expressions and conditions in C
 // evaluation order; &&, || and ?: fork the path where they branch.
 
+#include "engine/buffers.h"
 #include "engine/engine_impl.h"
 
 #include <iterator>
@@ -64,7 +65,9 @@ const ir::Type* functionType(const ir::Node* callee) {
   return t && t->kind == ir::Type::Kind::Function ? t : nullptr;
 }
 
-std::optional<long long> charValue(const std::string& text) {
+std::optional<long long> charValue(const std::string& spelling) {
+  const size_t quote = spelling.find('\''); // after L, u, U or u8
+  const std::string text = quote <= 2 ? spelling.substr(quote) : std::string();
   if (text == "'\\0'")
     return 0;
   if (text.size() == 3 && text.front() == '\'' && text.back() == '\'')
@@ -87,6 +90,14 @@ std::string valueText(const Value& v) {
 }
 
 } // namespace
+
+bool isFunctionName(const ir::Node* callee) {
+  if (!callee || callee->kind != K::DeclRef || !callee->type)
+    return false;
+  return callee->type->canonicalKind == ir::Type::Kind::Function ||
+         (callee->name.starts_with("__builtin_") &&
+          (findModel(callee->name) || findTransfer(callee->name)));
+}
 
 void Engine::cap(Outs& outs) {
   if (outs.size() > options_.limits.forks) {
@@ -238,17 +249,26 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
                                        s->loc.offset == var->loc.offset && !constructed)
     init = nullptr;
   if (!init) {
+    // `T a[n]`: the only operand is the length.
+    const bool vla = isArrayType(var->type) && !var->type->arraySize && var->kids.size() == 1 &&
+                     var->type->elementType && var->type->elementType->sizeBytes;
     for (const ir::Node* k : var->kids) {
       if (const ir::Node* s = strip(k); s && s->kind == K::Call && s->kids.empty())
         continue;
-      std::vector<State> sized;
-      for (Out& o : eval(st, k)) {
+      Outs sized = eval(st, k);
+      for (Out& o : sized) {
         if (isArrayType(var->type) && intTypeOfValue(o.value))
           emit(o.state, &Hooks::onSize, SizeEvent{var, k, o.value});
-        sized.push_back(std::move(o.state));
       }
-      if (!sized.empty())
-        st = std::move(sized.front());
+      if (sized.empty())
+        continue;
+      st = std::move(sized.front().state);
+      const Value length = sized.front().value;
+      if (vla && intTypeOfValue(length)) {
+        const long long each = var->type->elementType->sizeBytes;
+        st.objects[region].size = {length, Value::integer(each, kInt)};
+        u_.setStride(region, each);
+      }
     }
     if (!constructed && !isReferenceType(var->type)) {
       if (aggregate)
@@ -276,6 +296,20 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
 
   const Place target{region, var->type, decl, var->name, {decl}};
   noteExtent(region, var->type);
+  // `char a[n] = "..."`, `= {0}`: where the terminator is.
+  std::optional<StringFact> text;
+  if (const ir::Node* s = strip(init); isArrayType(var->type) && var->type->elementType && s) {
+    const ir::Type* element = var->type->elementType;
+    if (s->kind == K::StringLiteral) {
+      text = literalFact(*s);
+    } else if (s->kind == K::InitList && isCharacter(element)) {
+      const ir::Node* first = s->kids.empty() ? nullptr : strip(s->kids.front());
+      if (!first || (first->kind == K::IntegerLiteral && first->intValue == 0) ||
+          (first->kind == K::CharacterLiteral &&
+           first->stringValue.find("'\\0'") != std::string::npos))
+        text = StringFact{element->sizeBytes, 0, 0};
+    }
+  }
   for (Out& o : eval(std::move(st), init)) {
     if (aggregate && o.value.kind != Value::Kind::Aggregate) {
       escape(o.state, o.value); // unknown contents, but written
@@ -284,6 +318,8 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
     } else {
       assign(o.state, target, o.value, var, init, false);
     }
+    if (text)
+      o.state.strings[region] = *text;
     out.push_back(std::move(o.state));
   }
 }
@@ -396,6 +432,11 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
       // The pointer members of a union are one pointer under several names.
       if (p.unionMember && p.region && isPointerType(p.type))
         p.region = u_.region(RegionKind::Field, object, kPointerOfUnion);
+      if (p.region && record) {
+        u_.setRecordSize(p.region, record->sizeBytes);
+        if (record->isUnion)
+          u_.setOverlapped(p.region);
+      }
       out.push_back({std::move(s), std::move(p)});
     };
     if (!base || base->name == "CXXThisExpr") {
@@ -454,8 +495,17 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
             p.region = object;
           else
             p.region = u_.region(RegionKind::Element, object, 0, at);
+          if (n->type && n->type->sizeBytes)
+            u_.setStride(r.kind == RegionKind::Element && r.index >= 0 ? r.parent : object,
+                         n->type->sizeBytes);
         }
-        emit(s, &Hooks::onIndex, IndexEvent{n, pointer, i.value, access});
+        emit(s, &Hooks::onIndex, IndexEvent{n, pointer, i.value, access, written_.count(n) != 0});
+        if (!access && at < 0 && isPointerValue(pointer) && intTypeOfValue(i.value) && n->type &&
+            n->type->sizeBytes && !n->type->arraySize) {
+          p.address = offsetPointer(s, "+", pointer, i.value, n->type->sizeBytes);
+          if (p.address->isSym())
+            s.facts[p.address->id].nullness = Nullness::NonNull;
+        }
         out.push_back({std::move(s), std::move(p)});
       };
       if (isArrayType(typeOf(base))) {
@@ -577,6 +627,7 @@ Outs Engine::eval(State st, const ir::Node* n) {
   case K::StringLiteral: {
     const RegionId text = u_.region(RegionKind::Literal, 0, n->id);
     noteExtent(text, n->type);
+    u_.setLiteral(text, n);
     return one(std::move(st), Value::address(u_.region(RegionKind::Element, text, 0, 0)));
   }
   case K::DeclRef: {
@@ -728,9 +779,16 @@ Outs Engine::evalUnary(State st, const ir::Node* n) {
       return eval(std::move(st), target->kids.front()); // &*p is p
     for (PlaceOut& p : place(std::move(st), kid, false)) {
       Value v;
-      if (p.place.region) {
-        if (p.place.decl >= 0)
+      if (p.place.address) {
+        v = *p.place.address;
+      } else if (p.place.region) {
+        if (p.place.decl >= 0) {
           eraseValue(p.state.fresh, p.place.decl);
+          // A variable is an object of its own size.
+          const ir::Type* t = p.place.type;
+          if (t && t->sizeBytes && !isArrayType(t) && !isReferenceType(t))
+            u_.setExtent(p.place.region, {t->sizeBytes, t->sizeBytes});
+        }
         v = Value::address(p.place.region);
       } else {
         v = fresh("&" + p.place.name, n->type);
@@ -972,8 +1030,7 @@ Outs Engine::evalCall(State st, const ir::Node* n) {
   const ir::Type* type = functionType(callee);
 
   std::vector<Arguments> paths;
-  const bool named = callee && callee->kind == K::DeclRef && callee->type &&
-                     callee->type->canonicalKind == ir::Type::Kind::Function;
+  const bool named = isFunctionName(callee);
   // `T x(a, b)`: a constructor call lists only its arguments.
   const bool construct =
       !named && !type && isRecordType(n->type) && !(callee && callee->kind == K::MemberRef);
@@ -1149,8 +1206,7 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
     emit(st, &Hooks::onCall, CallEvent{call, "new:" + call->type->spelling, args});
   }
   const std::string name = callee ? callee->name : std::string();
-  if (callee && callee->kind == K::DeclRef && !name.empty() && callee->type &&
-      callee->type->canonicalKind == ir::Type::Kind::Function && !callee->isNoReturn) {
+  if (isFunctionName(callee) && !name.empty() && !callee->isNoReturn) {
     if (const FunctionModel* model = findModel(name); !model || !model->noReturn)
       emit(st, &Hooks::onCall, CallEvent{call, name, args});
   }
@@ -1168,9 +1224,8 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
   Outs out;
   const ir::Type* type = functionType(callee);
   const std::string name = callee ? callee->name : std::string();
-  const bool function = callee && callee->kind == K::DeclRef && callee->type &&
-                        callee->type->canonicalKind == ir::Type::Kind::Function;
-  const FunctionModel* model = function || name == "__builtin_alloca" ? findModel(name) : nullptr;
+  const bool function = isFunctionName(callee);
+  const FunctionModel* model = function ? findModel(name) : nullptr;
   // A function of the program that shares a name with a system call.
   if (model &&
       ((model->usesHandle && !args.empty() && isPointerValue(args[0])) ||
@@ -1249,10 +1304,16 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
       const Value v =
           allocate(st, call, model->allocates,
                    model->allocates == Family::Mapping || model->allocates == Family::Stack);
-      if (name == "malloc" && args.size() == 1)
+      if ((name == "malloc" || model->allocates == Family::Stack) && args.size() == 1)
         noteSize(st, v, args[0], Value::integer(1, kInt));
-      else if (name == "calloc" && args.size() == 2)
+      else if (name == "calloc" && args.size() == 2) {
         noteSize(st, v, args[0], args[1]);
+        if (const RegionId block = u_.sym(v.id).region)
+          st.strings[block] = StringFact{0, 0, 0};
+      } else if ((name == "strdup" || name == "_strdup" || name == "wcsdup") && args.size() == 1 &&
+                 isPointerValue(args[0])) {
+        noteDuplicate(st, v, argExpr(0), args[0], name == "wcsdup" ? pointeeBytes(argExpr(0)) : 1);
+      }
       return done(std::move(st), v);
     }
     if (model->reallocates && !args.empty()) {
@@ -1276,6 +1337,12 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
       return done(std::move(st), v);
     }
     if (!model->keepsArguments) {
+      const TransferModel* transfer = findTransfer(name);
+      if (transfer && transfer->op == Transfer::Length && args.size() == 1) {
+        const long long width = transfer->wide ? pointeeBytes(argExpr(0)) : 1;
+        return done(std::move(st), stringLength(st, call, argExpr(0), args[0], width));
+      }
+      const auto written = stringEffect(st, name, call, args);
       if (!model->pure) {
         for (size_t i = 0; i < args.size(); ++i) {
           const Value v = args[i];
@@ -1295,6 +1362,7 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
           }
         }
       }
+      apply(st, written);
       if (model->returnsFirst && !args.empty()) {
         if (!model->mayReturnNull)
           return done(std::move(st), args[0]);
@@ -1421,6 +1489,9 @@ Outs Engine::evalNew(State st, const ir::Node* n) {
     if (n->isArrayForm && n->type && n->type->pointee && n->type->pointee->sizeBytes &&
         !p.values.empty() && intTypeOfValue(p.values.front()))
       noteSize(p.state, v, p.values.front(), Value::integer(n->type->pointee->sizeBytes, kInt));
+    if (!n->isArrayForm && n->type && n->type->pointee && n->type->pointee->sizeBytes)
+      noteSize(p.state, v, Value::integer(1, kInt),
+               Value::integer(n->type->pointee->sizeBytes, kInt));
     // A constructor given a pointer (often `this`) may register the object.
     if (shared && n->type && isRecordType(n->type->pointee))
       escape(p.state, v);

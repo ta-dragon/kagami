@@ -236,15 +236,15 @@ TEST(UnusedFunction, EmptyPrototypeAndDeterminism) {
   EXPECT_EQ(resultToJson(first[0]), resultToJson(second[0]));
 }
 
-TEST(Unused, DefaultRegistry49) {
+TEST(Unused, DefaultRegistry53) {
   CheckerRegistry defaults;
   ASSERT_TRUE(cli::registerDefaultCheckers(defaults));
-  ASSERT_EQ(defaults.size(), 49u);
+  ASSERT_EQ(defaults.size(), 53u);
   ASSERT_NE(defaults.findById("KGM-STY-001"), nullptr);
   ASSERT_NE(defaults.findById("KGM-STY-003"), nullptr);
 
   const auto& all = defaults.all();
-  ASSERT_EQ(all.size(), 49u);
+  ASSERT_EQ(all.size(), 53u);
   EXPECT_EQ(all[23]->meta().id, "KGM-STY-001");
   EXPECT_EQ(all[24]->meta().id, "KGM-STY-003");
 }

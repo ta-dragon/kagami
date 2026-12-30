@@ -189,6 +189,9 @@ KAGAMI_REVIEW_CASES(
          "int f(int x){ if (x) return 1; return 0; }"},
     Case{"two_on_one_line", "c", "MISLEADING_BLOCK", true,
          "void p(int);\nvoid f(int x){ int y = 0;\n  if (x == 0) p(1); y = 1;\n  p(y); }"},
+    Case{"densely_written", "c", "MISLEADING_BLOCK", false,
+         "int f(const int* p){ int n = 0; while (*p) p++; n = *p;\n"
+         "  n++; if (n) n--; n += 2;\n  if (n) n--; n += 3; n *= 2;\n  return n; }"},
     Case{"indented_as_guarded", "c", "MISLEADING_BLOCK", true,
          "void p(int);\nvoid f(int x){\n  if (x)\n    p(1);\n    p(2);\n}"},
     Case{"indented_as_it_runs", "c", "MISLEADING_BLOCK", false,
@@ -269,6 +272,8 @@ KAGAMI_REVIEW_CASES(
 
 KAGAMI_REVIEW_CASES(
     T94Store,
+    Case{"reset_to_zero_float", "c", "REDUNDANT_ASSIGNMENT", false,
+         "double g(void);\ndouble f(void){ double d; d = 0.0; d = g(); return d; }"},
     Case{"overwritten", "c", "REDUNDANT_ASSIGNMENT", true,
          "void p(int);\nvoid f(void){ int d; d = 5; d = 10; p(d); }"},
     Case{"read_between", "c", "REDUNDANT_ASSIGNMENT", false,

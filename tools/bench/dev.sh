@@ -7,6 +7,7 @@
 # with BENCH_JOBS (default 10), and results of the same sources are reused.
 # SAMPLE: number of Juliet cases (default 4000, about a minute; 12000 for the record).
 set -euo pipefail
+{ # read as a whole: bash reads a script while it runs, and it may be edited meanwhile
 src=$(realpath "$1"); name=$2; shift 2
 steps=("$@"); [ ${#steps[@]} -gt 0 ] || steps=(build test bench)
 bench=${KAGAMI_BENCH:-$HOME/kagami-bench}; jobs=${JOBS:-4}
@@ -30,8 +31,10 @@ copy() { # tracked and new files only, unchanged ones keep their time stamp
   # where comparing the files in place takes a minute.
   local stage=$dir/stage top
   rm -rf "$stage"; mkdir -p "$stage"
-  (cd "$src" && files | sort -zu | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done |
-    xargs -0 -n 100 -P 8 cp --parents -t "$stage")
+  (cd "$src" && files | sort -zu | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done) > "$dir/files"
+  # Directories first: parallel copies must not race to create them.
+  (cd "$stage" && xargs -0 dirname -z < "$dir/files" | sort -zu | xargs -0 mkdir -p)
+  (cd "$src" && xargs -0 -n 100 -P 8 cp --parents -t "$stage" < "$dir/files")
   rsync -a --checksum --no-times "$stage/" "$tree/"
   for top in src tests tools; do # drop files removed from the checkout
     rsync -a --checksum --no-times --delete "$stage/$top/" "$tree/$top/"; done
@@ -84,3 +87,5 @@ for step in "${steps[@]}"; do
     *) echo "unknown step $step" >&2; exit 2 ;;
   esac
 done
+exit
+}

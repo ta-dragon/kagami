@@ -2,7 +2,7 @@
 
 #include "checkers/backward_buffer_overflow.h"
 
-#include "checkers/path_values.h"
+#include "checkers/buffer_access.h"
 
 namespace kagami::checkers {
 
@@ -12,39 +12,28 @@ BackwardBufferOverflowChecker::BackwardBufferOverflowChecker()
 
 namespace {
 
-void reportOverruns(engine::Context& context, const std::vector<Overrun>& found,
-                    const analysis::Defect& base) {
-  for (const Overrun& o : found) {
-    if (o.kind != Overrun::Kind::Before)
-      continue;
-    engine::Context::Report r;
-    r.defect = base;
-    r.defect.notes.push_back(o.detail);
-    r.sink = o.node;
-    r.cause = o.cause;
-    r.eventKind = "overflow";
-    r.symbol = o.index;
-    r.value = o.value;
-    r.decls = o.decls;
-    context.report(std::move(r));
-  }
+template <class Event>
+void reportOne(engine::Context& context, const Event& event, const analysis::Defect& base) {
+  const auto f = bufferFinding(context, event);
+  if (f && f->kind == BufferFinding::Kind::Before)
+    reportBufferFinding(context, *f, base, "overflow");
 }
 
 } // namespace
 
 void BackwardBufferOverflowChecker::onIndex(engine::Context& context,
                                             const engine::IndexEvent& event) {
-  reportOverruns(context, overruns(context, event), defect(787));
+  reportOne(context, event, defect(787));
 }
 
 void BackwardBufferOverflowChecker::onDeref(engine::Context& context,
                                             const engine::DerefEvent& event) {
-  reportOverruns(context, overruns(context, event), defect(787));
+  reportOne(context, event, defect(787));
 }
 
 void BackwardBufferOverflowChecker::onCall(engine::Context& context,
                                            const engine::CallEvent& event) {
-  reportOverruns(context, overruns(context, event), defect(787));
+  reportOne(context, event, defect(787));
 }
 
 } // namespace kagami::checkers

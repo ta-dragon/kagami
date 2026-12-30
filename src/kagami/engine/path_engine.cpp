@@ -100,6 +100,23 @@ Engine::Engine(const midend::Cfg& cfg, const ir::Node& fn, const std::vector<Hoo
   reported_.resize(hooks_.size());
 }
 
+namespace {
+
+/// Does `n` hold a call of strlen or one like it?
+bool measuresString(const ir::Node& n) {
+  bool found = false;
+  walkNodes(n, [&](const ir::Node& node) {
+    if (node.kind != K::Call || node.kids.empty())
+      return;
+    const ir::Node* callee = strip(node.kids.front());
+    const TransferModel* t = callee ? findTransfer(callee->name) : nullptr;
+    found = found || (t && t->op == Transfer::Length);
+  });
+  return found;
+}
+
+} // namespace
+
 void Engine::collectDeclarations(const ir::Node& fn) {
   int heap = 0, resource = 0;
   std::map<const ir::Node*, bool> allocators;
@@ -118,6 +135,25 @@ void Engine::collectDeclarations(const ir::Node& fn) {
       const ir::Node* target = strip(n.kids.front());
       if (target && target->kind == K::DeclRef)
         addressTaken_.insert(target->declId);
+    }
+    if (n.kind == K::Var && n.declId >= 0 && measuresString(n))
+      measured_.insert(n.declId);
+    if (n.kind == K::Binary && n.opSpelling == "=" && n.kids.size() == 2 &&
+        measuresString(*n.kids.back())) {
+      const ir::Node* target = strip(n.kids.front());
+      if (target && target->kind == K::DeclRef)
+        measured_.insert(target->declId);
+    }
+    if (((n.kind == K::Binary && isAssignOp(n.opSpelling)) ||
+         (n.kind == K::Unary && (n.opSpelling == "++" || n.opSpelling == "--"))) &&
+        !n.kids.empty()) {
+      // `s[i].x = v` writes `s[i]` too; `p->x = v` does not write `p`.
+      for (const ir::Node* t = strip(n.kids.front()); t;) {
+        written_.insert(t);
+        if (t->kind != K::MemberRef || t->kids.empty() || isPointerType(typeOf(t->kids.front())))
+          break;
+        t = strip(t->kids.front());
+      }
     }
     // Allocation sites are numbered in source order.
     bool file = false, allocates = n.kind == K::New;
@@ -406,15 +442,27 @@ void Engine::follow(Frame& f, unsigned from, const CfgEdge& e, State state) {
 void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
   std::set<int> written;
   bool memory = false;
+  // For string lengths, more exactly: storing into an element of a named array
+  // and calls that only read a string leave the other strings alone.
+  std::set<int> arrays;
+  bool strings = false;
   const auto note = [&](const ir::Node& n) {
     const bool write = (n.kind == K::Binary && isAssignOp(n.opSpelling)) ||
                        (n.kind == K::Unary && (n.opSpelling == "++" || n.opSpelling == "--"));
     if (write && !n.kids.empty()) {
       const ir::Node* target = strip(n.kids.front());
-      if (target && target->kind == K::DeclRef && target->declId >= 0)
+      if (target && target->kind == K::DeclRef && target->declId >= 0) {
         written.insert(target->declId);
-      else
+      } else {
         memory = true;
+        const ir::Node* base = target && target->kind == K::ArraySubscript && !target->kids.empty()
+                                   ? strip(target->kids.front())
+                                   : nullptr;
+        if (base && base->kind == K::DeclRef && base->declId >= 0 && isArrayType(base->type))
+          arrays.insert(base->declId);
+        else
+          strings = true;
+      }
     }
     if (n.kind == K::Unary && n.opSpelling == "&" && !n.kids.empty()) {
       const ir::Node* target = strip(n.kids.front());
@@ -424,8 +472,14 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
     if (n.kind == K::Var && n.declId >= 0)
       written.insert(n.declId);
     if (n.kind == K::Call || n.kind == K::New || n.kind == K::Delete || n.kind == K::Construct ||
-        n.kind == K::Lambda)
+        n.kind == K::Lambda) {
       memory = true;
+      const ir::Node* callee =
+          n.kind == K::Call && !n.kids.empty() ? strip(n.kids.front()) : nullptr;
+      const TransferModel* t = callee ? findTransfer(callee->name) : nullptr;
+      if (!t || (t->op != Transfer::Length && t->op != Transfer::Strings))
+        strings = true;
+    }
   };
   for (const ir::Node* n : code)
     walkNodes(*n, note);
@@ -452,6 +506,12 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
   std::erase_if(st.uninit, [&](RegionId r) {
     const Region root = u_.get(u_.rootOf(r));
     return memory || (root.kind == RegionKind::Local && written.count(root.key));
+  });
+  st.strings.eraseIf([&](const auto& item) {
+    const Region root = u_.get(u_.rootOf(item.first));
+    const bool local = root.kind == RegionKind::Local;
+    return strings || (memory && !local) ||
+           (local && (written.count(root.key) || arrays.count(root.key)));
   });
   st.relations.clear();
   st.fresh.clear();
@@ -491,6 +551,17 @@ void Engine::collect(State& st, const std::set<int>* live) {
       markValue(object.size->second);
     }
   }
+  // What a memset or strcpy said about a buffer outlives its stored characters.
+  const auto holdsText = [&](RegionId region) {
+    const RegionId root = u_.rootOf(region);
+    const Region& r = u_.get(root);
+    return roots.count(root) || r.kind == RegionKind::Global || r.kind == RegionKind::This ||
+           (r.kind == RegionKind::Local && (!live || live->count(r.key)));
+  };
+  for (const auto& [region, text] : st.strings) {
+    if (holdsText(region))
+      markValue(text.length);
+  }
   while (!todo.empty()) {
     const RegionId root = todo.back();
     todo.pop_back();
@@ -505,6 +576,7 @@ void Engine::collect(State& st, const std::set<int>* live) {
     return u_.get(item.first).kind == RegionKind::Pointee && !roots.count(item.first);
   });
   st.reallocs.eraseIf([&](const auto& item) { return !syms.count(item.first); });
+  st.strings.eraseIf([&](const auto& item) { return !holdsText(item.first); });
 
   const auto observable = [&](const auto& self, SymId s, int depth) -> bool {
     const SymInfo& info = u_.sym(s);
@@ -729,6 +801,15 @@ std::string Engine::fingerprint(const State& st) const {
     d.value(r.b);
   }
   d.key.bytes += '|';
+  for (const auto& [r, text] : st.strings) {
+    d.region(r);
+    d.key.put(static_cast<std::uint64_t>(text.width));
+    d.key.put(static_cast<std::uint64_t>(text.nonzero));
+    d.key.put(text.end ? static_cast<std::uint64_t>(*text.end) + 1 : 0);
+    d.key.put((text.restUnset ? 1u : 0u) | (text.limit ? 2u : 0u));
+    d.value(text.length);
+  }
+  d.key.bytes += '|';
   for (RegionId r : st.uninit)
     d.region(r);
   d.key.bytes += '|';
@@ -915,6 +996,10 @@ void Engine::logCondition(const State& before, const ir::Node* cond, const ir::N
   const Facts* f = v && v->isSym() ? before.facts.find(v->id) : nullptr;
   const bool fresh = subject->kind == K::DeclRef && contains(before.fresh, subject->declId);
   const bool fromDeref = f && f->fromDeref;
+  bool fromLength = measuresString(*cond);
+  if (v && measured_.count(subject->declId))
+    if (const auto r = range(before, *v); r && r->lo == r->hi)
+      fromLength = true;
   if (!log.seen) {
     log.seen = true;
     ConditionSummary& s = log.summary;
@@ -935,6 +1020,7 @@ void Engine::logCondition(const State& before, const ir::Node* cond, const ir::N
   }
   log.fresh = log.fresh && fresh;
   log.summary.fromDeref = log.summary.fromDeref || fromDeref;
+  log.summary.fromLength = log.summary.fromLength || fromLength;
 }
 
 void Engine::finishConditions() {

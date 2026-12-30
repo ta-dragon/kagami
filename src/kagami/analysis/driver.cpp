@@ -19,6 +19,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 
 namespace kagami::analysis {
 
@@ -230,6 +231,46 @@ std::set<const ir::Node*> incompleteFunctions(const ir::TranslationUnit& tu,
   return out;
 }
 
+/// Input that leaves its buffer is seen twice: as unchecked input
+/// (UNTRUSTED_COPY) and as the access itself (the buffer checkers), at the
+/// same place. It is one defect. For an index or a length the report that says
+/// where the value came from stays; a call that cannot be told the size at all
+/// (STR_FUNC_MISUSE) is the more exact one of its kind. The one that stays
+/// takes over the CWEs and notes of the other.
+void mergeSameCause(std::vector<Defect>& defects) {
+  static constexpr std::string_view fromOutside = "KGM-TNT-005";
+  static constexpr std::string_view misuse = "KGM-BUF-006";
+  static constexpr std::string_view accesses[] = {"KGM-BUF-001", "KGM-BUF-002", "KGM-BUF-003",
+                                                  "KGM-BUF-004", misuse};
+  std::vector<bool> merged(defects.size(), false);
+  for (size_t taint = 0; taint < defects.size(); ++taint) {
+    if (defects[taint].checker.id != fromOutside)
+      continue;
+    for (size_t i = 0; i < defects.size(); ++i) {
+      const SourceLocation &a = defects[taint].location, &b = defects[i].location;
+      if (merged[i] || merged[taint] || a.line != b.line || a.column != b.column ||
+          a.file != b.file ||
+          std::find(std::begin(accesses), std::end(accesses), defects[i].checker.id) ==
+              std::end(accesses))
+        continue;
+      const bool other = defects[i].checker.id == misuse;
+      Defect& kept = defects[other ? i : taint];
+      Defect& gone = defects[other ? taint : i];
+      merged[other ? taint : i] = true;
+      for (const int cwe : gone.taxonomy.cwe) {
+        if (std::find(kept.taxonomy.cwe.begin(), kept.taxonomy.cwe.end(), cwe) ==
+            kept.taxonomy.cwe.end())
+          kept.taxonomy.cwe.push_back(cwe);
+      }
+      kept.notes.insert(kept.notes.end(), gone.notes.begin(), gone.notes.end());
+      if (other && gone.events.size() > kept.events.size())
+        kept.events = std::move(gone.events); // the way the input came
+    }
+  }
+  size_t i = 0;
+  std::erase_if(defects, [&](const Defect&) { return merged[i++]; });
+}
+
 } // namespace
 
 DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& registry,
@@ -312,6 +353,7 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
       for (Defect d : c->analyzeFunction(*fn, budget))
         r.defects.push_back(std::move(d));
     }
+    mergeSameCause(r.defects);
     finishLocations(tu, options, r.defects);
     const bool body = hasBody(*fn);
     if (body || !r.defects.empty())
