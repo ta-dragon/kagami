@@ -231,8 +231,8 @@ fields and of loops, relations between three values, and what calls write.
 ### Path reports after T-97b
 
 SecVulEval tune, 774 versions of functions. "Before" is `phase1-review-fixes` with
-T-91 and T-97a (62658d0), "after" adds T-97b. Unique counts one report per project,
-file name, function and line.
+T-89, T-91 and T-97a (187b8fb), "after" adds T-97b. Unique counts one report per
+project, file name, function and line.
 
 | reports | before | after | unique before | unique after |
 |---|---:|---:|---:|---:|
@@ -259,6 +259,18 @@ The same engine rules move reports of other checkers: `DEAD_CODE` 624 to 576 (th
 of a `for` written by a macro was read as `while (i = 0)`), `FORWARD_BUFFER_OVERFLOW`
 263 to 249, `BACKWARD_BUFFER_OVERFLOW` 146 to 140, `INTEGER_OVERFLOW` 106 to 112 (a
 64-bit offset read from a file and cast to a signed type no longer counts as non-negative).
+
+The other suites, before and after (recall, and clean cases with a report):
+
+| suite | before tune | after tune | before holdout | after holdout |
+|---|---|---|---|---|
+| CASTLE recall | 65.6% | 65.6% | 57.0% | 57.0% |
+| CASTLE clean | 0 of 43 | 0 of 43 | 5 of 57 | 5 of 57 |
+| Juliet (12,000) recall | 74.6% | 74.9% | 70.4% | 71.2% |
+| Juliet (12,000) clean | 92 of 5,843 | 92 of 5,843 | 144 of 6,157 | 150 of 6,157 |
+
+cJSON stays at 1 report and zlib at 131. CPU time on the tune half is 4% higher; on
+cJSON and zlib the difference is within the noise of a loaded machine.
 
 What a path no longer takes as evidence:
 
