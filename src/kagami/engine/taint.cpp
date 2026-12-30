@@ -1035,6 +1035,10 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
       if (!isPointerValue(args[at]))
         continue;
       const Conversion c = n < list.size() ? list[n] : Conversion{};
+      if (c.kind == 'n') { // how far the scan got: a position in the text, not input
+        step(TaintStep::Op::Clear, args[at], {});
+        continue;
+      }
       Taint t = input ? *input : entering(Taint::kExternal);
       t.flags &= static_cast<std::uint16_t>(~Taint::kChecks);
       if (c.whitelist)

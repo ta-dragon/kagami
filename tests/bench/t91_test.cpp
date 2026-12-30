@@ -376,6 +376,14 @@ TEST(T91Sink, LibraryModelsOfTheBufferCheckers) {
                             "system(c); }\n");
 }
 
+TEST(T91Sink, PositionsFromScansAreNotInput) {
+  both("UNTRUSTED_COPY",
+       "void bad(void) { char in[64], d[8] = {0}; int at = 0; if (fgets(in, 64, stdin) && "
+       "sscanf(in, \"%d\", &at) == 1) d[at] = 0; }\n"
+       "void good(void) { char in[64]; int a = 0, b = 0; if (fgets(in, 64, stdin)) "
+       "{ sscanf(in, \" %n%*s%n\", &a, &b); in[b] = 0; in[a] = 0; } }\n");
+}
+
 TEST(T91Sink, AllocationsLoopsAndWaits) {
   // A check stays when unknown code in the loop makes the variable be re-read.
   both("UNTRUSTED_LOOP_BOUND",

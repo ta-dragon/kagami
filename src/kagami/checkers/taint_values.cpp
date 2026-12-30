@@ -242,9 +242,11 @@ std::string sourceName(const Taint& taint) {
   if (n->kind == ir::Node::Kind::ParmVar)
     return n->name;
   if (n->kind == ir::Node::Kind::Call && !n->kids.empty()) {
+    // The name is that of the reference; wrappers around it have other ones.
     const ir::Node* callee = n->kids.front();
-    while (callee && callee->name.empty() && callee->kids.size() == 1)
-      callee = callee->kids.front();
+    while (callee && callee->kind != ir::Node::Kind::DeclRef &&
+           callee->kind != ir::Node::Kind::MemberRef && !callee->kids.empty())
+      callee = callee->kids.back();
     if (callee && callee->name.rfind("operator", 0) != 0 && !callee->name.empty())
       return callee->name + "()";
   }
