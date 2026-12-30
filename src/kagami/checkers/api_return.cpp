@@ -1,6 +1,5 @@
 // src/kagami/checkers/api_return.cpp — return values: ignored where failure
-// matters (252/273), compared with the wrong value (253), and comparisons an
-// unsigned value cannot satisfy (570/571).
+// matters (252/273) and compared with the wrong value (253).
 
 #include "checkers/api_checkers.h"
 #include "checkers/ast_checker.h"
@@ -369,47 +368,6 @@ void strcmpMagnitude(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) 
   }
 }
 
-// --- unsigned against zero -------------------------------------------------
-
-bool isUnsignedValue(const Node* n) {
-  const Node* s = strip(n);
-  if (!s || !s->type)
-    return false;
-  const ir::Type* t = canonical(s->type);
-  if (!t || t->canonicalKind == ir::Type::Kind::Enum || t->canonicalKind == ir::Type::Kind::Bool ||
-      isCharType(t))
-    return false;
-  const auto k = t->canonicalKind;
-  return k == ir::Type::Kind::UShort || k == ir::Type::Kind::UInt || k == ir::Type::Kind::ULong ||
-         k == ir::Type::Kind::ULongLong || k == ir::Type::Kind::UInt128;
-}
-
-void unsignedAgainstZero(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) {
-  for (const Node* n : f.nodes) {
-    if (n->kind != Kind::Binary || n->kids.size() != 2 || fromMacro(unit, *n))
-      continue;
-    const std::string& op = n->opSpelling;
-    const bool left = op == "<" || op == ">=";  // x < 0
-    const bool right = op == ">" || op == "<="; // 0 > x
-    if (!left && !right)
-      continue;
-    const Node* value = n->kids[left ? 0 : 1];
-    const Node* zero = strip(n->kids[left ? 1 : 0]);
-    // A literal 0: a named constant may be another value on another target.
-    if (!zero || zero->kind != Kind::IntegerLiteral || zero->intValue != 0 ||
-        zero->stringValue.empty() || fromMacro(unit, *zero) || !isUnsignedValue(value))
-      continue;
-    const bool never = op == "<" || op == ">";
-    sink.report(f, *n,
-                {{never ? 570 : 571},
-                 4,
-                 Impact::Low,
-                 std::string("an unsigned value is ") +
-                     (never ? "never less than 0: the condition is always false"
-                            : "always at least 0: the condition is always true")});
-  }
-}
-
 } // namespace
 
 bool addReturnValueCheckers(analysis::CheckerRegistry& registry) {
@@ -423,9 +381,6 @@ bool addReturnValueCheckers(analysis::CheckerRegistry& registry) {
        ok;
   ok = addChecker(registry, "KGM-API-002", "STRCMP_RETURN_VALUE", "api", 4, Impact::Medium,
                   strcmpMagnitude) &&
-       ok;
-  ok = addChecker(registry, "KGM-LOG-004", "TAUTOLOGICAL_EXPR", "log", 4, Impact::Low,
-                  unsignedAgainstZero) &&
        ok;
   return ok;
 }

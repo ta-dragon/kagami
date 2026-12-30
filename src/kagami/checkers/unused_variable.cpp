@@ -43,6 +43,7 @@ UnusedVariableChecker::analyzeFunction(const ir::Node& fn, analysis::AnalysisBud
     analysis::Defect defect;
     defect.checker.id = "KGM-STY-001";
     defect.checker.name = "UNUSED_VARIABLE";
+    defect.taxonomy.cwe = {563};
     defect.integrity = 1;
     defect.impact = analysis::Impact::Low;
     defect.location.file = symbol.decl.file;

@@ -128,11 +128,11 @@ bool canFail(const Node* n) {
                    "fputs",  "puts",    "printf", "fprintf"});
 }
 
-/// `if (error) {}`: the failure is noticed and then ignored.
+/// `if (error) {}` (a lone `;` is MISLEADING_BLOCK): the failure is noticed and then ignored.
 void emptyErrorBranch(const UnitFacts& unit, const FunctionFacts& f, Sink& sink) {
   for (const Node* n : f.nodes) {
     if (n->kind != Kind::If || n->stringValue == "i" || n->kids.size() != 2 ||
-        !isEmptyBlock(n->kids[1]) || fromMacro(unit, *n))
+        n->kids[1]->kind != Kind::Compound || !n->kids[1]->kids.empty() || fromMacro(unit, *n))
       continue;
     // The condition tests the result of a call that can fail, written there or
     // held by a variable that only ever receives such results.
@@ -161,7 +161,7 @@ void emptyErrorBranch(const UnitFacts& unit, const FunctionFacts& f, Sink& sink)
 } // namespace
 
 bool addExceptionCheckers(analysis::CheckerRegistry& registry) {
-  bool ok = addChecker(registry, "KGM-LOG-012", "EMPTY_ERROR_BRANCH", "log", 3, Impact::Medium,
+  bool ok = addChecker(registry, "KGM-LOG-016", "EMPTY_ERROR_BRANCH", "log", 3, Impact::Medium,
                        emptyErrorBranch);
   const auto lint = [&](const char* id, const char* name, int integrity, FunctionPass pass) {
     ok = addChecker(registry, id, name, "lint", integrity, Impact::Low, pass, nullptr,

@@ -30,7 +30,7 @@ copy() { # tracked and new files only, unchanged ones keep their time stamp
   # where comparing the files in place takes a minute.
   local stage=$dir/stage top
   rm -rf "$stage"; mkdir -p "$stage"
-  (cd "$src" && files | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done |
+  (cd "$src" && files | sort -zu | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done |
     xargs -0 -n 100 -P 8 cp --parents -t "$stage")
   rsync -a --checksum --no-times "$stage/" "$tree/"
   for top in src tests tools; do # drop files removed from the checkout

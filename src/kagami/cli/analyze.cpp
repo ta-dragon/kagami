@@ -20,19 +20,25 @@
 #include "checkers/deref_after_null.h"
 #include "checkers/div_by_zero.h"
 #include "checkers/double_free.h"
+#include "checkers/endless.h"
 #include "checkers/forward_buffer_overflow.h"
 #include "checkers/int_overflow.h"
 #include "checkers/invalid_free.h"
 #include "checkers/leak.h"
+#include "checkers/lock_usage.h"
 #include "checkers/null_arith.h"
 #include "checkers/null_assign_then_check.h"
 #include "checkers/null_forward.h"
 #include "checkers/null_returns.h"
 #include "checkers/off_by_one.h"
+#include "checkers/reachable_assert.h"
 #include "checkers/realloc_misuse.h"
+#include "checkers/redundant_assignment.h"
 #include "checkers/resource_leak.h"
 #include "checkers/self_assignment.h"
 #include "checkers/shift_problem.h"
+#include "checkers/statement_mistakes.h"
+#include "checkers/switch_flow.h"
 #include "checkers/truncated_conversion.h"
 #include "checkers/uninit_member.h"
 #include "checkers/uninit_ptr.h"
@@ -449,20 +455,28 @@ DiffAwareResult filterDiffAware(kagami::report::Report& report, const DiffAwareO
 
 bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
   return addDefaultCheckers<
-      kagami::checkers::BackwardBufferOverflowChecker, kagami::checkers::CompareBeforeAssignChecker,
-      kagami::checkers::DeadErrorCheckChecker, kagami::checkers::DeadCodeChecker,
-      kagami::checkers::DerefAfterNullChecker, kagami::checkers::DivByZeroChecker,
-      kagami::checkers::DoubleFreeChecker, kagami::checkers::ForwardBufferOverflowChecker,
-      kagami::checkers::IntOverflowChecker, kagami::checkers::LeakChecker,
-      kagami::checkers::NullArithChecker, kagami::checkers::NullAssignThenCheckChecker,
-      kagami::checkers::NullForwardChecker, kagami::checkers::NullReturnsChecker,
-      kagami::checkers::OffByOneChecker, kagami::checkers::ResourceLeakChecker,
-      kagami::checkers::SelfAssignmentChecker, kagami::checkers::ShiftProblemChecker,
-      kagami::checkers::TruncatedConversionChecker, kagami::checkers::UninitMemberChecker,
-      kagami::checkers::UninitPtrChecker, kagami::checkers::UninitScalarChecker,
-      kagami::checkers::UseAfterFreeChecker, kagami::checkers::UnusedVariableChecker,
-      kagami::checkers::UnusedFunctionChecker, kagami::checkers::InvalidFreeChecker,
-      kagami::checkers::DeleteMismatchChecker, kagami::checkers::ReallocMisuseChecker>(registry) &&
+             kagami::checkers::BackwardBufferOverflowChecker,
+             kagami::checkers::CompareBeforeAssignChecker, kagami::checkers::DeadErrorCheckChecker,
+             kagami::checkers::DeadCodeChecker, kagami::checkers::DerefAfterNullChecker,
+             kagami::checkers::DivByZeroChecker, kagami::checkers::DoubleFreeChecker,
+             kagami::checkers::ForwardBufferOverflowChecker, kagami::checkers::IntOverflowChecker,
+             kagami::checkers::LeakChecker, kagami::checkers::NullArithChecker,
+             kagami::checkers::NullAssignThenCheckChecker, kagami::checkers::NullForwardChecker,
+             kagami::checkers::NullReturnsChecker, kagami::checkers::OffByOneChecker,
+             kagami::checkers::ResourceLeakChecker, kagami::checkers::SelfAssignmentChecker,
+             kagami::checkers::ShiftProblemChecker, kagami::checkers::TruncatedConversionChecker,
+             kagami::checkers::UninitMemberChecker, kagami::checkers::UninitPtrChecker,
+             kagami::checkers::UninitScalarChecker, kagami::checkers::UseAfterFreeChecker,
+             kagami::checkers::UnusedVariableChecker, kagami::checkers::UnusedFunctionChecker,
+             kagami::checkers::InvalidFreeChecker, kagami::checkers::DeleteMismatchChecker,
+             kagami::checkers::ReallocMisuseChecker,
+             // T-94: control flow and logic.
+             kagami::checkers::TautologicalExprChecker, kagami::checkers::MissingBreakChecker,
+             kagami::checkers::MissingDefaultChecker, kagami::checkers::InfiniteLoopChecker,
+             kagami::checkers::MisleadingBlockChecker, kagami::checkers::OperatorMisuseChecker,
+             kagami::checkers::UnboundedRecursionChecker, kagami::checkers::ReachableAssertChecker,
+             kagami::checkers::RedundantAssignmentChecker, kagami::checkers::LockUsageChecker>(
+             registry) &&
          kagami::checkers::addApiCheckers(registry);
 }
 

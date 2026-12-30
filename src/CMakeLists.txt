@@ -83,6 +83,13 @@ add_library(kagami_core STATIC
   kagami/checkers/unused_function.cpp
   kagami/checkers/unused_variable.cpp
   kagami/checkers/use_after_free.cpp
+  kagami/checkers/flow_util.cpp
+  kagami/checkers/redundant_assignment.cpp
+  kagami/checkers/switch_flow.cpp
+  kagami/checkers/statement_mistakes.cpp
+  kagami/checkers/endless.cpp
+  kagami/checkers/reachable_assert.cpp
+  kagami/checkers/lock_usage.cpp
   kagami/engine/eval.cpp
   kagami/engine/executor.cpp
   kagami/engine/models.cpp

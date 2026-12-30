@@ -81,8 +81,6 @@ const Pair kPairs[] = {
      "void f(char *t) { int d = open(mktemp(t), 0100 | 0200, 0600); use(&d); }\n"},
     {"StrcmpMagnitude", "KGM-API-002", "int f(const char *a) { return strcmp(a, \"x\") == 1; }\n",
      "int f(const char *a) { return strcmp(a, \"x\") > 0; }\n"},
-    {"UnsignedBelowZero", "KGM-LOG-004", "int f(size_t n) { if (n < 0) return 1; return 0; }\n",
-     "int f(size_t n) { if (n == 0) return 1; return 0; }\n"},
     // --- dangerous functions -----------------------------------------------
     {"Gets", "KGM-SEC-001", "char *gets(char *);\nvoid f(char *b) { gets(b); }\n",
      "void f(char *b) { if (!fgets(b, 8, stdin)) b[0] = 0; }\n"},
@@ -256,7 +254,7 @@ const Pair kPairs[] = {
      "char *realpath(const char *, char *);\nvoid f(void) { char b[4096]; use(realpath(\"a\", b)); "
      "}\n"},
     // --- errors and exceptions ------------------------------------------------
-    {"EmptyErrorBranch", "KGM-LOG-012",
+    {"EmptyErrorBranch", "KGM-LOG-016",
      "void f(void) { FILE *s = fopen(\"a\", \"r\"); if (s == NULL) { } use(s); }\n",
      "void f(void) { FILE *s = fopen(\"a\", \"r\"); if (s == NULL) { return; } use(s); }\n"},
     {"BroadCatch", "KGM-CXX-009", "void g();\nvoid f() { try { g(); } catch (...) { use(0); } }\n",
