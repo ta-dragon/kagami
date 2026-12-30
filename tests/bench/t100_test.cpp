@@ -82,6 +82,18 @@ KAGAMI_REVIEW_CASES(
              "int f(){ std::map<int, int> m; m[0] = 0; m[1] = 0; return sink(m); }"},
     Case{"map_of_two_values", "cpp", "DIV_BY_ZERO", false,
          STD "int f(){ std::map<int, int> m; m[0] = 0; m[1] = 5; return 100 / m[1]; }"},
+    // --- a copy of plain data holds what the original held ---
+    Case{"struct_passed_by_value", "cpp", OVER, true,
+         DECLS "namespace n {\nstruct Box { char* s; };\n"
+               "static void sink(Box b){ char d[50]; strcpy(d, b.s); }\n"
+               "void f(){ " FILLED " Box b; b.s = text; sink(b); }\n}"},
+    Case{"struct_copy_keeps_the_old_member", "cpp", OVER, false,
+         DECLS "struct Box { char* s; };\nstatic char small[4];\n"
+               "void f(){ " FILLED " Box b; b.s = small; Box c = b; b.s = text;\n"
+               "  char d[50]; strcpy(d, c.s); }"},
+    Case{"text_after_struct_copy", "cpp", OVER, true,
+         DECLS "struct Box { char* s; };\n"
+               "void f(){ " FILLED " Box b; b.s = text; Box c = b; char d[50]; strcpy(d, text); }"},
     // --- an address kept in a global says nothing new about the text ---
     Case{"text_after_global_store", "cpp", OVER, true,
          DECLS "char* kept;\nstatic void sink(){ char d[50]; strcpy(d, kept); }\n"

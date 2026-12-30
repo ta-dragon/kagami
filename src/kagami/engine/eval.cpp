@@ -1146,6 +1146,15 @@ Outs Engine::evalCall(State st, const ir::Node* n) {
     if (const ir::Node* ctor = bodyOf(n->declId, {}))
       return evalConstruct(std::move(st), n, *ctor);
   }
+  // Copying plain data (`T b = a;`, a struct passed by value) is no call: the
+  // copy holds what the original held.
+  if (n->kids.size() == 1 && n->type && n->type->isPod && isRecordType(n->type) &&
+      !operatorOf(*n)) {
+    const ir::Node* source = strip(n->kids.front());
+    const ir::Type* from = source ? typeOf(source) : nullptr;
+    if (from && isRecordType(from) && Program::recordName(from) == Program::recordName(n->type))
+      return eval(std::move(st), n->kids.front());
+  }
   if (n->kids.empty()) {
     out.push_back({std::move(st), fresh("(call)", n->type)});
     return out;
