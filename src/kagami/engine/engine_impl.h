@@ -213,6 +213,8 @@ class Engine {
               bool accumulates);
   void pointerArith(const State& st, const ir::Node* n, const ir::Node* expr, const Value& pointer);
   void divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d);
+  /// Computed from what a function without a body here returned.
+  bool fromCall(const Value& v, int depth) const;
   /// After a shift the amount is taken to have been in range.
   void shifted(State& st, const ir::Node* left, const Value& amount);
   Conds condition(State st, const ir::Node* n, const ir::Node* stmt);

@@ -223,7 +223,24 @@ Value Engine::convert(State& st, Value v, const ir::Type* type) {
   const Value out = Value::sym(u_.intern("cast" + std::to_string(t->width) +
                                              (t->isSigned ? "s" : "u") + (t->isBool ? "b" : ""),
                                          {v}, *t));
+  // `int id = read_u32();` is negative for half of what can be read.
+  if (t->isSigned && !from->isSigned && from->width == t->width && t->width >= 16 &&
+      !from->isBool && fromCall(v, 0))
+    st.facts[out.id].wraps = true;
   return out;
+}
+
+bool Engine::fromCall(const Value& v, int depth) const {
+  if (!v.isSym() || depth > 4)
+    return false;
+  const SymInfo& info = u_.sym(v.id);
+  if (info.source && info.source->kind == ir::Node::Kind::Call && !info.pointer)
+    return info.op.find("len") == std::string::npos; // a length is not data
+  for (const Value& a : info.args) {
+    if (fromCall(a, depth + 1))
+      return true;
+  }
+  return false;
 }
 
 Value Engine::offsetPointer(State& st, const std::string& op, const Value& pointer,

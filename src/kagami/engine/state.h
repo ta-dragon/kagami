@@ -270,6 +270,9 @@ struct Facts {
   bool assumed = false;
   /// An external predicate was true of it (`if (is_valid(p))`).
   bool vouched = false;
+  /// A signed value converted from an unsigned one that another function read:
+  /// the negative values are as real as the others.
+  bool wraps = false;
   std::optional<midend::IntRange> seen;
 };
 

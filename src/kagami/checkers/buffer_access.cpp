@@ -2,6 +2,7 @@
 
 #include "checkers/buffer_access.h"
 
+#include "checkers/data_bounds.h"
 #include "checkers/path_values.h"
 #include "engine/models.h"
 
@@ -318,8 +319,28 @@ std::optional<BufferFinding> bufferFinding(const Context& context,
   }
 
   auto f = overflow(a, subject);
-  if (!f)
-    return std::nullopt;
+  if (!f) {
+    if (!a.memory.size.hi)
+      return std::nullopt;
+    BufferFinding missing;
+    missing.node = event.node;
+    if (checkedOnlyAbove(context, event.index)) {
+      missing.kind = Kind::Before;
+      missing.cwe = taxonomy(cweOf(a.memory, Side::Before, event.write), event.write);
+      missing.detail = subject + " can be negative: it was converted from an unsigned value "
+                                 "another function read, and only its upper limit is checked";
+    } else if (event.write && writtenUntilTheData(context.function(), n)) {
+      missing.kind = Kind::After;
+      missing.cwe = taxonomy(cweOf(a.memory, Side::After, true), true);
+      missing.detail = subject + " can pass the end (length " +
+                       std::to_string(*a.memory.size.hi / s.size) +
+                       "): the loop only stops when the data it reads says so";
+    } else {
+      return std::nullopt;
+    }
+    missing.value = engine::boundsOf(context, event.index).str();
+    return named(missing);
+  }
   // Say it in elements.
   const Bounds i = engine::boundsOf(context, event.index);
   const bool before = f->kind == Kind::Before;
@@ -894,6 +915,26 @@ std::optional<BufferFinding> bufferFinding(const Context& context, const engine:
       }
     }
     return f;
+  }
+  if (model->op == Transfer::Copy && !model->wide && c.has(model->count)) {
+    const auto target = c.memory(model->dst);
+    const ir::Node* count = c.argument(model->count);
+    if (target && count && settled(context, *count)) {
+      if (const auto why =
+              unguardedLength(context, *event.node, event.args[static_cast<size_t>(model->count)],
+                              *target, c.memory(model->src))) {
+        BufferFinding f;
+        f.kind = Kind::After;
+        f.node = event.node;
+        f.cause = c.argument(model->dst);
+        f.buffer = textOf(f.cause);
+        f.index = f.buffer;
+        f.decls = declsOf(*event.node);
+        f.cwe = taxonomy(cweOf(*target, Side::After, true), true);
+        f.detail = *why;
+        return f;
+      }
+    }
   }
   return sizeArgument(c);
 }

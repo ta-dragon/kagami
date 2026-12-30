@@ -22,7 +22,7 @@ KAGAMI_REVIEW_CASES(T96Masks,
                          "void f(unsigned x){ char b[4]; unsigned a=x&3; if(!a) return;\n"
                          "  unsigned n=(4-a)&3; b[4-n]=0; (void)b; }"},
                     Case{"mask_can_be_zero", "c", "FORWARD_BUFFER_OVERFLOW|OFF_BY_ONE", true,
-                         "void f(unsigned x){ char b[4]; unsigned a=x&3;\n"
+                         "void f(unsigned x){ char b[4]; unsigned a=x&3; if(a) return;\n"
                          "  unsigned n=(4-a)&3; b[4-n]=0; (void)b; }"});
 
 KAGAMI_REVIEW_CASES(T96Counters,
@@ -36,3 +36,71 @@ KAGAMI_REVIEW_CASES(T96Counters,
                          "void f(const char* s){ char b[64]; unsigned long j;\n"
                          "  for(j=0; j<sizeof(b); j++) b[j]=s[j];\n"
                          "  b[j]=0; (void)b; }"});
+
+#define IDS                                                                                        \
+  "extern unsigned bits(int n); static unsigned ue(void){ return bits(3) + bits(5); }\n"           \
+  "struct S { int state; }; struct A { struct S sps[32]; };\n"
+
+KAGAMI_REVIEW_CASES(
+    T96SignedIndex,
+    // An unsigned value read by another function and tested only from above.
+    Case{"checked_only_above", "c", "BACKWARD_BUFFER_OVERFLOW", true,
+         IDS "int f(struct A* a){ int id=ue(); if(id>=32) return -1; return a->sps[id].state; }"},
+    Case{"checked_both_sides", "c", "BACKWARD_BUFFER_OVERFLOW", false,
+         IDS "int f(struct A* a){ int id=ue(); if(id<0||id>=32) return -1;\n"
+             "  return a->sps[id].state; }"},
+    Case{"unsigned_index", "c", "BACKWARD_BUFFER_OVERFLOW", false,
+         IDS "int f(struct A* a){ unsigned id=ue(); if(id>=32) return -1;\n"
+             "  return a->sps[id].state; }"});
+
+#define READ "extern int get(void); extern void use(const char*);\n"
+
+KAGAMI_REVIEW_CASES(
+    T96DataLoop,
+    // Nothing but the data ends the loop.
+    Case{"until_terminator", "c", "FORWARD_BUFFER_OVERFLOW", true,
+         READ "void f(void){ char s[64]; int i=0; while(1){ s[i]=get(); if(!s[i]) break; i++; }\n"
+              "  use(s); }"},
+    Case{"until_newline", "c", "FORWARD_BUFFER_OVERFLOW", true,
+         READ "void f(void){ char s[64]; int c,i=0; while((c=get())!='\\n') s[i++]=c; s[i]=0;\n"
+              "  use(s); }"},
+    Case{"counter_limited", "c", "FORWARD_BUFFER_OVERFLOW", false,
+         READ
+         "void f(void){ char s[64]; int i=0; while(i<63){ s[i]=get(); if(!s[i]) break; i++; }\n"
+         "  s[63]=0; use(s); }"},
+    Case{"limit_inside", "c", "FORWARD_BUFFER_OVERFLOW", false,
+         READ "void f(void){ char s[64]; int c,i=0; while((c=get())!='\\n'){ if(i<63) s[i++]=c; }\n"
+              "  s[i]=0; use(s); }"},
+    Case{
+        "other_counter", "c", "FORWARD_BUFFER_OVERFLOW", false,
+        READ
+        "void f(void){ char s[64]; int i=0, n=60; while(n--){ s[i]=get(); if(!s[i]) break; i++; }\n"
+        "  use(s); }"});
+
+#define COPY                                                                                       \
+  "typedef __SIZE_TYPE__ size_t; extern void* memcpy(void*, const void*, size_t);\n"               \
+  "extern void use(const void*);\n"                                                                \
+  "struct F { char name[16]; unsigned namelen; };\n"
+
+KAGAMI_REVIEW_CASES(
+    T96Lengths,
+    // The data says how long its own field is.
+    Case{"length_from_data", "c", "FORWARD_BUFFER_OVERFLOW", true,
+         COPY "void f(struct F* file, const unsigned char* p){ int len=p[1];\n"
+              "  memcpy(file->name, p+2, len); file->namelen=len; }"},
+    Case{"length_from_data_checked", "c", "FORWARD_BUFFER_OVERFLOW", false,
+         COPY "void f(struct F* file, const unsigned char* p){ int len=p[1]; if(len>16) return;\n"
+              "  memcpy(file->name, p+2, len); file->namelen=len; }"},
+    Case{"length_from_data_checked_against_end", "c", "FORWARD_BUFFER_OVERFLOW", false,
+         COPY "void f(struct F* file, const unsigned char* p, int max){ int len=p[1];\n"
+              "  if(len>max) return; memcpy(file->name, p+2, len); file->namelen=len; }"},
+    // The check is there but the condition lets a path around it.
+    Case{"check_does_not_guard", "c", "FORWARD_BUFFER_OVERFLOW", true,
+         COPY "void f(const unsigned char* p, unsigned n){ unsigned char d[20];\n"
+              "  if(n>=4 || n<=20){ memcpy(d, p, n); use(d); } }"},
+    Case{"check_guards", "c", "FORWARD_BUFFER_OVERFLOW", false,
+         COPY "void f(const unsigned char* p, unsigned n){ unsigned char d[20];\n"
+              "  if(n>=4 && n<=20){ memcpy(d, p, n); use(d); } }"},
+    Case{"parameter_length", "c", "FORWARD_BUFFER_OVERFLOW", false,
+         COPY "void f(const unsigned char* p, unsigned n){ unsigned char d[20];\n"
+              "  memcpy(d, p, n); use(d); }"});
