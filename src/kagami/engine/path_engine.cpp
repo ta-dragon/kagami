@@ -412,6 +412,8 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
       logCondition(before, b.cond, b.branch, outs);
     loop_ = nullptr;
     for (CondOut& c : outs) {
+      if (loop && !c.truth && !before.loops.find(block))
+        unproven(c.state, before);
       // Leaving a loop that was run through: entering it again starts anew.
       if (!c.truth && options_.program) {
         const auto done = [&](unsigned head) {
@@ -449,13 +451,41 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
     follow(f, block, *e, state);
 }
 
+/// A loop that did not run says nothing about its bound: limits known only
+/// from that prune paths but are not evidence (Facts::openLow, openHigh).
+void Engine::unproven(State& after, const State& before) {
+  std::vector<SymId> narrowed;
+  for (const auto& [s, facts] : after.facts) {
+    const Facts* was = before.facts.find(s);
+    if (facts.range && (!was || !was->range || !(*was->range == *facts.range)))
+      narrowed.push_back(s);
+  }
+  for (const SymId s : narrowed) {
+    const Facts* was = before.facts.find(s);
+    Facts& facts = after.facts[s];
+    facts.openLow = facts.openLow || !was || !was->range || was->range->lo != facts.range->lo;
+    facts.openHigh = facts.openHigh || !was || !was->range || was->range->hi != facts.range->hi;
+  }
+}
+
+/// `i < n`: a condition that counts towards a bound.
+bool Engine::counting(const ir::Node* cond) {
+  const ir::Node* c = cond ? strip(cond) : nullptr;
+  if (!c || c->kind != K::Binary || c->kids.size() < 2)
+    return false;
+  if (c->opSpelling == "&&")
+    return counting(c->kids[0]) || counting(c->kids[1]);
+  return isComparisonOp(c->opSpelling) && c->opSpelling != "==";
+}
+
 void Engine::follow(Frame& f, unsigned from, const CfgEdge& e, State state) {
   if (f.shape->backEdges.count({from, e.target})) {
     Loop& loop = state.loops[e.target];
     if (++loop.count >= 2) {
       // With a bound the path decides, the loop runs as it is: the last
       // iteration did not fork, and this function has steps to spare.
-      const bool bounded = f.cfg->blocks[from].cond || f.cfg->blocks[e.target].cond;
+      const bool bounded =
+          counting(f.cfg->blocks[from].cond) || counting(f.cfg->blocks[e.target].cond);
       const bool spare = f.depth > 0 ? inlineSteps_ + options_.limits.calleeSteps / 4 < f.stepLimit
                                      : result_.steps < options_.limits.steps / 4;
       if (options_.program && !loop.widened && bounded && spare && loop.splits == state.splits &&
@@ -718,7 +748,7 @@ class Describer {
     key.put(1 + static_cast<std::uint64_t>(f->nullness));
     key.put((f->range ? 1u : 0u) | (f->zeroAdmitted ? 2u : 0u) | (f->fromDeref ? 4u : 0u) |
             (f->openLow ? 8u : 0u) | (f->openHigh ? 16u : 0u) | (f->assumed ? 32u : 0u) |
-            (f->seen ? 64u : 0u));
+            (f->seen ? 64u : 0u) | (f->vouched ? 128u : 0u));
     if (f->seen) {
       key.put(static_cast<std::uint64_t>(f->seen->lo));
       key.put(static_cast<std::uint64_t>(f->seen->hi));

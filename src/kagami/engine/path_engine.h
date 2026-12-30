@@ -178,6 +178,8 @@ class Context {
   std::optional<midend::IntRange> range(const Value& v) const;
   /// Only what the path established, not the range of the type.
   std::optional<midend::IntRange> knownRange(const Value& v) const;
+  /// In a callee: an external predicate of the caller's was true of `v`.
+  bool vouched(const Value& v) const;
   std::optional<midend::IntType> intType(const Value& v) const;
   /// The variable the expression around `node` computes ("" when none).
   std::string targetName(const ir::Node& node) const;

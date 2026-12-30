@@ -1598,10 +1598,35 @@ Conds Engine::condition(State st, const ir::Node* n, const ir::Node* stmt) {
     const Value v = load(st, p, s);
     return branchValue(std::move(st), v, s, stmt);
   }
-  for (Out& o : eval(std::move(st), n))
-    append(out, branchValue(std::move(o.state), o.value, s ? s : n, stmt));
+  for (Out& o : eval(std::move(st), n)) {
+    Conds tested = branchValue(std::move(o.state), o.value, s ? s : n, stmt);
+    vouch(tested, o.value, s);
+    append(out, std::move(tested));
+  }
   cap(out);
   return out;
+}
+
+/// Where a predicate nothing is known of said yes about a pointer, the pointer
+/// was as it should be.
+void Engine::vouch(Conds& outs, const Value& result, const ir::Node* call) const {
+  if (!call || call->kind != K::Call || !result.isSym())
+    return;
+  const SymInfo& info = u_.sym(result.id);
+  if (info.source != call || findModel(info.op))
+    return;
+  for (const Value& a : info.args) {
+    if (!a.isSym() || !u_.sym(a.id).pointer)
+      continue;
+    const SymId origin = u_.sym(a.id).origin;
+    for (CondOut& c : outs) {
+      if (!c.truth)
+        continue;
+      c.state.facts[a.id].vouched = true;
+      if (origin)
+        c.state.facts[origin].vouched = true;
+    }
+  }
 }
 
 /// `p == MAP_FAILED`: there is no mapping to release.

@@ -348,21 +348,31 @@ bool Context::incomplete() const { return engine_->options_.incomplete; }
 Nullness Context::nullness(const Value& v) const {
   const Nullness n = engine_->nullness(*state_, v);
   const Facts* f = facts(v);
-  return n == Nullness::Null && f && f->assumed ? Nullness::Unknown : n;
+  if (n == Nullness::Null && ((f && f->assumed) || engine_->heard(*state_, v)))
+    return Nullness::Unknown;
+  return n;
 }
 std::optional<midend::IntRange> Context::range(const Value& v) const {
-  if (const Facts* f = facts(v); f && f->assumed) {
-    if (f->seen)
-      return f->seen;
+  const auto entry = engine_->heard(*state_, v);
+  const Facts* f = facts(v);
+  if (entry || (f && f->assumed)) {
+    if (const auto known = knownRange(v))
+      return known;
     const auto type = engine_->intTypeOfValue(v);
     return type ? std::optional<midend::IntRange>(midend::typeRange(*type)) : std::nullopt;
   }
   return engine_->range(*state_, v);
 }
 std::optional<midend::IntRange> Context::knownRange(const Value& v) const {
+  if (const auto entry = engine_->heard(*state_, v))
+    return entry->assumed ? entry->seen : entry->range;
   if (const Facts* f = facts(v); f && f->assumed)
     return f->seen;
   return engine_->knownRange(*state_, v);
+}
+bool Context::vouched(const Value& v) const {
+  const Facts* f = facts(v);
+  return f && f->vouched && engine_->inCallee();
 }
 std::optional<midend::IntType> Context::intType(const Value& v) const {
   return engine_->intTypeOfValue(v);

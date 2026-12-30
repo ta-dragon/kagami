@@ -98,6 +98,7 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
   f.fn = &fn;
   f.shape = &shapeOf(*cfg);
   f.parent = &caller;
+  f.before = &st;
   f.depth = caller.depth + 1;
   f.self = self ? self : u_.region(RegionKind::This, 0, 0);
   f.own = &own_[&fn];
@@ -207,6 +208,31 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
   return std::move(f.returns);
 }
 
+/// A null this call put into memory of the caller's: still null, and known to
+/// be a callee's doing.
+void Engine::markStoredNulls(State& st) {
+  std::vector<RegionId> nulls;
+  for (const auto& [region, v] : st.store) {
+    if (v.kind != Value::Kind::Null)
+      continue;
+    const Value* was = frame_->before->store.find(region);
+    if (!was || was->kind != Value::Kind::Null)
+      nulls.push_back(region);
+  }
+  for (const RegionId region : nulls) {
+    SymInfo info;
+    info.op = frame_->fn->name;
+    info.pointer = true;
+    info.stored = true;
+    const SymId s = u_.newSym(std::move(info));
+    u_.sym(s).origin = s;
+    st.facts[s].nullness = Nullness::Null;
+    const std::uint8_t flags = st.store[region].flags;
+    st.store[region] = Value::sym(s);
+    st.store[region].flags = flags;
+  }
+}
+
 void Engine::settleObjects(State& st, const Value& value, const ir::Node* at) {
   const Frame& f = *frame_;
   // What the caller can still reach: from the returned value and from memory
@@ -257,6 +283,22 @@ void Engine::settleObjects(State& st, const Value& value, const ir::Node* at) {
       st.objects[region].escaped = true; // reported
     }
   }
+}
+
+std::optional<Facts> Engine::heard(const State& st, const Value& v) const {
+  if (!inCallee() || !v.isSym())
+    return std::nullopt;
+  const Frame& f = *frame_;
+  if (v.id >= f.symsBefore && !inputs_.count(v.id))
+    return std::nullopt; // the callee's own value
+  const Facts* now = st.facts.find(v.id);
+  if (!now)
+    return std::nullopt;
+  const Facts was = entryFacts(f, v.id);
+  const bool narrowed = now->range && (!was.range || !(*was.range == *now->range));
+  if (!narrowed && !(now->nullness == Nullness::Null && was.nullness != Nullness::Null))
+    return std::nullopt;
+  return was;
 }
 
 void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
@@ -327,6 +369,7 @@ void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
       refer(v);
   }
   st.store.eraseIf([&](const auto& item) { return owned(item.first); });
+  markStoredNulls(st);
   st.objects.eraseIf([&](const auto& item) { return owned(item.first); });
   for (const RegionId r : referred)
     st.objects[r].dead = true;

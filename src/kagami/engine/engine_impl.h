@@ -86,6 +86,7 @@ struct Frame {
   const ir::Node* fn = nullptr;
   const Shape* shape = nullptr;
   Frame* parent = nullptr;
+  const State* before = nullptr; ///< a callee: the caller's state at the call
   int depth = 0;
   RegionId self = 0;                  ///< the object `this` points to
   const std::set<int>* own = nullptr; ///< automatic variables and parameters
@@ -140,6 +141,8 @@ class Engine {
   void explore(Frame& f, std::vector<State> initial);
   void processBlock(Frame& f, unsigned block, State state);
   void leaveBlock(Frame& f, unsigned block, State state);
+  static void unproven(State& after, const State& before);
+  static bool counting(const ir::Node* cond);
   void follow(Frame& f, unsigned from, const midend::CfgEdge& e, State state);
   void widen(State& st, const std::vector<const ir::Node*>& code);
   /// `live` restricts the variables `own`; other frames' variables are kept.
@@ -167,6 +170,7 @@ class Engine {
                                   const std::vector<Value>& args, const std::vector<Place>& refs,
                                   RegionId self);
   /// A path of the current call returns `value`.
+  void markStoredNulls(State& st);
   void leaveCallee(State st, Value value, const ir::Node* at);
   /// Objects the call allocated: lost in it, or now the caller's.
   void settleObjects(State& st, const Value& value, const ir::Node* at);
@@ -210,6 +214,11 @@ class Engine {
   Outs evalNew(State st, const ir::Node* n);
   Outs evalDelete(State st, const ir::Node* n);
   void readPrinted(State& st, const ir::Node* call, const std::vector<Value>& args);
+  bool inCallee() const { return frame_ && frame_->depth > 0; }
+  /// In a callee: the facts it was entered with, where its own tests of a
+  /// value of the caller's have since narrowed them.
+  std::optional<Facts> heard(const State& st, const Value& v) const;
+  void vouch(Conds& outs, const Value& result, const ir::Node* call) const;
   void noteMapFailed(Conds& outs, bool equal, const ir::Node* n, const Value& a, const Value& b);
   Outs havocExpression(State st, const ir::Node* n);
   /// Every operand in order, forking as needed.

@@ -197,6 +197,33 @@ KAGAMI_REVIEW_CASES(
          "static int work(void){ char *p=__builtin_alloca(8); p[0]=1; return p[0]; }\n"
          "int f(void){ return work(); }"});
 
+// What a report may rest on: not on a value merely read from elsewhere, nor on
+// what only a callee's test said.
+KAGAMI_REVIEW_CASES(
+    T88Proof,
+    Case{"loop_that_did_not_run", "c", "SHIFT_PROBLEM", false,
+         "extern int top;\nint f(void){ int i; for(i=0;i<=top;i++){} return 1 << top; }"},
+    Case{"bound_the_function_tested", "c", "SHIFT_PROBLEM", true,
+         "extern int top;\nint f(void){ if(top<0) return 1 << top; return 0; }"},
+    Case{"index_a_callee_tested", "c", "FORWARD_BUFFER_OVERFLOW|OFF_BY_ONE", false,
+         "static void put(char *p,int n){ if(n==8) p[n]=0; }\n"
+         "void f(int n){ char b[8]; put(b,n); b[0]=0; }"},
+    Case{"index_the_caller_passed", "c", "FORWARD_BUFFER_OVERFLOW|OFF_BY_ONE", true,
+         "static void put(char *p,int n){ p[n]=0; }\nvoid f(void){ char b[8]; put(b,8); }"},
+    Case{"arithmetic_on_a_field_a_callee_cleared", "c", "NULL_ARITH", false,
+         "struct S{char *next; int n;};\nstatic void reset(struct S *s){ s->next=0; }\n"
+         "char *f(struct S *s){ reset(s); if(s->n) return s->next + s->n; return 0; }"},
+    Case{"arithmetic_on_an_own_null", "c", "NULL_ARITH", true,
+         "char *f(int n){ char *p=0; return p + n; }"},
+    Case{"predicate_holds_before_the_callee", "c", "NULL_RETURNS", false,
+         "extern void* malloc(unsigned long long); extern int valid(const char*);\n"
+         "static char first(char *p){ return p[0]; }\n"
+         "int f(void){ char *p=malloc(4); if(valid(p)) return first(p); return 0; }"},
+    Case{"unchecked_result_given_to_a_callee", "c", "NULL_RETURNS", true,
+         "extern void* malloc(unsigned long long);\n"
+         "static char first(char *p){ return p[0]; }\n"
+         "int f(void){ char *p=malloc(4); return first(p); }"});
+
 namespace {
 
 const char* const kShared = "static int read(int *p){\n" // 1

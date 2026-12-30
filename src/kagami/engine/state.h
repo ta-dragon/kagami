@@ -143,6 +143,7 @@ struct SymInfo {
   const ir::Node* source = nullptr;
   SymId origin = 0;
   bool mayBeNull = false; ///< that call may return null
+  bool stored = false;    ///< a null a callee put into the caller's memory
 };
 
 // ---------------------------------------------------------------------------
@@ -231,6 +232,8 @@ struct Facts {
   /// Narrowed by a test inside a callee: prunes paths, but says nothing about
   /// the caller. `seen` is what the caller itself knew of the range.
   bool assumed = false;
+  /// An external predicate was true of it (`if (is_valid(p))`).
+  bool vouched = false;
   std::optional<midend::IntRange> seen;
 };
 
