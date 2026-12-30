@@ -225,6 +225,7 @@ void FormatStringChecker::onCall(engine::Context& context, const engine::CallEve
     r.defect.notes.push_back("the format of " + event.name + "() is the parameter '" + expr->name +
                              "', of unknown origin, and nothing else is printed");
     r.sink = event.node;
+    r.cause = argumentOf(event, at); // the same report as with input seen to arrive
     r.eventKind = "sink";
     r.symbol = expr->name;
     r.decls = {expr->declId};

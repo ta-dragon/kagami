@@ -386,6 +386,9 @@ std::optional<midend::IntRange> Context::knownRange(const Value& v) const {
     return f->seen;
   return engine_->knownRange(*state_, v);
 }
+std::optional<midend::IntRange> Context::testedRange(const Value& v) const {
+  return engine_->knownRange(*state_, v);
+}
 bool Context::vouched(const Value& v) const {
   const Facts* f = facts(v);
   return f && f->vouched && engine_->inCallee();

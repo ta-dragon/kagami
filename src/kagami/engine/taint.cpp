@@ -650,6 +650,14 @@ void Engine::taintWrite(State& st, const Place& p, const Value& v) {
       isPointerValue(v) || v.kind == Value::Kind::Aggregate || isRecordType(p.type)
           ? textTaint(st, v)
           : std::nullopt;
+  // The members of a union are the same bytes: what one holds, all do.
+  if (p.unionMember) {
+    const std::optional<Taint> in = text ? text : valueTaint(st, v);
+    st.taint.text.eraseIf([&](const auto& item) { return u_.within(item.first, target.parent); });
+    if (in)
+      st.taint.text[target.parent] = *in;
+    return;
+  }
   if (target.kind == RegionKind::Element) {
     RegionId array = target.parent;
     while (u_.get(array).kind == RegionKind::Element)

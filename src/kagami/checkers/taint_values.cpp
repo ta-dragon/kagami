@@ -117,6 +117,8 @@ Reach reach(const engine::Context& context, const Value& v, int depth) {
 
   std::optional<Reach> from =
       info.interned && !info.args.empty() ? derived(context, info, depth + 1) : std::nullopt;
+  // A test made inside a callee limits what arrives, as any other does.
+  const std::optional<IntRange> tested = context.testedRange(v);
   Reach out;
   if (from) {
     out = *from;
@@ -128,21 +130,23 @@ Reach reach(const engine::Context& context, const Value& v, int depth) {
       r = midend::meetRange(r, IntRange{true, 0, INT_MAX});
     out = {r.lo, r.hi};
     // Compared with something: without a number for it, no claim.
-    if (taint->has(Taint::kLow) && (!known || known->lo <= r.lo))
+    if (taint->has(Taint::kLow) && (!tested || tested->lo <= r.lo))
       out.lo.reset();
-    if (taint->has(Taint::kHigh) && (!known || known->hi >= r.hi))
+    if (taint->has(Taint::kHigh) && (!tested || tested->hi >= r.hi))
       out.hi.reset();
-    if (lowOpen && known && known->lo > r.lo)
+    if (lowOpen && tested && tested->lo > r.lo)
       out.lo.reset();
-    if (highOpen && known && known->hi < r.hi)
+    if (highOpen && tested && tested->hi < r.hi)
       out.hi.reset();
   }
   // What conditions established about this very value.
+  if (tested) {
+    if (!lowOpen && out.lo && tested->lo > *out.lo)
+      out.lo = tested->lo, out.below = false;
+    if (!highOpen && out.hi && tested->hi < *out.hi)
+      out.hi = tested->hi, out.above = false;
+  }
   if (known) {
-    if (!lowOpen && out.lo && known->lo > *out.lo)
-      out.lo = known->lo, out.below = false;
-    if (!highOpen && out.hi && known->hi < *out.hi)
-      out.hi = known->hi, out.above = false;
     // A number not computed from input: only what the path showed.
     if (!from && !context.taintOf(v)) {
       const auto type = info.type ? midend::typeRange(*info.type) : IntRange{};

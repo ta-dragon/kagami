@@ -653,6 +653,18 @@ TEST(T91Calls, CheckInTheCallee) {
               "void good(void) { char b[64]; if (fgets(b, 64, stdin) && plain(b)) system(b); }\n");
 }
 
+TEST(T91Calls, TheCertainReportOfASinkStays) {
+  // On its own the callee only sees a format of unknown origin.
+  const auto ds = analyzeC("void show(const char *m) { printf(m); }\n"
+                           "void a(void) { char b[64]; if (fgets(b, 64, stdin)) show(b); }\n");
+  ASSERT_EQ(count(ds, "FORMAT_STRING", "show"), 1) << describe(ds);
+  for (const auto& d : ds) {
+    if (d.checker.name == "FORMAT_STRING") {
+      EXPECT_EQ(d.integrity, 3) << describe(ds);
+    }
+  }
+}
+
 TEST(T91Calls, InputKeptInAMember) {
   // C++: without the prelude, whose C declarations are not all C++.
   const auto ds = analyzeSource(R"(
@@ -665,4 +677,22 @@ void b() { Good r{}; r.set("ls"); r.runGood(); }
                                 "cpp");
   EXPECT_GE(count(ds, "COMMAND_INJECTION", "runBad"), 1) << describe(ds);
   EXPECT_EQ(count(ds, "COMMAND_INJECTION", "runGood"), 0) << describe(ds);
+}
+
+TEST(T91Calls, ACalleeGuardsItsOwnArithmetic) {
+  acrossCalls("INTEGER_OVERFLOW",
+              "static void downBad(unsigned n) { printf(\"%u\", n - 1); }\n"
+              "static void downGood(unsigned n) { if (n > 0) { n--; printf(\"%u\", n); } }\n"
+              "void a(void) { downBad((unsigned)rand()); }\n"
+              "void b(void) { downGood((unsigned)(rand() & 1 ? rand() : -rand() - 1)); }\n",
+              "downBad", "downGood");
+}
+
+TEST(T91Propagation, ThroughAUnion) {
+  both("INTEGER_OVERFLOW",
+       "union two { int first; int second; };\n"
+       "void bad(void) { union two u; u.first = atoi(getenv(\"N\")); printf(\"%d\", u.second + 1); "
+       "}\n"
+       "void good(void) { union two u; u.first = atoi(getenv(\"N\")); u.first = 4; "
+       "printf(\"%d\", u.second + 1); }\n");
 }

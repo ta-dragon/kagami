@@ -205,8 +205,8 @@ void finishLocations(const ir::TranslationUnit& tu, const DriverOptions& options
 
 /// The path checkers' reports of a unit. A function is explored on its own and
 /// from every call of it, so one defect can be found several times: it is one
-/// report per sink and cause, the one of the function's own exploration if
-/// there is one.
+/// report per sink and cause: the most certain one, then the one of the
+/// function's own exploration.
 class Reports {
  public:
   explicit Reports(size_t checkers) : found_(checkers), index_(checkers) {}
@@ -226,7 +226,12 @@ class Reports {
           continue;
         }
         Found& old = found_[c][it->second];
-        if (next.own != old.own ? next.own : next.defect.events.size() < old.defect.events.size())
+        const bool better =
+            next.defect.integrity != old.defect.integrity
+                ? next.defect.integrity > old.defect.integrity // input seen to arrive
+            : next.own != old.own ? next.own
+                                  : next.defect.events.size() < old.defect.events.size();
+        if (better)
           old = std::move(next);
       }
     }
