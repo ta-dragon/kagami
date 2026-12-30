@@ -128,6 +128,20 @@ KAGAMI_REVIEW_CASES(
          "void use(int); void f(){ int *p = new int; use(*p); delete p; }"},
     Case{"new_number_given_a_value", "cpp", UNINIT, false,
          "void use(int); void f(){ int *p = new int(3); use(*p); delete p; }"},
+    // --- the address of an element of a freed block ---
+    Case{"element_of_freed_block", "c", "USE_AFTER_FREE", true,
+         "void *malloc(unsigned long long); void free(void *); void look(const int *);\n"
+         "void f(void){ int *p = malloc(40); if (!p) return; p[0] = 1; free(p); look(&p[0]); }"},
+    Case{"element_before_the_free", "c", "USE_AFTER_FREE", false,
+         "void *malloc(unsigned long long); void free(void *); void look(const int *);\n"
+         "void f(void){ int *p = malloc(40); if (!p) return; p[0] = 1; look(&p[0]); free(p); }"},
+    // --- the wide-character openers are openers ---
+    Case{"wide_open_unchecked", "c", NUL, true,
+         "typedef struct F F; F *_wfopen(const int *, const int *); int fclose(F *);\n"
+         "void f(void){ F *s = _wfopen(0, 0); fclose(s); }"},
+    Case{"wide_open_checked", "c", "NULL_RETURNS|FORWARD_NULL|RESOURCE_LEAK", false,
+         "typedef struct F F; F *_wfopen(const int *, const int *); int fclose(F *);\n"
+         "void f(void){ F *s = _wfopen(0, 0); if (s) fclose(s); }"},
     // --- results that carry the failure ---
     Case{"wide_character_put_compared_with_zero", "c", "WRONG_RETURN_CHECK", true,
          "unsigned short putwc(unsigned short, void *); extern void *out; void use(int);\n"

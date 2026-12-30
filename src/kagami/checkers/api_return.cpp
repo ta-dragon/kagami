@@ -136,9 +136,10 @@ enum class Returns {
 const std::map<std::string, Returns>& returnsTable() {
   static const std::map<std::string, Returns> table = [] {
     std::map<std::string, Returns> t;
-    for (const char* n : {"fgets", "fgetws", "gets", "fopen", "freopen", "fdopen", "popen",
-                          "tmpfile", "opendir", "malloc", "calloc", "realloc", "strdup", "getenv",
-                          "strchr", "strrchr", "strstr", "wcschr", "wcsstr"})
+    for (const char* n :
+         {"fgets",  "fgetws", "gets",    "fopen",   "_wfopen", "freopen", "_wfreopen",
+          "fdopen", "popen",  "tmpfile", "opendir", "malloc",  "calloc",  "realloc",
+          "strdup", "getenv", "strchr",  "strrchr", "strstr",  "wcschr",  "wcsstr"})
       t[n] = Returns::Pointer;
     for (const char* n : {"puts", "fputs", "fputws", "_putws"})
       t[n] = Returns::TextOrEof;

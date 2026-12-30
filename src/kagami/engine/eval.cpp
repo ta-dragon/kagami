@@ -1502,7 +1502,7 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
     }
     if (model->allocates != Family::None) {
       // fdopen takes the descriptor over.
-      if (name == "fdopen" && !args.empty())
+      if ((name == "fdopen" || name == "_wfdopen") && !args.empty())
         escape(st, args[0]);
       // mmap and alloca do not return null.
       const Value v =
@@ -1589,10 +1589,11 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
   // A `const T*` parameter is there to be read.
   for (size_t i = 0; i < args.size() && i + 1 < call->kids.size(); ++i) {
     const ir::Type* t = param(i);
-    if (!args[i].isSym() || !isConstTarget(t) || !t->pointee ||
-        t->pointee->canonicalKind == ir::Type::Kind::Void)
+    if ((!args[i].isSym() && args[i].kind != Value::Kind::Addr) || !isConstTarget(t) ||
+        !t->pointee || t->pointee->canonicalKind == ir::Type::Kind::Void)
       continue;
-    const Object* o = st.objects.find(targetOf(args[i]));
+    // `&p[0]` reads the freed block as much as `p` does.
+    const Object* o = st.objects.find(u_.rootOf(targetOf(args[i])));
     if (o && o->status == Object::Status::Freed)
       deref(st, args[i], call, argExpr(i), true);
   }

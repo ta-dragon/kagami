@@ -48,8 +48,12 @@ def _needs_windows(path):
     return False
 
 
+# Header names as Windows sources spell them, where MinGW spells them otherwise.
+WINDOWS_SPELLINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wincase")
+
+
 def _windows_args(root, cxx):
-    args = ["--target=x86_64-w64-mingw32", "-isystem", MINGW]
+    args = ["--target=x86_64-w64-mingw32", "-isystem", MINGW, "-isystem", WINDOWS_SPELLINGS]
     versions = os.path.join(root, MINGW_CXX)
     if cxx and os.path.isdir(versions):
         std = f"{MINGW_CXX}/{sorted(os.listdir(versions))[-1]}/include/c++"
@@ -79,11 +83,15 @@ def _juliet_case(root, name):
     stem = re.sub(r"(_\d\d)([a-e]|_bad|_good\w*|_base)?\.\w+$", r"\1", os.path.basename(sources[0]))
     pre = f"x/{name}/"
     args = ["-I", pre + "src/testcasesupport", "-DINCLUDEMAIN"]
-    # The wide-character cases of these groups pass wide strings to functions
-    # that take them on Windows only (exec, open, LoadLibrary).
-    wide = "wchar_t" in stem and group.split("_")[0] in ("CWE23", "CWE36", "CWE78", "CWE114",
-                                                         "CWE426", "CWE427")
-    if wide or any(_needs_windows(os.path.join(root, pre + s)) for s in sources):
+    # A case for Windows, which a build for Windows would compile: the suite
+    # marks them "w32". The wide-character ones below do not compile for Linux
+    # either (exec, open, LoadLibrary, getenv and snprintf of wide strings).
+    wide = "wchar_t" in stem and (
+        group.split("_")[0] in ("CWE23", "CWE36", "CWE78", "CWE114", "CWE426", "CWE427")
+        or "environment" in stem or "snprintf" in stem)
+    headers = [u for u in files if u.startswith("src/testcases/") and u.endswith(".h")]
+    if wide or "w32" in stem or any(_needs_windows(os.path.join(root, pre + s))
+                                    for s in sources + headers):
         args += _windows_args(root, sources[0].endswith(".cpp"))
     return {"id": f"{stem}#{name.split('-')[0]}", "group": group.split("_")[0], "cwes": cwes,
             "bad": True, "files": [pre + s for s in sources], "dirs": [f"x/{name}"],
