@@ -745,6 +745,17 @@ void Engine::collect(State& st, const std::set<int>* live, const std::set<int>* 
                        [&](const Value& a) { return !a.isSym() || self(self, a.id, depth + 1); });
   };
   st.facts.eraseIf([&](const auto& item) { return !observable(observable, item.first, 0); });
+  st.taint.values.eraseIf([&](const auto& item) { return !observable(observable, item.first, 0); });
+  st.taint.text.eraseIf([&](const auto& item) {
+    if (!item.first)
+      return false;
+    const RegionId root = u_.rootOf(item.first);
+    const Region& r = u_.get(root);
+    if (r.kind == RegionKind::Local) // a callee keeps what is known of the caller's
+      return live && own->count(r.key) && !live->count(r.key) && !roots.count(root) &&
+             !st.escaped(root);
+    return r.kind == RegionKind::Pointee && !roots.count(root);
+  });
   std::erase_if(st.relations, [&](const Relation& r) {
     return (r.a.isSym() && !observable(observable, r.a.id, 0)) ||
            (r.b.isSym() && !observable(observable, r.b.id, 0));
@@ -836,6 +847,14 @@ class Describer {
       key.put(static_cast<std::uint64_t>(x));
   }
 
+  void taint(const Taint& t) {
+    key.put(t.flags + 1u);
+    key.put(t.maxLength);
+    key.put(static_cast<std::uint64_t>(t.source ? t.source->id : 0) + 1);
+    region(t.from);
+    key.put(t.alias ? numbers.of(t.alias) + 1 : 0);
+  }
+
   void object(const Object& o) {
     key.put(static_cast<std::uint64_t>(o.status) * 2 + (o.escaped ? 1 : 0));
     if (o.size) {
@@ -873,6 +892,12 @@ std::string Engine::fingerprint(const State& st) const {
     const SymId s = d.numbers.order[i];
     const SymInfo& info = u_.sym(s);
     d.facts(s);
+    if (const Taint* t = st.taint.values.find(s))
+      d.taint(*t);
+    if (info.region) {
+      if (const Taint* t = st.taint.text.find(info.region))
+        d.taint(*t);
+    }
     d.key.put(info.mayBeNull ? static_cast<std::uint64_t>(info.source->id) + 1 : 0);
     d.key.put(info.origin && info.origin != s ? 1 + d.numbers.of(info.origin) : 0);
     d.key.put(info.args.size());
@@ -915,6 +940,22 @@ std::string Engine::fingerprint(const State& st) const {
   for (const auto& [node, old] : st.lost) {
     d.key.put(static_cast<std::uint64_t>(node->id));
     d.region(old);
+  }
+  d.key.bytes += '|';
+  for (const auto& [r, t] : st.taint.text) {
+    if (r && u_.get(u_.rootOf(r)).kind == RegionKind::Pointee)
+      continue; // described with the symbol that names it
+    d.key.put(r);
+    d.taint(t);
+  }
+  for (const auto& [s, t] : st.taint.values) {
+    if (d.numbers.index.count(s))
+      continue;
+    const SymInfo& info = u_.sym(s);
+    d.key.bytes += info.op;
+    for (const Value& a : info.args)
+      d.value(a);
+    d.taint(t);
   }
   d.key.bytes += '|';
   for (const Relation& r : st.relations) {
@@ -1175,7 +1216,9 @@ RunResult Engine::run() {
   f.own = &own_[&fn_];
   f.stepLimit = options_.limits.inlineSteps;
   frame_ = &f;
-  explore(f, {State{}});
+  State entry;
+  taintEntry(entry);
+  explore(f, {std::move(entry)});
   inCondition_ = true;
   finishConditions();
   inCondition_ = false;

@@ -40,6 +40,7 @@
 #include "checkers/shift_problem.h"
 #include "checkers/statement_mistakes.h"
 #include "checkers/switch_flow.h"
+#include "checkers/taint_checkers.h"
 #include "checkers/truncated_conversion.h"
 #include "checkers/uninit_member.h"
 #include "checkers/uninit_ptr.h"
@@ -477,6 +478,13 @@ bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
              kagami::checkers::MisleadingBlockChecker, kagami::checkers::OperatorMisuseChecker,
              kagami::checkers::UnboundedRecursionChecker, kagami::checkers::ReachableAssertChecker,
              kagami::checkers::RedundantAssignmentChecker, kagami::checkers::LockUsageChecker,
+             // T-91: taint.
+             kagami::checkers::FormatStringChecker, kagami::checkers::CommandInjectionChecker,
+             kagami::checkers::PathTraversalChecker, kagami::checkers::SqlInjectionChecker,
+             kagami::checkers::LdapInjectionChecker, kagami::checkers::LibraryPathChecker,
+             kagami::checkers::ConfigControlChecker, kagami::checkers::UntrustedCopyChecker,
+             kagami::checkers::AllocationSizeChecker, kagami::checkers::UnboundedWorkChecker,
+             kagami::checkers::SignExtensionChecker,
              // T-90: buffer sizes and string lengths.
              kagami::checkers::BufferSizeMismatchChecker,
              kagami::checkers::MissingNulTerminationChecker, kagami::checkers::StrFuncMisuseChecker,

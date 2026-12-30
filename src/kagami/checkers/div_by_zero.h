@@ -4,7 +4,9 @@
 //
 // An integer division where the path shows that the divisor can be zero: it
 // is zero, or a check on the path admits zero. An unconstrained value is not
-// evidence.
+// evidence — unless it is data from outside the program or rand(), which may
+// be zero until a condition says otherwise; then a floating-point divisor
+// counts too.
 
 #pragma once
 

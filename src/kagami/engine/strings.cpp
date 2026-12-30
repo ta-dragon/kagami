@@ -362,6 +362,7 @@ Value Engine::stringLength(State& st, const ir::Node* call, const ir::Node* argu
   SymInfo& info = u_.sym(out.id);
   info.source = call;
   info.origin = out.id;
+  info.args = {pointer}; // what was measured
   const long long lo = std::max(0LL, chars.lo.value_or(0));
   if (info.type && (lo > 0 || chars.hi)) {
     const midend::IntRange type = midend::typeRange(*info.type);

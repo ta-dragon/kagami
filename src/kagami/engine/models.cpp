@@ -176,10 +176,11 @@ std::map<std::string, TransferModel> buildTransfers() {
   add({"memcmp"}, {T::Compare, 0, 1, 2});
   add({"wmemcmp"}, {T::Compare, 0, 1, 2, -1, true});
   add({"strcpy", "stpcpy", "__builtin_strcpy", "lstrcpyA"}, {T::StrCopy, 0, 1});
-  add({"wcscpy"}, {T::StrCopy, 0, 1, -1, -1, true});
+  add({"wcscpy", "lstrcpyW"}, {T::StrCopy, 0, 1, -1, -1, true});
   add({"strncpy", "stpncpy", "__builtin_strncpy"}, {T::StrNCopy, 0, 1, 2});
   add({"wcsncpy"}, {T::StrNCopy, 0, 1, 2, -1, true});
   add({"strcat", "__builtin_strcat", "lstrcatA"}, {T::StrCat, 0, 1});
+  add({"lstrcatW"}, {T::StrCat, 0, 1, -1, -1, true});
   add({"wcscat"}, {T::StrCat, 0, 1, -1, -1, true});
   add({"strncat"}, {T::StrNCat, 0, 1, 2});
   add({"wcsncat"}, {T::StrNCat, 0, 1, 2, -1, true});

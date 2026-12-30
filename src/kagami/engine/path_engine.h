@@ -88,6 +88,14 @@ struct DivideEvent {
   Value divisor;
   std::string name;
   std::vector<int> decls;
+  bool floating = false; ///< floating-point division: no trap, an infinity
+};
+
+/// `new T[n]`, or a variable length array.
+struct SizeEvent {
+  const ir::Node* node = nullptr; ///< the expression or declaration
+  const ir::Node* expr = nullptr; ///< the size expression
+  Value size;
 };
 
 struct UninitEvent {
@@ -116,12 +124,16 @@ struct IndexEvent {
   bool write = false; ///< the access stores
 };
 
-/// Call of a named function, before its effects.
+/// Call of a named function, before its effects. A member function is named
+/// ".open", a constructor "new:<type>"; neither matches a C function.
 struct CallEvent {
   const ir::Node* node = nullptr;
   std::string name;
   std::vector<Value> args;
 };
+
+/// Arguments of a scanf-family call that take a text of any length ("%s").
+std::vector<size_t> unboundedTextOutputs(const CallEvent& event);
 
 /// `+`, `-`, `++`, `--` on a pointer by a non-zero amount, or the address of a
 /// member or element of one (`&p->m`, `&p[i]`).
@@ -181,6 +193,8 @@ class Context {
   std::optional<midend::IntRange> range(const Value& v) const;
   /// Only what the path established, not the range of the type.
   std::optional<midend::IntRange> knownRange(const Value& v) const;
+  /// The same with what a callee's own tests showed: only for dropping a claim.
+  std::optional<midend::IntRange> testedRange(const Value& v) const;
   /// In a callee: an external predicate of the caller's was true of `v`.
   bool vouched(const Value& v) const;
   std::optional<midend::IntType> intType(const Value& v) const;
@@ -188,6 +202,10 @@ class Context {
   std::string targetName(const ir::Node& node) const;
   const Facts* facts(const Value& v) const;
   const Object* objectAt(RegionId region) const;
+  /// The number itself came from outside the program or from rand().
+  std::optional<Taint> taintOf(const Value& v) const;
+  /// The memory `pointer` leads to holds data from outside the program.
+  std::optional<Taint> textTaint(const Value& pointer) const;
   /// "heap1", "res1": stable per allocation site.
   std::string token(RegionId region) const;
 
@@ -201,6 +219,7 @@ class Context {
     RegionId region = 0;                       ///< object the trace is about
     std::vector<int> decls;                    ///< variables the trace is about
     std::vector<analysis::DefectEvent> before; ///< events the path does not record
+    const ir::Node* origin = nullptr;          ///< where the tainted data entered
   };
   void report(Report r);
 
@@ -228,6 +247,7 @@ class Hooks {
   virtual void onCondition(Context&, const ConditionSummary&) {}
   virtual void onPointerArith(Context&, const PointerArithEvent&) {}
   virtual void onReturn(Context&, const ReturnEvent&) {}
+  virtual void onSize(Context&, const SizeEvent&) {}
 };
 
 struct RunOptions {

@@ -21,7 +21,7 @@ using NodeSet = std::unordered_set<const ir::Node*>;
 
 /// One step recorded on a path; the chain is a tree in an arena.
 struct PathEvent {
-  enum class Kind { Assign, Alloc, Branch, Free, Escape, Havoc, Decl, Call, Return };
+  enum class Kind { Assign, Alloc, Branch, Free, Escape, Havoc, Decl, Source, Flow, Call, Return };
   Kind kind = Kind::Assign;
   const ir::Node* node = nullptr; ///< where it happened
   const ir::Node* stmt = nullptr; ///< Branch: the controlling statement; Return: the call
@@ -63,6 +63,19 @@ using Places = std::vector<PlaceOut>;
 using Conds = std::vector<CondOut>;
 
 enum class CmpOp { Eq = 0, Lt = 1, Le = 2 };
+
+/// What a call does to taint, worked out from the state before it (taint.cpp).
+struct TaintStep {
+  enum class Op { Set, Add, Clear, Remember, Result, ResultText };
+  Op op = Op::Set;
+  Value to; ///< the pointer whose memory changes
+  Taint taint;
+  std::vector<int> toDecls, fromDecls; ///< for the trace
+};
+struct TaintPlan {
+  const ir::Node* call = nullptr;
+  std::vector<TaintStep> steps;
+};
 
 /// What the whole exploration saw of one `if` condition.
 struct ConditionLog {
@@ -113,10 +126,15 @@ struct Frame {
   std::vector<std::string> returnKeys; ///< parallel to returns
 };
 
+/// Does `callee` name a function? libclang gives builtins a type of their own;
+/// those with a model (glibc's alloca is one) count too.
+bool isFunctionName(const ir::Node* callee);
 /// True for Binary spellings that assign.
 bool isAssignOp(const std::string& op);
 bool isComparisonOp(const std::string& op);
 const ir::Node* strip(const ir::Node* n);
+/// `*__ctype_b_loc()`, what glibc's isalnum and friends index.
+bool isClassTable(const ir::Node* n);
 /// `++x` / `--x`, as opposed to `x++` / `x--`.
 bool isPrefix(const ir::Node& unary);
 std::string exprText(const ir::Node* n);
@@ -216,7 +234,14 @@ class Engine {
   /// `target`: the body the call runs, when known; `self`: its object.
   Outs applyCall(State st, const ir::Node* call, const ir::Node* callee, std::vector<Value> args,
                  const std::vector<Place>& refs, const ir::Node* target, RegionId self);
+  /// The model of the library function a call means, if it means one.
+  const FunctionModel* modelOf(const ir::Node* call, const ir::Node* callee,
+                               const std::vector<Value>& args, const ir::Node* target) const;
+  /// The effects of a call that is not followed, apart from taint.
+  Outs applyEffects(State st, const ir::Node* call, const ir::Node* callee, std::vector<Value> args,
+                    const std::vector<Place>& refs, const ir::Node* target);
   Outs evalNew(State st, const ir::Node* n);
+  Outs classTest(State st, const ir::Node* n);
   Outs evalDelete(State st, const ir::Node* n);
   void readPrinted(State& st, const ir::Node* call, const std::vector<Value>& args);
   bool inCallee() const { return frame_ && frame_->depth > 0; }
@@ -290,6 +315,37 @@ class Engine {
   void forgetRegionReferences(State& st, RegionId region);
   void noteExtent(RegionId array, const ir::Type* type);
   void noteSize(State& st, const Value& block, const Value& count, const Value& element);
+
+  // --- taint (taint.cpp) ----------------------------------------------------
+  std::optional<Taint> valueTaint(const State& st, const Value& v, int depth = 0) const;
+  const Taint* regionTaint(const State& st, RegionId region) const;
+  std::optional<Taint> textTaint(const State& st, const Value& pointer, int depth = 0) const;
+  RegionId textRegion(const Value& pointer);
+  std::uint32_t capacityOf(const Value& pointer);
+  void taintText(State& st, const Value& pointer, const Taint& taint);
+  void untaintText(State& st, const Value& pointer);
+  void checkedPlace(State& st, RegionId region, std::uint16_t flags);
+  void markText(State& st, const Value& pointer, std::uint16_t flags);
+  void markValue(State& st, const Value& v, std::uint16_t flags, int depth);
+  void taintEntry(State& st);
+  void taintRead(State& st, RegionId region, const Value& v, const ir::Type* type);
+  void taintWrite(State& st, const Place& p, const Value& v);
+  void taintInit(State& st, RegionId region, const Value& v);
+  void taintZero(State& st, const Value& v, const ir::Node* n);
+  void taintBuilt(State& st, const Value& object, const std::vector<Value>& parts);
+  /// What is known of the members of a record, by their way down from it.
+  std::vector<std::pair<std::vector<RegionId>, Taint>> memberTaint(const State& st,
+                                                                   RegionId record) const;
+  void checkedText(State& st, const Value& x, const Value& other, bool equal);
+  Value divisorOfConstant(Value v) const;
+  void taintChecked(State& st, CmpOp op, const Value& a, const Value& b, bool truth);
+  /// `self`: the object of a member function call, when known.
+  TaintPlan taintBefore(const State& st, const ir::Node* call, const ir::Node* callee,
+                        const std::string& name, const std::vector<Value>& args, RegionId self);
+  void taintAfter(State& st, const TaintPlan& plan, const Value& result);
+  void taintOperator(State& st, const ir::Node* n, const std::string& name,
+                     const std::vector<const ir::Node*>& operands, const std::vector<Value>& values,
+                     const Value& result);
 
   /// `pointer op amount`, where `step` is the size of what it points to.
   Value offsetPointer(State& st, const std::string& op, const Value& pointer, const Value& amount,
