@@ -8,6 +8,8 @@
 
 #include "analysis/anchor.h"
 
+#include <algorithm>
+
 namespace kagami::engine {
 
 using K = ir::Node::Kind;
@@ -380,11 +382,25 @@ std::optional<midend::IntRange> Context::range(const Value& v) const {
   return engine_->range(*state_, v);
 }
 std::optional<midend::IntRange> Context::knownRange(const Value& v) const {
+  std::optional<midend::IntRange> seen;
   if (const auto entry = engine_->heard(*state_, v))
-    return entry->assumed ? entry->seen : entry->range;
-  if (const Facts* f = facts(v); f && f->assumed)
-    return f->seen;
-  return engine_->knownRange(*state_, v);
+    seen = entry->assumed ? entry->seen : entry->range;
+  else if (const Facts* f = facts(v); f && f->assumed)
+    seen = f->seen;
+  else
+    return engine_->knownRange(*state_, v);
+  // A test is no evidence, but the value stays inside what it lets through:
+  // `if (i < 4) v[i]` in a callee called with an `i` up to 255.
+  const auto now = engine_->knownRange(*state_, v);
+  const auto type = engine_->intTypeOfValue(v);
+  if (seen && now && type) {
+    const auto all = midend::typeRange(*type);
+    if (seen->lo != all.lo)
+      seen->lo = std::max(seen->lo, now->lo);
+    if (seen->hi != all.hi)
+      seen->hi = std::min(seen->hi, now->hi);
+  }
+  return seen;
 }
 std::optional<midend::IntRange> Context::testedRange(const Value& v) const {
   return engine_->knownRange(*state_, v);
