@@ -384,6 +384,27 @@ TEST(T91Sink, PositionsFromScansAreNotInput) {
        "{ sscanf(in, \" %n%*s%n\", &a, &b); in[b] = 0; in[a] = 0; } }\n");
 }
 
+TEST(T91Sink, BlocksSizedFromTheLength) {
+  both("UNTRUSTED_COPY",
+       "void *xmalloc(size_t);\n"
+       "void bad(void) { int n; if (scanf(\"%d\", &n) != 1) return; char *p = xmalloc(16); "
+       "memcpy(p, p + 16, n); }\n"
+       "void good(void) { int n; if (scanf(\"%d\", &n) != 1) return; char *p = xmalloc(n * 12); "
+       "memset(p, 0, n * 12); }\n");
+}
+
+// A member checked keeps its check when it has to be read again.
+TEST(T91Sink, ChecksOnMembersOfARecordFromInput) {
+  both("UNTRUSTED_LOOP_BOUND",
+       "struct H { int depth, len; }; void swab(int *);\n"
+       "void bad(char *out, int s) { struct H h; if (fread(&h, 1, sizeof h, stdin) != sizeof h) "
+       "return; if (s) swab(&h.len); if (h.depth > 100) return; "
+       "for (int i = 0; i < h.len; i++) { *out++ = 0; swab((int *)out); } }\n"
+       "void good(char *out, int s) { struct H h; if (fread(&h, 1, sizeof h, stdin) != sizeof h) "
+       "return; if (s) swab(&h.len); if (h.len <= 0 || h.len > 100) return; "
+       "for (int i = 0; i < h.len; i++) { *out++ = 0; swab((int *)out); } }\n");
+}
+
 TEST(T91Sink, AllocationsLoopsAndWaits) {
   // A check stays when unknown code in the loop makes the variable be re-read.
   both("UNTRUSTED_LOOP_BOUND",

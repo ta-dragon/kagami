@@ -255,6 +255,7 @@ class Engine {
   std::uint32_t capacityOf(const Value& pointer);
   void taintText(State& st, const Value& pointer, const Taint& taint);
   void untaintText(State& st, const Value& pointer);
+  void checkedPlace(State& st, RegionId region, std::uint16_t flags);
   void markText(State& st, const Value& pointer, std::uint16_t flags);
   void markValue(State& st, const Value& v, std::uint16_t flags, int depth);
   void taintEntry(State& st);

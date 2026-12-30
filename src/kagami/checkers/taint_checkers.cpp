@@ -120,6 +120,35 @@ std::optional<long long> room(const engine::Context& context, const Value& point
   return (*m->size.hi - *m->offset.lo) / element;
 }
 
+/// The block was made by a call given what the length is computed from
+/// (`p = wrapper(n * 12)`): nothing says it is shorter than the length.
+bool sizedFrom(const engine::Context& context, const Value& pointer, const ir::Node& length) {
+  const ir::Node* made = nullptr;
+  if (const auto m = engine::memoryAt(context, pointer, 1))
+    made = m->allocation;
+  if (!made) {
+    engine::SymId sym = pointer.isSym() ? pointer.id : 0;
+    if (pointer.kind == Value::Kind::Addr) {
+      const engine::Region region = context.universe().get(pointer.id);
+      if (region.kind == engine::RegionKind::Pointee)
+        sym = static_cast<engine::SymId>(region.key);
+    }
+    if (sym)
+      made = context.universe().sym(sym).source;
+  }
+  if (!made || made->kind != K::Call)
+    return false;
+  std::vector<int> size;
+  for (size_t i = 1; i < made->kids.size(); ++i) {
+    const std::vector<int> decls = declsOf(*made->kids[i]);
+    size.insert(size.end(), decls.begin(), decls.end());
+  }
+  const std::vector<int> read = declsOf(length);
+  return !read.empty() && std::all_of(read.begin(), read.end(), [&](int d) {
+    return std::find(size.begin(), size.end(), d) != size.end();
+  });
+}
+
 long long pointeeSize(const ir::Node* expr) {
   while (expr && expr->kind == K::Cast && !expr->kids.empty())
     expr = expr->kids.back();
@@ -473,6 +502,12 @@ void UntrustedCopyChecker::onCall(engine::Context& context, const engine::CallEv
           smallest = n;
       }
       over = smallest ? *r.hi > *smallest : *r.hi > kSmall;
+      const ir::Node* length = argumentOf(event, at);
+      for (const int p : {t.to, t.from}) {
+        if (over && !smallest && p >= 0 && static_cast<size_t>(p) < args && length &&
+            sizedFrom(context, event.args[p], *length))
+          over = false;
+      }
       if (!over)
         continue;
       analysis::Defect d = defect(787);

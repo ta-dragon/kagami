@@ -549,13 +549,17 @@ RegionId Engine::textRegion(const Value& v) {
 }
 
 void Engine::taintText(State& st, const Value& v, const Taint& taint) {
-  if (const RegionId r = textRegion(v))
+  if (const RegionId r = textRegion(v)) {
+    // What was known of its members is about the old contents.
+    st.taint.text.eraseIf([&](const auto& item) { return u_.within(item.first, r); });
     st.taint.text[r] = taint;
-  else if (v.isSym() && !u_.sym(v.id).pointer)
+  } else if (v.isSym() && !u_.sym(v.id).pointer)
     st.taint.values[v.id] = taint;
 }
 
 void Engine::untaintText(State& st, const Value& v) {
+  if (const RegionId r = textRegion(v))
+    st.taint.text.eraseIf([&](const auto& item) { return u_.within(item.first, r); });
   for (RegionId r = textRegion(v); r; r = u_.get(r).parent)
     st.taint.text.erase(r);
   if (v.isSym())
@@ -855,13 +859,26 @@ void Engine::taintChecked(State& st, CmpOp op, const Value& a, const Value& b, b
     // escaped one be read again, which must not undo the check.
     if (x.isSym() && !st.taint.text.empty()) {
       for (const auto& [region, value] : st.store) {
-        if (value.isSym() && value.id == x.id) {
-          if (Taint* t = st.taint.text.find(region))
-            t->flags |= flags & Taint::kChecks;
-        }
+        if (value.isSym() && value.id == x.id)
+          checkedPlace(st, region, flags);
       }
     }
     checkedText(st, x, other, op == CmpOp::Eq && truth);
+  }
+}
+
+/// A member of a record read as a whole gets a note of its own: what was
+/// shown of it says nothing about the other members.
+void Engine::checkedPlace(State& st, RegionId region, std::uint16_t flags) {
+  for (RegionId r = region; r; r = u_.get(r).parent) {
+    if (const Taint* t = st.taint.text.find(r)) {
+      if (r != region && u_.get(region).kind != RegionKind::Field)
+        return;
+      Taint own = *t;
+      own.flags |= flags & Taint::kChecks;
+      st.taint.text[region] = own;
+      return;
+    }
   }
 }
 
