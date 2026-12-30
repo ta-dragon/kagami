@@ -43,6 +43,13 @@ const ir::Node* Engine::bodyOf(int declId, const std::string& name) const {
   return nullptr;
 }
 
+bool Engine::boundArray(int declId) const {
+  if (!inCallee())
+    return false;
+  const auto it = decls_.find(declId);
+  return it != decls_.end() && it->second->kind == K::ParmVar && isArrayType(it->second->type);
+}
+
 /// The value of a global that nothing changes.
 Value Engine::constantValue(const State& st, const ir::Node& var) {
   const ir::Node* init = var.kids.empty() ? nullptr : var.kids.back();

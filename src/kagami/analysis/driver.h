@@ -27,8 +27,13 @@
 #include "ir/ir.h"
 
 #include <cstddef>
+#include <set>
 #include <string>
 #include <vector>
+
+namespace kagami::engine {
+class LinkIndex;
+} // namespace kagami::engine
 
 namespace kagami::analysis {
 
@@ -50,7 +55,15 @@ struct DriverOptions {
   std::string projectRoot;
   /// T-81: also analyze (and report in) system headers.
   bool systemHeaders = false;
+  /// T-89: what the other units of the analysis offer; `unit` is this one.
+  const engine::LinkIndex* link = nullptr;
+  size_t unit = 0;
 };
+
+/// Functions whose IR may lack statements: those with a compile error inside,
+/// or all of them when an error lies outside every function (missing header).
+std::set<const ir::Node*> incompleteFunctions(const ir::TranslationUnit& tu,
+                                              const std::vector<ir::Node*>& fns);
 
 /// Run all enabled checkers over every function of the TU. Each defect gets
 /// its fingerprint inputs (definitionFile, functionSignature, sinkAnchor) and

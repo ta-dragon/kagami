@@ -406,6 +406,8 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
         p.region = targetOf(ref);
         p.decl = -1;
       }
+      if (boundArray(n->declId))
+        p.type = nullptr; // read as what it holds, not as an array
     }
     out.push_back({std::move(st), std::move(p)});
     return out;
@@ -504,7 +506,9 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
         }
         out.push_back({std::move(s), std::move(p)});
       };
-      if (isArrayType(typeOf(base))) {
+      const ir::Node* named = strip(base);
+      if (isArrayType(typeOf(base)) &&
+          !(named && named->kind == K::DeclRef && boundArray(named->declId))) {
         for (PlaceOut& b : place(i.state, base, access)) {
           const RegionId a = b.place.region;
           noteExtent(a, typeOf(base));

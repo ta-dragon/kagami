@@ -68,6 +68,22 @@ bool analyzedCompletely(const std::string& file, const std::vector<CompilationUn
         units.insert(unit.sourcePath);
     }
   }
+  // T-89: what those units depend on was needed to find it.
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (const auto* list : {&base, &target}) {
+      for (const CompilationUnitRecord& unit : *list) {
+        if (!units.count(unit.sourcePath))
+          continue;
+        for (const CompilationUnitRecord& other : target) {
+          if (std::any_of(unit.includes.begin(), unit.includes.end(), [&](const std::string& file) {
+                return core::samePath(file, other.sourcePath);
+              }))
+            grew = units.insert(other.sourcePath).second || grew;
+        }
+      }
+    }
+  }
   for (const CompilationUnitRecord& unit : target) {
     // A file no unit is known to reach (e.g. #line) needs every unit.
     if (unit.status != core::TuStatus::Complete && (units.empty() || units.count(unit.sourcePath)))
