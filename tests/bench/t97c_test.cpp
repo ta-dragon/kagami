@@ -285,6 +285,24 @@ void after_call(int x) {
   })) << describe(defects);
 }
 
+// `!= 0.0` keeps a floating divisor away from zero.
+TEST(T97cFloat, ComparedWithZeroIsNotDividedByZero) {
+  const auto defects = analyzeSource(R"(
+double f(int rows) {
+  double area = 0.0, sum = 0.0;
+  for (int y = 0; y < rows; y++) {
+    sum += y;
+    area++;
+  }
+  if (area != 0.0)
+    sum /= area;
+  return sum;
+})");
+  EXPECT_TRUE(std::none_of(defects.begin(), defects.end(), [](const auto& d) {
+    return d.checker.name == "DIV_BY_ZERO";
+  })) << describe(defects);
+}
+
 INSTANTIATE_TEST_SUITE_P(T97c, Defective, ::testing::ValuesIn(kTwins),
                          [](const auto& info) { return std::string(info.param.name); });
 

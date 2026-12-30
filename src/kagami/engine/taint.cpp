@@ -1107,8 +1107,12 @@ void Engine::taintChecked(State& st, CmpOp op, const Value& a, const Value& b, b
     const Value& x = left ? a : b;
     const Value& other = left ? b : a;
     std::uint16_t flags = 0;
-    const bool zero =
+    bool zero =
         other.kind == Value::Kind::Null || (other.kind == Value::Kind::Int && other.bits == 0);
+    if (other.isSym()) { // the literal 0.0 (`area != 0.0`)
+      const ir::Node* literal = u_.sym(other.id).source;
+      zero = literal && literal->kind == K::FloatingLiteral && literal->floatValue == 0.0;
+    }
     if (op == CmpOp::Eq) {
       if (truth)
         flags |= Taint::kLow | Taint::kHigh;

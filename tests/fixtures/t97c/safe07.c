@@ -203,6 +203,26 @@ int main(int argc, char **argv) {
   return 0;
 }
 
+/* a number put together from the bytes of a file */
+unsigned read_u16(FILE *f) {
+  unsigned char low, high;
+  if (fread(&low, 1, 1, f) != 1 || fread(&high, 1, 1, f) != 1)
+    return 0;
+  return (unsigned short)((high << 8) + low);
+}
+
+unsigned read_u32(FILE *f) {
+  unsigned char c[4];
+  unsigned char c1, c2, c3, c4;
+  if (fread(c, 1, 4, f) != 4)
+    return 0;
+  c1 = c[0];
+  c2 = c[1];
+  c3 = c[2];
+  c4 = c[3];
+  return (unsigned)(c4 << 24) + (unsigned)(c3 << 16) + (unsigned)(c2 << 8) + c1;
+}
+
 /* a code of one width, read as signed */
 int signed_code(int extended) {
   unsigned code = extended ? 0xFFFFFF21u : 0xFFFFFF22u;

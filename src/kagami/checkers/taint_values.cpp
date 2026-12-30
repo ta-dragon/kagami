@@ -86,6 +86,10 @@ std::optional<Reach> derived(const engine::Context& context, const engine::SymIn
     }
     return Reach{};
   }
+  // A byte moved to its place in a word (`c1 << 8`) keeps its limits.
+  if (op == "<<" && b.exact() && *b.lo >= 0 && *b.lo < 32 && natural && a.hi && !a.above &&
+      *a.hi <= (LLONG_MAX >> *b.lo))
+    return Reach{*a.lo << *b.lo, *a.hi << *b.lo};
   // Mixed bits of numbers nothing limits (rand() << 30 ^ rand()): any value.
   if (op == "<<" || op == "|" || op == "^") {
     for (const Value& x : info.args) {
