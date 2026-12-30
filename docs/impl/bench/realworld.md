@@ -126,21 +126,82 @@ function-level analyser would still miss them.
 After T-92 and T-94, 28 reports of the memory and arithmetic checkers in the tune half
 were drawn at random and read with a few lines around them (not a full audit). Patterns that are wrong in general:
 
-| pattern | example |
-|---|---|
-| `array[i]` is taken for the same object after `i++`: a loop that frees each element is a double free | krb5 `free_berdata` |
-| deleting while iterating (uthash `HASH_ITER` + `HASH_DEL` + `free`): use after free | nDPI `deleteReceivers` |
-| a loop bound is compared with an array the loop does not index by its counter; "one iteration too few" | LibRaw `foveon_sd_load_raw`, FFmpeg `viv_read_packet` |
-| a one-element array at the end of a record (`sections[1]`) stands for a longer one | binutils `elf.c` |
-| `if (s == NULL) s = "";` then a loop over `s` stopped by the NUL: past the end | libarchive `set_str` |
-| `if (a - b > 1) p = buf + a - 2 - b;`: a tested difference is forgotten | radare2 `string_scan_range` |
-| a pointer to array rows into a larger block is held to one row | LibRaw `xtrans_interpolate` |
-| `if (j == sizeof(buf)) --j;` after a loop that ends there | file `cdf_file_property_info` |
-| a project assertion is not seen as a check | FFmpeg `av_assert2(size)` |
+| pattern | example | state |
+|---|---|---|
+| `array[i]` is taken for the same object after `i++`: a loop that frees each element is a double free | krb5 `free_berdata` | open |
+| deleting while iterating (uthash `HASH_ITER` + `HASH_DEL` + `free`): use after free | nDPI `deleteReceivers` | open |
+| a loop bound is compared with an array the loop does not index by its counter; "one iteration too few" | LibRaw `foveon_sd_load_raw`, FFmpeg `viv_read_packet` | T-97a |
+| a one-element array at the end of a record (`sections[1]`) stands for a longer one | binutils `elf.c` | T-97a |
+| `if (s == NULL) s = "";` then a loop over `s` stopped by the NUL | libarchive `set_str` | not wrong: it reads two bytes of a one-byte string |
+| `if (a - b > 1) p = buf + a - 2 - b;`: a tested difference is forgotten | radare2 `string_scan_range` | T-97a |
+| a pointer to array rows into a larger block is held to one row | LibRaw `xtrans_interpolate` | T-97a |
+| `if (j == sizeof(buf)) --j;` after a loop that ends there | file `cdf_file_property_info` | open |
+| a project assertion is not seen as a check | FFmpeg `av_assert2(size)` | open |
 
-T-97 deals with them. True ones among the new checkers: a stream from `popen` closed with
+True ones among the new checkers: a stream from `popen` closed with
 `fclose` (FFmpeg `compute_status`), `descsz >= 4 || descsz <= 20` (file `do_bid_note`),
 `p = realloc(p, n)` that loses the block (libarchive, radare2, oniguruma).
+
+### Buffer reports after T-97a
+
+SecVulEval tune, 774 versions of functions:
+
+| reports | before | after |
+|---|---:|---:|
+| `FORWARD_BUFFER_OVERFLOW` | 258 | 171 |
+| `BACKWARD_BUFFER_OVERFLOW` | 231 | 106 |
+| `OFF_BY_ONE` | 44 | 2 |
+| `STR_FUNC_MISUSE`, `ALLOC_SIZE_MISMATCH` | 31, 10 | 31, 10 |
+| fixes found | 7 of 387 | 5 of 387 |
+| fixed versions with a report | 16 of 387 | 11 of 387 |
+
+The two finds that are gone were wrong reports on lines the fix happens to touch
+(OpenSC `myeid_enc_dec_sym`: "can reach 15 (length 16)"; FFmpeg `track_header`: a loop
+counter at -2). CASTLE and Juliet (12,000) recall and clean hits, and the reports on
+cJSON and zlib, are unchanged.
+
+What changed: `x - x` is 0; signed `+` and `-` keep their range when they might
+overflow; `x > 0 || x == 0` is `x >= 0`; pointer comparisons narrow a pointer; a
+pointer offset and an index are not both taken at their largest; a cast to rows
+does not size a block or a pointer parameter; the NUL of a literal is known; a loop
+that did not run is no evidence about its limit; `strlen` and `strcmp` write nothing
+in a loop; a counter from 0 that only goes up stays non-negative; nothing is
+reported where the bounds contradict each other; `OFF_BY_ONE` does not guess from
+arrays the loop does not index, a constant minus one, or `tail[1]`.
+
+### Judgement of what is left
+
+The 279 buffer and off-by-one reports come from only 29 distinct functions, so all of
+them were read (one report each, with the code that leads to it). **9 right, 5 unclear,
+15 wrong: the aim of "mostly right" is not reached.**
+
+| project, function | report | verdict and reason |
+|---|---|---|
+| FFmpeg `unpack_vlcs` | index 64 of 64 | right |
+| FFmpeg `aa_read_header` | `TOC[-1]` | right: fewer than two entries leave the index at -1 |
+| OpenSC `tcos_compute_signature` | offset -126 | right: the length check is weaker than the buffer |
+| gpac `hevc_parse_vps_extension` | index 16 of 16 | right |
+| gpac `gf_eac3_parser_bs` | index 6 of 4 | right |
+| htmldoc `pspdf_transform_page` | index 16 of 16 | right: the check only logs |
+| libarchive `set_str_utf16be` | 2 bytes of `""` | right |
+| libarchive rar `expand` | index 60 of 60 | right: `>` for `>=` |
+| yara `_yr_object_lookup` | index 256 of 256 | right |
+| gpac `gf_ac3_parser_bs` | index 15 of 8 | unclear: the check is twice too weak, a 3-bit read saves it |
+| gpac `nhmldump_config_side_stream`, `nhmldump_configure_pid` | `strcat` past the end | unclear: only for a name of the largest length |
+| libmobi `mobi_search_links_kf7`, `mobi_find_attrvalue` | index -1 | unclear: needs an input the caller may exclude |
+| vim `ex_else`, `ex_continue`, `ex_catch`, `ex_finally` | index -1 | wrong: the code tests for -1 elsewhere, vim's own invariant excludes it |
+| vim `set_context_in_set_cmd`, `compile_exec` | index -2, offset -1 | wrong: correlated conditions |
+| leptonica `pixOctreeQuantizePixels`, `pixDitherOctindexWithCmap` | `w - 1` is -1 | wrong: an image has a width |
+| FFmpeg `jpeg2000_decode_tile` | plane -1 | wrong (cause not reduced) |
+| oniguruma `disable_noname_group_capture` | index 2 of 2 | wrong: a member used as size and bound is re-read after calls |
+| oniguruma `concat_opt_exact_str` | index 24 of 24 | wrong: `i + len <= MAX` with `j < len` is not used for `i + j` |
+| libarchive 7zip `read_SubStreamsInfo` | past a block | wrong: the block holds the sum the loop walks |
+| OpenSC `cac_cac1_get_certificate` | byte 4196 of 4096 | wrong: needs what the transmit call writes back |
+| gpac `AVI_close` | index 97 of 8 | wrong: the count is limited where it grows |
+| file `cdf_file_property_info` | index 1025 of 1024 | wrong: `--j` after the loop |
+
+The wrong ones need what one function and these summaries do not have: invariants of
+fields and of loops, relations between three values, and what calls write.
 
 ## The subset
 
