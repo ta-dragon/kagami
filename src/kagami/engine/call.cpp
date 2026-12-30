@@ -445,6 +445,8 @@ void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
   f.returnKeys.push_back(std::move(key));
   if (f.returns.size() > options_.limits.forks)
     truncate();
+  else if (options_.program && f.returns.size() > options_.limits.calleeReturns)
+    truncate(); // the call will be given up: stop here
 }
 
 } // namespace kagami::engine

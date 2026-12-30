@@ -367,11 +367,12 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
         bool truncated = explored.truncated;
         if (!explored.contextual) {
           reports.add(fn, std::move(explored), true, true);
-        } else if (!explored.truncated && (run.incomplete || explored.conditionsSettled)) {
+        } else if (run.incomplete || explored.conditionsSettled) {
           reports.add(fn, std::move(explored), false, true);
         } else {
-          // "On every path" is only said of the function on its own, and what
-          // that finds stands when the run with calls was cut short.
+          // "On every path" is only said of the function on its own. What that
+          // run finds at sinks stands too when the one with calls was cut short,
+          // but is not worth a second run by itself.
           run.program = nullptr;
           engine::RunResult alone = engine::run(*cfg, *fn, hooks, run);
           const bool partial = explored.truncated;
