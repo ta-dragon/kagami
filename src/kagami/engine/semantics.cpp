@@ -288,6 +288,13 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
   if (t && op == "-" && a.isSym() && sameValue(a, b))
     return Value::integer(0, *t);
   const Value out = Value::sym(u_.intern(op, {a, b}, t));
+  // The same expression computed again is the same number: what the path has
+  // tested of it since (`if (*s - '0' > 7)`) stays.
+  const auto know = [&](const IntRange& r) {
+    std::optional<IntRange>& have = st.facts[out.id].range;
+    if (!have || have->lo < r.lo || have->hi > r.hi)
+      have = r;
+  };
   if (ta && tb) {
     std::optional<TypedRange> ra, rb;
     if (auto r = knownRange(st, a))
@@ -297,7 +304,7 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
     if (ra && rb) {
       const auto result = midend::binaryRange(op, ra, rb);
       if (result.value && !result.overflow) {
-        st.facts[out.id].range = result.value->range;
+        know(result.value->range);
       } else if (additive && t && t->isSigned && t->width <= 32) {
         // Signed arithmetic does not wrap: `num - 1` of `num <= 0` stays
         // negative, so `j < num - 1` cannot let a counter from 0 in.
@@ -306,14 +313,14 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
         const long long hi = op == "+" ? x.hi + y.hi : x.hi - y.lo;
         const long long min = -(1LL << (t->width - 1)), max = -(min + 1);
         if (lo <= max && hi >= min)
-          st.facts[out.id].range = IntRange{true, std::max(lo, min), std::min(hi, max)};
+          know(IntRange{true, std::max(lo, min), std::min(hi, max)});
       } else if (op == "<<" && t && t->width <= 64 && ra->range.lo == ra->range.hi) {
         // `1 << (3 * level)`: a constant shifted by a count with known limits.
         const long long x = ra->range.lo, from = rb->range.lo, to = rb->range.hi;
         const unsigned bits = t->width - (t->isSigned ? 1 : 0);
         if (x > 0 && from >= 0 && to < std::min(bits, 63u) && x <= (LLONG_MAX >> to) &&
             (bits >= 63 || (x << to) < (1LL << bits)))
-          st.facts[out.id].range = IntRange{true, x << from, x << to};
+          know(IntRange{true, x << from, x << to});
       }
       // What a callee's test says of an operand it says of the result too:
       // `level--` in a callee that found `level` to be 0.

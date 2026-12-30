@@ -45,7 +45,7 @@ TEST_P(Correct, NothingIsReported) {
 INSTANTIATE_TEST_SUITE_P(T97c, Correct,
                          ::testing::Values("safe01.c", "safe02.c", "safe03.c", "safe04.c",
                                            "safe05.c", "safe06.c", "safe07.c", "safe08.cpp",
-                                           "safe09.cpp"),
+                                           "safe09.cpp", "safe10.c"),
                          [](const auto& info) { return std::string(info.param).substr(0, 6); });
 
 struct Twin {
@@ -110,6 +110,27 @@ void f(void) {
 void f(int x, int y, int z) {
   if (x >= 1000000 && y >= 10000 && x < INT_MAX / z)
     printf("%d\n", x * y);
+})"},
+    {"LastDigitNotChecked", "c", "INTEGER_OVERFLOW", R"(
+int f(const char *s) {
+  int n = 0;
+  for (; *s >= '0' && *s <= '9'; s++) {
+    if (n > INT_MAX / 10)
+      return -1;
+    n = n * 10 + (*s - '0');
+  }
+  return n;
+})"},
+    {"RoomForAnotherDivisor", "c", "INTEGER_OVERFLOW", R"(
+int f(const char *s) {
+  int n = 0;
+  for (; *s >= '0' && *s <= '9'; s++) {
+    int d = *s - '0';
+    if (n > (INT_MAX - d) / 8)
+      return -1;
+    n = n * 10 + d;
+  }
+  return n;
 })"},
     // Loops: only a halving or an end of input ends one by itself.
     {"CountedLoop", "c", "UNTRUSTED_LOOP_BOUND", R"(
