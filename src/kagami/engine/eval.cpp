@@ -866,6 +866,8 @@ Outs Engine::evalBinary(State st, const ir::Node* n) {
         continue;
       }
       emit(s, &Hooks::onOperator, OperatorEvent{n, a, b});
+      if (op == "<<" || op == ">>")
+        shifted(s, n->kids[0], b);
       if (isComparisonOp(op)) {
         Value x = isPointerValue(b) ? asPointer(a, n->kids[0]) : a;
         Value y = isPointerValue(a) ? asPointer(b, n->kids[1]) : b;
@@ -936,6 +938,14 @@ void Engine::divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, c
     exclude(st, d, 0); // the program survived it
 }
 
+void Engine::shifted(State& st, const ir::Node* left, const Value& amount) {
+  while (left && !left->type && left->kids.size() == 1)
+    left = left->kids.front();
+  const auto type = midend::intTypeOf(left ? left->type : nullptr);
+  if (type && amount.isSym()) // the program survived it
+    restrict(st, amount, 0, midend::promoteType(*type).width - 1, false, true, true);
+}
+
 Outs Engine::evalAssign(State st, const ir::Node* n) {
   Outs out;
   const ir::Node* lhs = n->kids[0];
@@ -951,6 +961,8 @@ Outs Engine::evalAssign(State st, const ir::Node* n) {
         const ir::Type* computed = n->type;
         if (op == "/" || op == "%")
           divide(p.state, n, rhs, v);
+        if (op == "<<" || op == ">>")
+          shifted(p.state, lhs, v);
         // Computed in the common type, then converted back by the store.
         if (!isPointerType(p.place.type)) {
           const auto ta = intTypeOfValue(old), tb = intTypeOfValue(v);
