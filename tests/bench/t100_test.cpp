@@ -20,6 +20,7 @@
   "struct Base { virtual void take(char* s) = 0; virtual ~Base() {} };\n"                          \
   "struct Short : Base { void take(char* s) override { char d[50]; strcpy(d, s); } };\n"           \
   "struct Wide : Base { void take(char* s) override { char d[200]; strcpy(d, s); } };\n"
+#define UNINIT "UNINIT_SCALAR|UNINIT_PTR|UNINIT_MEMBER"
 #define NUL "FORWARD_NULL|DEREF_AFTER_NULL|NULL_RETURNS"
 #define OVER "FORWARD_BUFFER_OVERFLOW|BACKWARD_BUFFER_OVERFLOW|ALLOC_SIZE_MISMATCH"
 
@@ -97,4 +98,34 @@ KAGAMI_REVIEW_CASES(
          DECLS "struct Timer { Timer(); ~Timer(); }; void f(){ Timer t; touch(); }"},
     Case{"unused_string", "cpp", "UNUSED_VARIABLE", true,
          STD "void f(){ std::basic_string<char> s; }"},
-    Case{"unused_number", "cpp", "UNUSED_VARIABLE", true, "void f(){ int n = 3; }"});
+    Case{"unused_number", "cpp", "UNUSED_VARIABLE", true, "void f(){ int n = 3; }"},
+    // --- what `alloca` and `new` give is not written yet ---
+    Case{"alloca_read_unwritten", "c", UNINIT, true,
+         "void use(int); void f(void){ int *p = (int *)__builtin_alloca(40); use(p[3]); }"},
+    Case{"alloca_filled", "c", UNINIT, false,
+         "void use(int); void f(void){ int *p = (int *)__builtin_alloca(40);\n"
+         "  __builtin_memset(p, 0, 40); use(p[3]); }"},
+    Case{"new_array_read_unwritten", "cpp", UNINIT, true,
+         "void use(int); void f(){ int *p = new int[10]; use(p[3]); delete[] p; }"},
+    Case{"new_array_value_initialised", "cpp", UNINIT, false,
+         "void use(int); void f(){ int *p = new int[10](); use(p[3]); delete[] p; }"},
+    Case{"new_array_given_to_a_function", "cpp", UNINIT, false,
+         "void use(int); void fill(int *);\n"
+         "void f(){ int *p = new int[10]; fill(p); use(p[3]); delete[] p; }"},
+    Case{"new_number_read_unwritten", "cpp", UNINIT, true,
+         "void use(int); void f(){ int *p = new int; use(*p); delete p; }"},
+    Case{"new_number_given_a_value", "cpp", UNINIT, false,
+         "void use(int); void f(){ int *p = new int(3); use(*p); delete p; }"},
+    // --- results that carry the failure ---
+    Case{"wide_character_put_compared_with_zero", "c", "WRONG_RETURN_CHECK", true,
+         "unsigned short putwc(unsigned short, void *); extern void *out; void use(int);\n"
+         "void f(void){ if (putwc(65, out) == 0) use(1); }"},
+    Case{"wide_character_put_compared_with_eof", "c", "WRONG_RETURN_CHECK", false,
+         "unsigned short putwc(unsigned short, void *); extern void *out; void use(int);\n"
+         "void f(void){ if (putwc(65, out) == 0xffff) use(1); }"},
+    Case{"handle_thrown_away", "c", "UNCHECKED_RETURN", true,
+         "void *CreateNamedPipeA(const char *, int, int, int, int, int, int, void *);\n"
+         "void f(void){ CreateNamedPipeA(\"p\", 1, 0, 1, 0, 0, 0, 0); }"},
+    Case{"mutex_only_to_see_whether_it_exists", "c", "UNCHECKED_RETURN", false,
+         "void *CreateMutexA(void *, int, const char *); unsigned long GetLastError(void);\n"
+         "int f(void){ CreateMutexA(0, 1, \"one\"); return GetLastError() == 183; }"});

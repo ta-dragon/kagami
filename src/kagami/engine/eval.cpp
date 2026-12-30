@@ -1676,6 +1676,11 @@ Outs Engine::evalNew(State st, const ir::Node* n) {
     const Value v = allocate(p.state, n, n->isArrayForm ? Family::NewArray : Family::New, !nothrow);
     if (!n->isArrayForm && n->type && v.isSym())
       noteCreated(u_.sym(v.id).region, n->type->pointee);
+    // `new int[n]`, with no initializer, leaves its numbers unwritten.
+    if (const ir::Type* element = n->type ? n->type->pointee : nullptr;
+        element && !isRecordType(element) && !isArrayType(element) && v.isSym() &&
+        p.values.size() == (n->isArrayForm ? 1U : 0U))
+      insertSorted(p.state.uninit, u_.sym(v.id).region);
     if (built.kind == Value::Kind::Aggregate)
       store(p.state, Place{u_.sym(v.id).region, n->type ? n->type->pointee : nullptr}, built);
     // new T[n]: the size expression is the first operand that is an integer.
