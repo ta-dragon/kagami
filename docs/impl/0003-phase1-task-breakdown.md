@@ -209,7 +209,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-85 | SATE6(Wireshark 1.2、SQLite 3.21)の読み込みと最初の計測([結果](bench/sate6.md)。SQLite は埋め込まれた欠陥が合体版ソース向けで、分割ソースでは 24 本中 16 本が不完全 → T-89 の後に測り直す) | 同上 | T-84 | [x] |
 | T-86 | SV-COMP 2026(メモリ安全・オーバーフロー・Juliet 以外)の読み込みと最初の計測 | 同上 | T-84 | [x] |
 | T-87 | SecVulEval・LLM4Security の読み込みと最初の計測(単体で解析できる範囲を明記) | 同上 | T-84 | [x] |
-| T-88 | 関数間解析: 呼び出し先を文脈ごとに中へ入って調べ、欠陥も報告する。大域定数・関数ポインタ・回数の決まったループの値も追う | `tests/bench/t88_test.cpp`、Juliet・CASTLE | T-84 | [ ] |
+| T-88 | 関数間解析: 呼び出し先を文脈ごとに中へ入って調べ、欠陥も報告する。大域定数・関数ポインタ・回数の決まったループの値も追う | `tests/bench/t88_test.cpp`、Juliet・CASTLE | T-84 | [x] |
 | T-89 | ファイルをまたぐ解析: 別の翻訳単位の関数と大域変数を解決する | 同 t89 | T-88 | [ ] |
 | T-90 | バッファの大きさと文字列長: 標準ライブラリの読み書き関数、ヒープ・alloca・途中を指すポインタ | 同 t90 | T-84 | [x] |
 | T-91 | テイント: 入力関数 → 注入・パス・書式・確保サイズ・ループ回数・整数演算と変換 | 同 t91 | T-84 | [ ] |
@@ -220,6 +220,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-96 | 構造体メンバー・引数・大域変数を通るサイズと所有権: メンバーが示す長さ、大域変数や構造体に残ったままのリーク | 同 t96、同上 | T-88,T-90 | [ ] |
 | T-97 | 欠陥のないプログラムへの誤報を減らす: 連結リストの不変条件、「null を返しうる」の文脈、余分な null 検査。再現コードは [svcomp](bench/svcomp.md)、実コードでの誤報の型は [realworld](bench/realworld.md)(ループで要素ごとに解放、末尾の 1 要素配列、添字と無関係な配列への OFF_BY_ONE など) | 同 t97、SV-COMP の clean 側 | T-88 | [ ] |
 | T-97a | T-97 のうちバッファ系(FORWARD/BACKWARD_BUFFER_OVERFLOW、OFF_BY_ONE)の実コードでの誤報。抜き取りは `tools/bench/sample_reports.py` | 同 t97、SecVulEval の調整用で抜き取り 40 件の正誤を記録 | T-90 | [ ] |
+| T-97b | T-97 のうち経路解析系(FORWARD_NULL、NULL_ARITH、USE_AFTER_FREE、DOUBLE_FREE、LEAK、UNINIT_*、DIV_BY_ZERO)の実コードでの誤報 | tests/bench/t97b_test.cpp、SecVulEval の調整用で抜き取り 40 件の正誤を記録 | T-88 | [ ] |
 | T-98 | 全ベンチマークの測り直し(SATE6 SQLite は統合ソースで)と、次の見逃し分析 | [0004](0004-external-benchmarks.md) | T-88〜T-97 | [ ] |
 
 **計 73 タスク(S: 39 / M: 34)**。checker 25 件 = defect 23(T-22…T-42)+ unused 2(T-67)。

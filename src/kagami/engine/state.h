@@ -143,6 +143,7 @@ struct SymInfo {
   const ir::Node* source = nullptr;
   SymId origin = 0;
   bool mayBeNull = false; ///< that call may return null
+  bool stored = false;    ///< a null a callee put into the caller's memory
   /// Pointer arithmetic (`args`: pointer and amount, `op`: + or -): size in
   /// bytes of what the pointer expression points to.
   long long step = 0;
@@ -190,6 +191,7 @@ class Universe {
   bool within(RegionId r, RegionId ancestor) const;
 
   SymId newSym(SymInfo info);
+  SymId symCount() const { return static_cast<SymId>(syms_.size()); } ///< the next id
   /// Same operator and operands give the same symbol.
   SymId intern(const std::string& op, const std::vector<Value>& args,
                std::optional<midend::IntType> type);
@@ -262,6 +264,12 @@ struct Facts {
   bool openLow = false, openHigh = false;
   bool zeroAdmitted = false; ///< a check left zero possible
   bool fromDeref = false;    ///< non-null only because it was dereferenced
+  /// Narrowed by a test inside a callee: prunes paths, but says nothing about
+  /// the caller. `seen` is what the caller itself knew of the range.
+  bool assumed = false;
+  /// An external predicate was true of it (`if (is_valid(p))`).
+  bool vouched = false;
+  std::optional<midend::IntRange> seen;
 };
 
 struct Object {
@@ -273,6 +281,7 @@ struct Object {
   const ir::Node* freeNode = nullptr;
   /// Heap blocks of known size: `count` elements of `element` bytes.
   std::optional<std::pair<Value, Value>> size = std::nullopt;
+  bool dead = false; ///< a local of a callee that returned; still referred to
 };
 
 /// What the path knows about the terminator of the characters in an object.
@@ -300,6 +309,13 @@ struct Relation {
   bool truth = false;
 };
 
+/// Back edges taken to one loop head.
+struct Loop {
+  int count = 0;
+  unsigned splits = 0; ///< State::splits at the last back edge
+  bool widened = false;
+};
+
 struct State {
   FlatMap<RegionId, Value> store;
   FlatMap<SymId, Facts> facts;
@@ -312,7 +328,8 @@ struct State {
   std::vector<RegionId> uninit;              ///< aggregates declared without initializer
   std::vector<int> fresh;                    ///< declIds assigned and not read since
   FlatMap<const ir::Node*, int> allocations; ///< executions per site
-  FlatMap<unsigned, int> loops;              ///< back edges taken per loop head
+  FlatMap<unsigned, Loop> loops;             ///< per loop head of the current function
+  unsigned splits = 0;                       ///< times the path forked
   std::int32_t lastEvent = -1;
 
   bool escaped(RegionId root) const {

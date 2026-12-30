@@ -192,7 +192,8 @@ struct Node {
   bool isImplicit = false;    ///< Implicit cast, etc.
   bool isEntry = false;       ///< Function: known program entry point
   bool isExported = false;    ///< Function: external/public reachability root
-  bool isInternal = false;    ///< Function: static/anonymous-namespace candidate
+  bool isInternal = false;    ///< Function, Var: internal linkage (or a static local)
+  bool isVirtual = false;     ///< Function: a virtual member function
   /// Never returns: Function, and DeclRef/MemberRef naming one. Set from the
   /// declaration; midend::inferNoReturn adds same-TU inferred functions.
   bool isNoReturn = false;
@@ -200,7 +201,8 @@ struct Node {
 
   /// Identity of the declaration this node declares or references: one id
   /// per canonical clang declaration, unique within the TU, so shadowed
-  /// names differ. Set on decl nodes, DeclRef and MemberRef (-1 = none).
+  /// names differ. Set on decl nodes, DeclRef, MemberRef, MemberInit (the
+  /// field) and constructor calls (the constructor) (-1 = none).
   int declId = -1;
   /// Operands that are never evaluated (sizeof, alignof, noexcept, decltype,
   /// constant array bounds, non-polymorphic typeid). Deliberately not in

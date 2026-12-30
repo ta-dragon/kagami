@@ -12,6 +12,10 @@ void NullArithChecker::onPointerArith(engine::Context& context,
                                       const engine::PointerArithEvent& event) {
   if (context.incomplete() || context.nullness(event.pointer) != engine::Nullness::Null)
     return;
+  // A field a callee cleared: what keeps the arithmetic off it is often an
+  // invariant of the object that no path shows.
+  if (event.pointer.isSym() && context.universe().sym(event.pointer.id).stored)
+    return;
   engine::Context::Report r;
   r.defect = defect(476);
   r.defect.notes.push_back("pointer arithmetic on null pointer '" + event.name + "'");
