@@ -8,6 +8,7 @@
 #include "ir/ir_dump.h" // collectFunctions
 
 #include <algorithm>
+#include <iterator>
 
 namespace kagami::engine {
 

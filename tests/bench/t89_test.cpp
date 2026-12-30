@@ -366,7 +366,10 @@ std::string everything(const backend::ParallelResult& result, const fs::path& ro
     }
   }
   // The same project in another directory is the same project.
-  for (const std::string& dir : {root.generic_string(), root.string()}) {
+  std::string escaped; // a Windows path inside JSON
+  for (const char c : root.string())
+    escaped += c == '\\' ? std::string("\\\\") : std::string(1, c);
+  for (const std::string& dir : {escaped, root.generic_string(), root.string()}) {
     for (size_t at; (at = out.find(dir)) != std::string::npos;)
       out.replace(at, dir.size(), "ROOT");
   }
