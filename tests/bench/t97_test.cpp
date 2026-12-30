@@ -103,3 +103,13 @@ KAGAMI_REVIEW_CASES(
               "void f(int n){ char*b=malloc(64*(n*3+6)); use(b);\n"
               "  int(*r)[16]=(int(*)[16])b; char(*h)[8]=(char(*)[8])(b+64*(n*2+6));\n"
               "  for(int i=0;i<n;i++){ memcpy(r[1], r[0], sizeof *r); h[0][1]=0; } }"});
+
+KAGAMI_REVIEW_CASES(
+    T97Literal,
+    // `""[0]` is the NUL, so the loop that stands on it ends there.
+    Case{"empty_string_ends", "c", ANY, false,
+         LIBC
+         "int step(const char*); extern const char* dir(void);\n"
+         "void f(void){ const char*d=dir(); const char*p; if(d) p=d; else p=\"\";\n"
+         "  for(;;){ int n=step(p); if(n<=0 || p[0]=='\\0') break; p+=n; if(p[0]=='/') p++; } }"},
+    Case{"past_empty_string", "c", FWD, true, "int f(void){ const char*p=\"\"; return p[1]; }"});

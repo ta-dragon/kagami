@@ -1,6 +1,7 @@
 // src/kagami/engine/semantics.cpp — values, facts and memory of one path.
 
 #include "engine/bounds.h"
+#include "engine/buffers.h"
 #include "engine/engine_impl.h"
 
 #include <climits>
@@ -730,6 +731,14 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   // Which element is read at an unknown index is not known either.
   if (u_.get(p.region).weak)
     return fresh(p.name, p.type);
+  // A literal ends in NUL: `""[0]` ends the loop that stands on it.
+  if (const Region at = u_.get(p.region); at.kind == RegionKind::Element && p.type &&
+                                          p.type->sizeBytes == 1 && midend::intTypeOf(p.type)) {
+    const ir::Node* literal = u_.literal(at.parent);
+    const auto text = literal ? literalText(*literal) : std::nullopt;
+    if (text && at.index == static_cast<long long>(text->size()))
+      return Value::integer(0, *midend::intTypeOf(p.type));
+  }
   if (const Value* v = st.store.find(p.region)) {
     if (v->kind != Value::Kind::Uninit)
       return *v;
