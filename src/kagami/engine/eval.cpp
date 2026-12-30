@@ -1500,6 +1500,28 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
           deref(st, args[i], call, argExpr(i), true);
       }
     }
+    // Appending looks for the end of what is there: of nothing, in an array
+    // nobody has written.
+    if ((name == "strcat" || name == "strncat" || name == "wcscat" || name == "wcsncat") &&
+        !args.empty() && isPointerValue(args[0]) && nullness(st, args[0]) != Nullness::Null) {
+      const RegionId at = targetOf(args[0]);
+      const Region first = u_.get(at);
+      const RegionId whole = first.kind == RegionKind::Element ? first.parent : at;
+      if (at && contains(st.uninit, whole) && !st.strings.find(whole) && !st.store.find(at) &&
+          !st.store.find(whole)) {
+        // What is read is the characters, not the pointer to them.
+        const ir::Type* to = typeOf(argExpr(0));
+        const bool pointer = isPointerType(to);
+        emit(st, &Hooks::onUninitRead,
+             UninitEvent{call,
+                         (pointer ? "*" : "") + exprText(argExpr(0)),
+                         {},
+                         pointer ? to->pointee
+                         : to    ? to->elementType
+                                 : nullptr,
+                         whole});
+      }
+    }
     if (model->allocates != Family::None) {
       // fdopen takes the descriptor over.
       if ((name == "fdopen" || name == "_wfdopen") && !args.empty())

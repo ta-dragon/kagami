@@ -142,6 +142,16 @@ KAGAMI_REVIEW_CASES(
     Case{"wide_open_checked", "c", "NULL_RETURNS|FORWARD_NULL|RESOURCE_LEAK", false,
          "typedef struct F F; F *_wfopen(const int *, const int *); int fclose(F *);\n"
          "void f(void){ F *s = _wfopen(0, 0); if (s) fclose(s); }"},
+    // --- appending to what was never written ---
+    Case{"append_to_unwritten_array", "c", UNINIT, true,
+         "char *strcat(char *, const char *); void use(const char *);\n"
+         "void f(void){ char b[100]; char *p = b; strcat(p, \"x\"); use(p); }"},
+    Case{"append_after_terminator", "c", UNINIT, false,
+         "char *strcat(char *, const char *); void use(const char *);\n"
+         "void f(void){ char b[100]; b[0] = 0; strcat(b, \"x\"); use(b); }"},
+    Case{"append_to_filled_array", "c", UNINIT, false,
+         "char *strcat(char *, const char *); void fill(char *); void use(const char *);\n"
+         "void f(void){ char b[100]; fill(b); strcat(b, \"x\"); use(b); }"},
     // --- results that carry the failure ---
     Case{"wide_character_put_compared_with_zero", "c", "WRONG_RETURN_CHECK", true,
          "unsigned short putwc(unsigned short, void *); extern void *out; void use(int);\n"
