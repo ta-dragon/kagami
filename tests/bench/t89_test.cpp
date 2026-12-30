@@ -12,7 +12,7 @@ using Files = std::vector<std::pair<std::string, std::string>>;
   "extern void* malloc(unsigned long long); extern void free(void*);\n" // no headers needed
 
 backend::ParallelResult analyzeProject(const TempDir& tmp, const Files& files, unsigned jobs = 1,
-                                       size_t cache = 1'500'000, bool link = true) {
+                                       size_t cache = 500'000, bool link = true) {
   for (const auto& [name, text] : files)
     tmp.write(name, text);
   analysis::CheckerRegistry registry;
@@ -376,7 +376,7 @@ std::string everything(const backend::ParallelResult& result, const fs::path& ro
 TEST(T89, SameResultWhateverTheJobsAndTheCache) {
   std::vector<std::string> runs;
   for (const auto& [jobs, cache] :
-       std::vector<std::pair<unsigned, size_t>>{{1, 1'500'000}, {4, 1'500'000}, {4, 0}, {3, 40}}) {
+       std::vector<std::pair<unsigned, size_t>>{{1, 500'000}, {4, 500'000}, {4, 0}, {3, 40}}) {
     TempDir tmp;
     const auto result = analyzeProject(tmp, mixed(), jobs, cache);
     ASSERT_TRUE(result.error.empty()) << result.error;

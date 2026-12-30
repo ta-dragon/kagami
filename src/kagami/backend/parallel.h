@@ -50,7 +50,7 @@ struct ParallelOptions {
   bool link = true;
   /// T-89: parsed units kept from the indexing pass, in IR nodes (about 600
   /// bytes each); the rest are parsed again. Results do not depend on it.
-  size_t linkCacheNodes = 1'500'000;
+  size_t linkCacheNodes = 500'000;
 };
 
 /// T-82: one compilation unit; a file may appear once per configuration.
