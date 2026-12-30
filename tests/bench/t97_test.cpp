@@ -128,3 +128,26 @@ KAGAMI_REVIEW_CASES(
               "  if(*p==0) return; while(*p) n+=strlen(*p++); if(n>=64) return; p=argv;\n"
               "  while((s=*p++)!=0){ while((*d++=*s++)!=0); d[-1]=' '; } d[-1]=0; use(b); }"},
     Case{"nothing_copied", "c", BWD, true, "void f(void){ char b[64]; char*d=b; d[-1]=0; }"});
+
+KAGAMI_REVIEW_CASES(
+    T97Counter,
+    // A counter from 0 that only goes up is never negative, also in the loop
+    // summary: `plane != 0` does not make it -1.
+    Case{"counter_stays_positive", "c", ANY, false,
+         "extern int step(void); struct F { int chroma; int data[8]; };\n"
+         "int f(struct F*m){ int s=0; for(int k=0;k<(m->chroma?3:1);k++){\n"
+         "  int w=k==0?8:4; int v=m->data[k]; step(); s+=w+v+m->data[k]; } return s; }"},
+    Case{
+        "counter_going_down", "c", BWD, true,
+        "int f(int n){ int a[8]={0}; int i=0; int s=0; for(;n>0;n--){ s+=a[i]; i--; } return s; }"},
+    // The arithmetic and the guard cannot both hold.
+    Case{"contradicting_guard", "c", ANY, false,
+         LIBC
+         "extern unsigned size_of(void); extern void* memcpy(void*, const void*, size_t);\n"
+         "void f(int n){ char h[64]; unsigned at=0, x=size_of(); if(x && at+x<=64) use(h); at+=x;\n"
+         "  for(int j=0;j<n;j++){ if(at<=60) memcpy(h+at,\"ab\",2); at+=4;\n"
+         "    if(at<=60) memcpy(h+at,\"cdef\",4); at+=4; } use(h); }"},
+    Case{"guard_too_weak", "c", FWD, true,
+         LIBC
+         "extern void* memcpy(void*, const void*, size_t);\n"
+         "void f(void){ char h[64]; unsigned at=62; if(at<=64) memcpy(h+at,\"abc\",4); use(h); }"});

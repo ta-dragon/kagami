@@ -127,6 +127,10 @@ Bounds bounds(const Context& context, const Value& v, int depth) {
       out.lo = std::max(*out.lo, facts->lo);
     if (facts && out.hi && !highOpen)
       out.hi = std::min(*out.hi, facts->hi);
+    // The operands put it above what was tested: keep the contradiction, so
+    // that nothing is reported of it.
+    if (facts && out.lo && !out.hi && !highOpen && facts->hi < *out.lo)
+      out.hi = facts->hi;
   } else if (facts) {
     const auto type = info.type ? midend::typeRange(*info.type) : midend::IntRange{};
     if (!lowOpen && (!info.type || facts->lo != type.lo))

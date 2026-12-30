@@ -87,6 +87,10 @@ Side judge(const BufferAccess& a, long long* reach) {
   if (!m.sized || (m.overlapped && a.library))
     return Side::None;
   const Bounds& start = a.start;
+  // What built the position and what was tested of it exclude each other
+  // (`nhb += n; if (nhb <= 2044)`): no run takes this path.
+  if (start.lo && start.hi && *start.lo > *start.hi)
+    return Side::None;
   // A pointer computed back from a member may reach the record around it
   // (container_of).
   if (!(m.member && m.computed) && ((start.lo && *start.lo < 0) || (start.hi && *start.hi < 0))) {

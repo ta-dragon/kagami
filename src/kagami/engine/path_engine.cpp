@@ -443,6 +443,7 @@ void Engine::follow(Frame& f, unsigned from, const CfgEdge& e, State state) {
 
 void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
   std::set<int> written;
+  std::set<int> other; // written otherwise than by counting up
   bool memory = false;
   // For string lengths, more exactly: storing into an element of a named array
   // and calls that only read a string leave the other strings alone.
@@ -455,6 +456,9 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
       const ir::Node* target = strip(n.kids.front());
       if (target && target->kind == K::DeclRef && target->declId >= 0) {
         written.insert(target->declId);
+        const ir::Node* by = n.kids.size() == 2 ? strip(n.kids.back()) : nullptr;
+        if (!(n.opSpelling == "++" || (n.opSpelling == "+=" && by && by->intValue > 0)))
+          other.insert(target->declId);
       } else {
         memory = true;
         const ir::Node* base = target && target->kind == K::ArraySubscript && !target->kids.empty()
@@ -468,11 +472,15 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
     }
     if (n.kind == K::Unary && n.opSpelling == "&" && !n.kids.empty()) {
       const ir::Node* target = strip(n.kids.front());
-      if (target && target->kind == K::DeclRef)
+      if (target && target->kind == K::DeclRef) {
         written.insert(target->declId);
+        other.insert(target->declId);
+      }
     }
-    if (n.kind == K::Var && n.declId >= 0)
+    if (n.kind == K::Var && n.declId >= 0) {
       written.insert(n.declId);
+      other.insert(n.declId);
+    }
     if (n.kind == K::Call || n.kind == K::New || n.kind == K::Delete || n.kind == K::Construct ||
         n.kind == K::Lambda) {
       const ir::Node* callee =
@@ -504,6 +512,25 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
     if (to && u_.rootKind(to) == RegionKind::Heap)
       escapeRegion(st, to);
     st.store.erase(region);
+    // A counter from 0 or above that only goes up is still not negative
+    // (`plane < n` then says `n > 0`).
+    const Region& r = u_.get(region);
+    const Region root = u_.get(r.root);
+    if (region != r.root || root.kind != RegionKind::Local || other.count(root.key) ||
+        addressTaken_.count(root.key))
+      continue;
+    const auto t = intTypeOfValue(v);
+    const auto was = knownRange(st, v);
+    if (!t || !t->isSigned || !was || was->lo < 0)
+      continue;
+    SymInfo info;
+    info.op = "counter";
+    info.type = t;
+    const Value count = Value::sym(u_.newSym(std::move(info)));
+    Facts& f = st.facts[count.id];
+    f.range = midend::IntRange{true, 0, midend::typeRange(*t).hi};
+    f.openLow = f.openHigh = true; // no evidence that it reaches either end
+    st.store[region] = count;
   }
   std::erase_if(st.uninit, [&](RegionId r) {
     const Region root = u_.get(u_.rootOf(r));
