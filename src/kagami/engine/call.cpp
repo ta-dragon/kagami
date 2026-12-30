@@ -30,22 +30,9 @@ Facts entryFacts(const Frame& f, SymId s) {
   return before ? *before : Facts{};
 }
 
-/// Which characters of an input text a callee's tests met is not told apart
-/// after its return: two ways through it that differ only there are one.
-void forgetCharacters(State& st) {
-  std::vector<SymId> read;
-  for (const auto& [s, t] : st.taint.values) {
-    if (t.has(Taint::kCharacter) && st.facts.find(s))
-      read.push_back(s);
-  }
-  for (const SymId s : read)
-    st.facts.erase(s);
-}
-
 /// The state as far as what happens next depends on it, the checks of tainted
 /// data aside.
 State withoutChecks(State st) {
-  forgetCharacters(st);
   std::vector<SymId> syms;
   for (const auto& [s, t] : st.taint.values)
     syms.push_back(s);
@@ -78,6 +65,37 @@ void keepCommonChecks(State& st, const State& other) {
 }
 
 } // namespace
+
+void Engine::forgetCharacters(State& st) const {
+  // A character read from a text is read again from it: what it was is not
+  // needed. (Not one which a write put where nothing had been written.)
+  st.store.eraseIf([&](const auto& item) {
+    const Taint* t = item.second.isSym() ? st.taint.values.find(item.second.id) : nullptr;
+    return t && t->has(Taint::kCharacter) && regionTaint(st, item.first) != nullptr &&
+           !unwritten(st, item.first);
+  });
+  std::vector<SymId> read;
+  for (const auto& [s, t] : st.taint.values) {
+    if (t.has(Taint::kCharacter))
+      read.push_back(s);
+  }
+  for (const SymId s : read) {
+    st.facts.erase(s);
+    // A character still in a variable is met again.
+    bool held = false;
+    for (const auto& [region, value] : st.store)
+      held = held || (value.isSym() && value.id == s);
+    if (!held)
+      st.taint.values.erase(s);
+  }
+  // An element's note of its own says what was shown of that character.
+  st.taint.text.eraseIf([&](const auto& item) {
+    if (!item.first || u_.get(item.first).kind != RegionKind::Element)
+      return false;
+    const Taint* whole = regionTaint(st, u_.get(item.first).parent);
+    return whole != nullptr;
+  });
+}
 
 const ir::Node* Engine::bodyOf(int declId, const std::string& name) const {
   if (options_.program)
@@ -480,7 +498,9 @@ void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
   }
   if (plain.relations.size() > f.entryRelations)
     plain.relations.resize(f.entryRelations);
-  std::string key = fingerprint(withoutChecks(plain));
+  State alike = plain;
+  forgetCharacters(alike);
+  std::string key = fingerprint(withoutChecks(std::move(alike)));
   st.store.erase(slot);
   plain.store.erase(slot);
   for (size_t i = 0; i < f.returns.size(); ++i) {

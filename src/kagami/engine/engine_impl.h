@@ -107,6 +107,7 @@ struct Frame {
   const std::set<int>* own = nullptr; ///< automatic variables and parameters
   size_t stepLimit = 0;               ///< bound of Engine::inlineSteps_
   bool failed = false;                ///< a limit cut this call short
+  bool readsInput = false;            ///< it has looked at characters from outside
   bool outOfSteps = false;            ///< the limit was stepLimit
   std::vector<std::unordered_set<std::string>> visited;
   std::vector<size_t> plain; ///< per block: states outside a loop run through
@@ -362,6 +363,11 @@ class Engine {
                       const Value& result);
   /// The object `name` or `name.method()` is about.
   RegionId namedObject(const State& st, const ir::Node* expr, RegionId self);
+  /// Drop what tests showed of single characters of an input text. Inside a
+  /// callee, ways through a loop which differ only there are one: they would
+  /// spend the states it is allowed, and the call would be given up with the
+  /// checks it makes.
+  void forgetCharacters(State& st) const;
   /// `v` is one of the characters of the text in `from`.
   void characterOf(State& st, RegionId from, const Value& v);
   /// `for (char c : text)`: a character of the text.

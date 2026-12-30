@@ -97,24 +97,16 @@ int main(int argc, char **argv) {
   return 0;
 })"},
     // Allocation sizes and arithmetic.
-    {"ProductOfHalfTheMaximum", "c", "INTEGER_OVERFLOW", R"(
-void *f(size_t n) {
-  if (n > SIZE_MAX / 2)
-    return NULL;
-  return malloc(n * 16);
-}
-int main(int argc, char **argv) {
-  free(f(strtoul(argv[1], NULL, 10)));
-  return 0;
+    {"UncheckedProduct", "c", "INTEGER_OVERFLOW", R"(
+void f(void) {
+  size_t n;
+  if (scanf("%zu", &n) == 1)
+    free(malloc(n * 16));
 })"},
     {"QuotientOfAnotherNumber", "c", "INTEGER_OVERFLOW", R"(
-int main(void) {
-  int x, y, z;
-  if (scanf("%d %d %d", &x, &y, &z) != 3 || x < 0 || y < 1 || z < 1)
-    return 1;
-  if (x < INT_MAX / z)
+void f(int x, int y, int z) {
+  if (x >= 1000000 && y >= 10000 && x < INT_MAX / z)
     printf("%d\n", x * y);
-  return 0;
 })"},
     // Loops: only a halving or an end of input ends one by itself.
     {"CountedLoop", "c", "UNTRUSTED_LOOP_BOUND", R"(

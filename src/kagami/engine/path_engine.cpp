@@ -333,9 +333,16 @@ void Engine::processBlock(Frame& f, unsigned block, State state) {
   if (!f.visited[block].insert(fingerprint(state)).second)
     return; // an equivalent state was explored from here
   // Iterations run through are bounded by their number, not by this.
-  const size_t allowed =
-      f.depth > 0 ? std::min(options_.limits.statesPerBlock, options_.limits.calleeStates)
-                  : options_.limits.statesPerBlock;
+  // A test of input text meets every character in several ways; given up, the
+  // call would lose the checks it makes.
+  f.readsInput =
+      f.readsInput ||
+      (f.depth > 0 && std::any_of(state.taint.values.begin(), state.taint.values.end(),
+                                  [](const auto& t) { return t.second.has(Taint::kCharacter); }));
+  const size_t allowed = f.depth > 0
+                             ? std::min(options_.limits.statesPerBlock,
+                                        options_.limits.calleeStates * (f.readsInput ? 4 : 1))
+                             : options_.limits.statesPerBlock;
   const bool through = std::any_of(state.loops.begin(), state.loops.end(), [](const auto& l) {
     return l.second.count > 2 && !l.second.widened;
   });
