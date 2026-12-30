@@ -59,6 +59,12 @@ std::optional<Linear> linear(const Context& context, const Value& v, int depth) 
 
 std::optional<long long> mul(std::optional<long long> a, long long b) { return combine("*", a, b); }
 
+/// An object only known as what a pointer points to: there may be more of its
+/// kind behind it.
+bool manyRows(const Universe& u, RegionId object) {
+  return u.get(object).parent == 0 && u.rootKind(object) == RegionKind::Pointee;
+}
+
 /// Memory of the object `object` itself, at offset 0.
 Memory objectMemory(const Context& context, RegionId object) {
   const Universe& u = context.universe();
@@ -89,7 +95,11 @@ Memory objectMemory(const Context& context, RegionId object) {
     if (o->family == Family::None)
       m.storage = Storage::Stack; // alloca
   }
-  if (const Extent* e = u.extent(object)) {
+  // A heap block is as large as it was allocated, not as the array type it was
+  // cast to (`rows = (int(*)[4])buf; rows[2]`), also when the size is lost.
+  const bool block = root == RegionKind::Heap && u.get(object).parent == 0;
+  const bool allocated = o && o->size && u.get(object).parent == 0;
+  if (const Extent* e = allocated || block ? nullptr : u.extent(object)) {
     m.sized = true;
     m.size = {e->bytes, e->bytes};
     m.bytes = Linear::constant(e->bytes);
@@ -109,7 +119,7 @@ Memory objectMemory(const Context& context, RegionId object) {
     return m;
   }
   m.element = u.stride(object);
-  if (o && o->size && u.get(object).parent == 0) {
+  if (allocated) {
     const Bounds count = boundsOf(context, o->size->first);
     const Bounds each = boundsOf(context, o->size->second);
     m.sized = true;
@@ -121,7 +131,37 @@ Memory objectMemory(const Context& context, RegionId object) {
   return m;
 }
 
-std::optional<Memory> view(const Context& context, const Value& v, long long stride, int depth) {
+std::optional<Memory> view(const Context& context, const Value& v, long long stride, int depth);
+
+/// `s > buf` on the path bounds the offset of `s` by that of `buf`.
+void byOrder(const Context& context, const Value& v, long long stride, int depth, Memory& m) {
+  for (const Relation& r : context.state().relations) {
+    if (r.op == 0 || sameValue(r.a, v) == sameValue(r.b, v))
+      continue;
+    const bool left = sameValue(r.a, v);
+    const auto other = view(context, left ? r.b : r.a, stride, depth + 4);
+    if (!other || other->object != m.object)
+      continue;
+    const long long strict = (r.op == 1) == r.truth ? 1 : 0;
+    if (left != r.truth) { // v >(=) other
+      const auto least = combine("+", other->offset.lo, strict);
+      if (!least || (m.offset.lo && *m.offset.lo >= *least))
+        continue;
+      m.offset.lo = least;
+      if (m.offset.hi && *m.offset.hi < *least)
+        m.offset.hi.reset();
+    } else { // v <(=) other: it only narrows what is known
+      const auto most = combine("-", other->offset.hi, strict);
+      if (!most || !m.offset.hi || *m.offset.hi <= *most)
+        continue;
+      m.offset.hi = most;
+    }
+    m.computed = true;
+  }
+}
+
+std::optional<Memory> viewValue(const Context& context, const Value& v, long long stride,
+                                int depth) {
   if (depth > 12)
     return std::nullopt;
   const Universe& u = context.universe();
@@ -130,6 +170,9 @@ std::optional<Memory> view(const Context& context, const Value& v, long long str
     const bool element = r.kind == RegionKind::Element;
     const RegionId object = element ? r.parent : v.id;
     Memory m = objectMemory(context, object);
+    // What `int (*p)[4]` points to may be the first of any number of rows.
+    if (stride && m.size.exact() && *m.size.lo == stride && manyRows(u, object))
+      m.sized = false;
     if (element && r.index < 0) {
       m.offset = {};
       m.at.reset();
@@ -166,10 +209,10 @@ std::optional<Memory> view(const Context& context, const Value& v, long long str
     const Bounds bytes = multiply(boundsOf(context, n), each);
     auto term = times(linearOf(context, n), Linear::constant(info.step));
     if (info.op == "-") {
-      m->offset = subtract(m->offset, bytes);
+      m->offset = together(m->offset, subtract({0, 0}, bytes));
       term = times(term, Linear::constant(-1));
     } else {
-      m->offset = add(m->offset, bytes);
+      m->offset = together(m->offset, bytes);
     }
     m->at = plus(m->at, term);
     if (m->at && m->at->isConstant())
@@ -184,6 +227,13 @@ std::optional<Memory> view(const Context& context, const Value& v, long long str
   m.object = info.region;
   m.offset = {0, 0};
   m.element = info.region ? u.stride(info.region) : 0;
+  return m;
+}
+
+std::optional<Memory> view(const Context& context, const Value& v, long long stride, int depth) {
+  auto m = viewValue(context, v, stride, depth);
+  if (m && m->object && v.isSym())
+    byOrder(context, v, stride, depth, *m);
   return m;
 }
 
@@ -234,7 +284,7 @@ Memory wholeArray(const Context& context, Memory m) {
       break;
     Memory outer = objectMemory(context, r.parent);
     const Extent* inner = u.extent(m.object);
-    if (!inner || !outer.sized)
+    if (!inner || !outer.sized || manyRows(u, r.parent))
       break;
     const auto bytes = mul(r.index, inner->bytes);
     if (!bytes)

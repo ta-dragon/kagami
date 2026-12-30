@@ -2,7 +2,9 @@
 //
 // Signed + - * ++ -- and unary minus whose result can leave the type of the
 // operation, judged on the operand bounds the path has evidence for. Unsigned
-// wraparound is defined and not reported.
+// wraparound is defined and not reported — unless the operand is data from
+// outside the program or a value of rand(): those may be anything their type
+// allows until a condition says otherwise (CWE-190, 191).
 
 #pragma once
 

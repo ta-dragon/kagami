@@ -6,6 +6,9 @@
 //     need more bits than the type has, signed or unsigned (`char c = 0xff`
 //     keeps its bits and is not reported).
 // Conversions to unsigned types and bool are defined by the language.
+//
+// A number from outside the program converted to a narrower type that no
+// condition keeps inside it is reported too (CWE-197).
 
 #pragma once
 

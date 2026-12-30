@@ -7,6 +7,7 @@
 #pragma once
 
 #include "engine/models.h"
+#include "engine/taint_state.h"
 #include "ir/ir.h"
 #include "midend/int_type.h"
 #include "midend/range.h"
@@ -319,6 +320,12 @@ struct Loop {
   bool widened = false;
 };
 
+/// Data from outside the program on this path (taint_state.h).
+struct TaintState {
+  FlatMap<SymId, Taint> values;  ///< numbers, characters, record objects
+  FlatMap<RegionId, Taint> text; ///< memory contents; 0: strtok's hidden pointer
+};
+
 struct State {
   FlatMap<RegionId, Value> store;
   FlatMap<SymId, Facts> facts;
@@ -339,6 +346,7 @@ struct State {
   /// the condition reads: nothing is reported on it.
   bool doubtful = false;
   std::int32_t lastEvent = -1;
+  TaintState taint;
 
   bool escaped(RegionId root) const {
     const Object* o = objects.find(root);

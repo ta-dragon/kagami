@@ -450,11 +450,16 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
       return;
     State before = state;
     const bool loop = b.branch && (b.branch->kind == K::For || b.branch->kind == K::While);
+    // A call in the condition may run a body with conditions of its own.
+    const ir::Node* outerLoop = loop_;
+    const bool outerUnentered = unentered_;
     loop_ = loop ? b.branch : nullptr;
+    unentered_ = loop && !state.loops.find(block);
     Conds outs = condition(std::move(state), b.cond, b.branch);
     if (b.branch && b.branch->kind == K::If && f.depth == 0)
       logCondition(before, b.cond, b.branch, outs);
-    loop_ = nullptr;
+    loop_ = outerLoop;
+    unentered_ = outerUnentered;
     if (fromMacro(b.branch))
       onlyAssumed(outs, before);
     unlinked(outs, b.branch);
@@ -615,12 +620,12 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
     }
     if (n.kind == K::Call || n.kind == K::New || n.kind == K::Delete || n.kind == K::Construct ||
         n.kind == K::Lambda) {
-      memory = true;
       const ir::Node* callee =
           n.kind == K::Call && !n.kids.empty() ? strip(n.kids.front()) : nullptr;
       const TransferModel* t = callee ? findTransfer(callee->name) : nullptr;
+      // strlen and strcmp only read: what a loop with them knows stays.
       if (!t || (t->op != Transfer::Length && t->op != Transfer::Strings))
-        strings = true;
+        memory = strings = true;
     }
   };
   for (const ir::Node* n : code)
@@ -629,27 +634,38 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
   // A counter stays on its side of the value it has now. That prunes paths
   // (`i < 0` after `i++`) but says nothing about how far it gets.
   std::vector<std::pair<RegionId, Value>> counters;
-  if (options_.program) {
-    for (const auto& [decl, way] : direction) {
-      if (!way || addressTaken_.count(decl))
+  for (const auto& [decl, way] : direction) {
+    if (!way || addressTaken_.count(decl))
+      continue;
+    const RegionId region = u_.region(RegionKind::Local, 0, decl);
+    const Value* v = st.store.find(region);
+    const auto type = v ? intTypeOfValue(*v) : std::nullopt;
+    const auto now = type ? knownRange(st, *v) : std::nullopt;
+    if (!now || !type->isSigned)
+      continue;
+    midend::IntRange range = midend::typeRange(*type);
+    // Only -1, 0 and 1 are kept: the next round's `i + 1` has a range one
+    // step further, and the loop state would never repeat.
+    // On the function's own only "not negative" is kept (`plane < n` then says
+    // `n > 0`): more would make `c < 1` after `c++` a condition that is always
+    // false.
+    if (!options_.program) {
+      if (way < 0 || now->lo < 0)
         continue;
-      const RegionId region = u_.region(RegionKind::Local, 0, decl);
-      const Value* v = st.store.find(region);
-      const auto type = v ? intTypeOfValue(*v) : std::nullopt;
-      const auto now = type ? knownRange(st, *v) : std::nullopt;
-      if (!now || !type->isSigned)
-        continue;
-      midend::IntRange range = midend::typeRange(*type);
-      (way > 0 ? range.lo : range.hi) = way > 0 ? now->lo : now->hi;
-      SymInfo info;
-      info.op = "(counter)";
-      info.type = *type;
-      const Value next = Value::sym(u_.newSym(std::move(info)));
-      Facts& f = st.facts[next.id];
-      f.range = range;
-      f.openLow = f.openHigh = true;
-      counters.emplace_back(region, next);
+      range.lo = 0;
+    } else if (way > 0 && now->lo >= -1) {
+      range.lo = std::min<long long>(now->lo, 1);
+    } else if (way < 0 && now->hi <= 1) {
+      range.hi = std::max<long long>(now->hi, -1);
     }
+    SymInfo info;
+    info.op = "(counter)";
+    info.type = *type;
+    const Value next = Value::sym(u_.newSym(std::move(info)));
+    Facts& f = st.facts[next.id];
+    f.range = range;
+    f.openLow = f.openHigh = true;
+    counters.emplace_back(region, next);
   }
 
   // A flag keeps the value this path gave it: there are only so many.
@@ -687,7 +703,8 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
   }
   for (const auto& [region, value] : counters) {
     st.store[region] = value;
-    result_.contextual = true;
+    if (options_.program)
+      result_.contextual = true;
   }
   for (const auto& [region, type] : cursors) {
     const Value v = fresh("(cursor)", type);
@@ -780,6 +797,17 @@ void Engine::collect(State& st, const std::set<int>* live, const std::set<int>* 
                        [&](const Value& a) { return !a.isSym() || self(self, a.id, depth + 1); });
   };
   st.facts.eraseIf([&](const auto& item) { return !observable(observable, item.first, 0); });
+  st.taint.values.eraseIf([&](const auto& item) { return !observable(observable, item.first, 0); });
+  st.taint.text.eraseIf([&](const auto& item) {
+    if (!item.first)
+      return false;
+    const RegionId root = u_.rootOf(item.first);
+    const Region& r = u_.get(root);
+    if (r.kind == RegionKind::Local) // a callee keeps what is known of the caller's
+      return live && own->count(r.key) && !live->count(r.key) && !roots.count(root) &&
+             !st.escaped(root);
+    return r.kind == RegionKind::Pointee && !roots.count(root);
+  });
   std::erase_if(st.relations, [&](const Relation& r) {
     return (r.a.isSym() && !observable(observable, r.a.id, 0)) ||
            (r.b.isSym() && !observable(observable, r.b.id, 0));
@@ -871,6 +899,14 @@ class Describer {
       key.put(static_cast<std::uint64_t>(x));
   }
 
+  void taint(const Taint& t) {
+    key.put(t.flags + 1u);
+    key.put(t.maxLength);
+    key.put(static_cast<std::uint64_t>(t.source ? t.source->id : 0) + 1);
+    region(t.from);
+    key.put(t.alias ? numbers.of(t.alias) + 1 : 0);
+  }
+
   void object(const Object& o) {
     key.put(static_cast<std::uint64_t>(o.status) * 2 + (o.escaped ? 1 : 0));
     if (o.size) {
@@ -908,6 +944,12 @@ std::string Engine::fingerprint(const State& st) const {
     const SymId s = d.numbers.order[i];
     const SymInfo& info = u_.sym(s);
     d.facts(s);
+    if (const Taint* t = st.taint.values.find(s))
+      d.taint(*t);
+    if (info.region) {
+      if (const Taint* t = st.taint.text.find(info.region))
+        d.taint(*t);
+    }
     d.key.put(info.mayBeNull ? static_cast<std::uint64_t>(info.source->id) + 1 : 0);
     d.key.put(info.origin && info.origin != s ? 1 + d.numbers.of(info.origin) : 0);
     d.key.put(info.args.size());
@@ -950,6 +992,22 @@ std::string Engine::fingerprint(const State& st) const {
   for (const auto& [node, old] : st.lost) {
     d.key.put(static_cast<std::uint64_t>(node->id));
     d.region(old);
+  }
+  d.key.bytes += '|';
+  for (const auto& [r, t] : st.taint.text) {
+    if (r && u_.get(u_.rootOf(r)).kind == RegionKind::Pointee)
+      continue; // described with the symbol that names it
+    d.key.put(r);
+    d.taint(t);
+  }
+  for (const auto& [s, t] : st.taint.values) {
+    if (d.numbers.index.count(s))
+      continue;
+    const SymInfo& info = u_.sym(s);
+    d.key.bytes += info.op;
+    for (const Value& a : info.args)
+      d.value(a);
+    d.taint(t);
   }
   d.key.bytes += '|';
   for (const Relation& r : st.relations) {
@@ -1215,7 +1273,9 @@ RunResult Engine::run() {
   f.own = &own_[&fn_];
   f.stepLimit = options_.limits.inlineSteps;
   frame_ = &f;
-  explore(f, {State{}});
+  State entry;
+  taintEntry(entry);
+  explore(f, {std::move(entry)});
   inCondition_ = true;
   finishConditions();
   inCondition_ = false;
