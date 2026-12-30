@@ -253,6 +253,9 @@ struct ReportSite {
 struct RunResult {
   std::vector<std::vector<analysis::Defect>> defects; ///< parallel to the hooks
   std::vector<std::vector<ReportSite>> sites;         ///< parallel to defects
+  /// Every `if` of the function was seen going both ways. A run which knows
+  /// less takes no fewer of them, so it has no condition to report either.
+  bool conditionsSettled = false;
   /// The Program was used: the result differs from the function on its own.
   bool contextual = false;
   bool truncated = false;       ///< a limit cut the exploration short

@@ -1179,6 +1179,13 @@ RunResult Engine::run() {
   finishConditions();
   inCondition_ = false;
   result_.truncated = truncated_;
+  result_.conditionsSettled =
+      std::all_of(cfg_.blocks.begin(), cfg_.blocks.end(), [&](const CfgBlock& b) {
+        if (!b.cond || !b.branch || b.branch->kind != K::If)
+          return true;
+        const auto log = conditions_.find(b.cond);
+        return log != conditions_.end() && log->second.sawTrue && log->second.sawFalse;
+      });
   result_.universe = universe_;
   for (const auto& [decl, node] : decls_)
     result_.variables.emplace(names_[decl], decl);

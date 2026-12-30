@@ -194,7 +194,6 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
   }
   explore(f, std::move(states));
   frame_ = &caller;
-  result_.contextual = true;
 
   if (f.failed) {
     if (limited && (!f.outOfSteps || whole))
@@ -207,6 +206,7 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
     options_.program->noteCostly(fn);
     return std::nullopt;
   }
+  result_.contextual = true; // a call that was given up changes nothing
   const unsigned splits = f.entrySplits + (f.returns.size() > 1);
   for (Out& o : f.returns)
     o.state.splits = splits;
