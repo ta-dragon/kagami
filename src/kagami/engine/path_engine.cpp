@@ -2,6 +2,7 @@
 // state merging, exits.
 
 #include "engine/engine_impl.h"
+#include "engine/external_models.h"
 
 #include <iterator>
 
@@ -173,7 +174,10 @@ void Engine::collectDeclarations(const ir::Node& fn) {
     bool file = false, allocates = n.kind == K::New;
     if (n.kind == K::Call && !n.kids.empty()) {
       const ir::Node* callee = strip(n.kids.front());
-      if (const FunctionModel* m = callee ? findModel(callee->name) : nullptr) {
+      const FunctionModel* m = callee ? findModel(callee->name) : nullptr;
+      if (!m && callee && !bodyOf(callee->declId, callee->name))
+        m = findExternalModel(callee->name, options_.models);
+      if (m) {
         allocates = m->allocates != Family::None || m->reallocates;
         file = isResource(m->allocates);
       }

@@ -401,6 +401,7 @@ DriverResult analyzeHere(const ir::TranslationUnit& tu, const CheckerRegistry& r
   engine::RunOptions run;
   run.limits = engine::limitsForLevel(options.level);
   run.tu = &tu;
+  run.models = options.models;
   const std::set<const ir::Node*> incomplete = incompleteFunctions(tu, fns);
   std::set<int> nullReturners;
   if (!hooks.empty()) {

@@ -122,8 +122,10 @@ struct AnalyzeOptions {
   std::string headerFilter;
   std::vector<std::string> extensions; ///< empty → T-43 default TU set
   std::vector<std::string> clangArgs;  ///< forwarded to each frontend parse
-  GateOptions gate;                    ///< T-62 whole-report gate; all -1 = unset
-  DiffAwareOptions diffAware;          ///< T-63 explicit v0 hunks; empty = no filter
+  /// T-95: configuration files naming allocators and the like (--models).
+  std::vector<std::string> models;
+  GateOptions gate;           ///< T-62 whole-report gate; all -1 = unset
+  DiffAwareOptions diffAware; ///< T-63 explicit v0 hunks; empty = no filter
 };
 
 struct AnalyzeResult {

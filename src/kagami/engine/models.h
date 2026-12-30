@@ -39,6 +39,12 @@ struct FunctionModel {
   bool handle = false;         ///< works on an integer descriptor (open, close)
   bool usesHandle = false;     ///< the first argument is a descriptor in use
   int stream = -1;             ///< argument that must be a valid stream
+  // What external_models.h adds (T-95).
+  bool neverNull = false;       ///< the result is never null
+  bool releasesPointee = false; ///< releases `*argument` and nulls it
+  int releasedArg = 0;          ///< which argument is released
+  int sizeArg = -1;             ///< allocation of `size` (* `count`) bytes
+  int countArg = -1;
 };
 
 /// nullptr for a function the engine knows nothing about.

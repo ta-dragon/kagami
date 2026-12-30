@@ -18,6 +18,9 @@ using midend::IntType;
 
 namespace {
 
+/// How far beyond Limits::depth small functions are followed.
+constexpr int kWrapperDepth = 6;
+
 std::string literalText(const Value& v) {
   if (v.kind == Value::Kind::Null)
     return "null";
@@ -78,18 +81,13 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
                                         const std::vector<Place>& refs, RegionId self) {
   Frame& caller = *frame_;
   const bool limited = options_.program != nullptr;
-  if (caller.depth >= (limited ? options_.limits.depth : 1) || gaveUp_.count(&fn) || stopped_)
+  if (caller.depth >= (limited ? options_.limits.depth + kWrapperDepth : 1) || gaveUp_.count(&fn) ||
+      stopped_)
     return std::nullopt;
   for (const Frame* f = &caller; f; f = f->parent) {
     if (f->fn == &fn)
       return std::nullopt; // recursion
   }
-  const size_t total = options_.limits.inlineSteps;
-  if (limited && (inlineSteps_ >= total || options_.program->costly(fn)))
-    return std::nullopt;
-  // Whether this call has all the steps one may take; with fewer, running out
-  // of them says nothing about the callee.
-  const bool whole = caller.depth == 0 && total - inlineSteps_ >= options_.limits.calleeSteps;
   const midend::Cfg* cfg = nullptr;
   if (options_.program) {
     cfg = options_.program->cfg(fn);
@@ -101,6 +99,16 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
   }
   if (!cfg || cfg->blocks.empty() || (limited && cfg->blocks.size() > options_.limits.calleeBlocks))
     return std::nullopt;
+  // Wrappers of wrappers are followed deeper, and after the steps have run out.
+  const bool small = limited && WrapperFacts::small(fn, *cfg);
+  if (limited && !small && caller.depth >= options_.limits.depth)
+    return std::nullopt;
+  const size_t total = options_.limits.inlineSteps * (small ? 2 : 1);
+  if (limited && (inlineSteps_ >= total || options_.program->costly(fn)))
+    return std::nullopt;
+  // Whether this call has all the steps one may take; with fewer, running out
+  // of them says nothing about the callee.
+  const bool whole = caller.depth == 0 && total - inlineSteps_ >= options_.limits.calleeSteps;
   collectDeclarations(fn);
 
   Frame f;
@@ -113,7 +121,9 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
   f.self = self ? self : u_.region(RegionKind::This, 0, 0);
   f.own = &own_[&fn];
   f.call = call;
-  f.stepLimit = caller.depth == 0 ? std::min(total, inlineSteps_ + options_.limits.calleeSteps)
+  const size_t fair = std::min(total, inlineSteps_ + options_.limits.calleeSteps);
+  f.stepLimit = caller.depth == 0 ? fair
+                : small           ? std::max(fair, caller.stepLimit)
                                   : caller.stepLimit;
 
   State in = st;
@@ -313,6 +323,22 @@ std::optional<Facts> Engine::heard(const State& st, const Value& v) const {
   return was;
 }
 
+/// The null `ret` gives is the answer to what `call` asked (a precondition of
+/// `fn`), not a failure the caller has to expect.
+bool Engine::answersCall(const ir::Node& fn, const ir::Node* ret, const ir::Node* call) {
+  if (!ret || ret->kind != K::Return || !call || call->kind != K::Call)
+    return false;
+  const std::set<size_t>* params = options_.program->wrappers().precondition(fn, ret);
+  if (!params)
+    return false;
+  // With a constant for an argument the condition is decided by the caller.
+  return std::none_of(params->begin(), params->end(), [&](size_t i) {
+    const ir::Node* arg = i + 1 < call->kids.size() ? call->kids[i + 1] : nullptr;
+    const ir::Node* s = strip(arg);
+    return arg && (ir::isNullConstant(arg) || (s && s->kind == K::IntegerLiteral));
+  });
+}
+
 void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
   Frame& f = *frame_;
   const ir::Type* type = f.fn->type ? f.fn->type->returnType : nullptr;
@@ -327,7 +353,7 @@ void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
     info.op = f.fn->name;
     info.pointer = true;
     info.source = f.call;
-    info.mayBeNull = true;
+    info.mayBeNull = !answersCall(*f.fn, at, f.call);
     const SymId s = u_.newSym(std::move(info));
     u_.sym(s).origin = s;
     value = Value::sym(s);

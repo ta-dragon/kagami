@@ -194,6 +194,7 @@ class Engine {
                                   RegionId self);
   /// A path of the current call returns `value`.
   void markStoredNulls(State& st);
+  bool answersCall(const ir::Node& fn, const ir::Node* ret, const ir::Node* call);
   void leaveCallee(State st, Value value, const ir::Node* at);
   /// Objects the call allocated: lost in it, or now the caller's.
   void settleObjects(State& st, const Value& value, const ir::Node* at);
@@ -333,6 +334,9 @@ class Engine {
   void overwrite(State& st, RegionId region);
   /// `v` was passed to code that is not looked into.
   void noteHanded(State& st, const Value& v, bool unseen);
+  /// av_freep(&p): releases what `address` points at and stores null there.
+  void releasePointee(State& st, const Value& address, Family family, const ir::Node* node,
+                      const ir::Node* expr);
   /// Returns false when the path ends here (certain null dereference).
   bool deref(State& st, const Value& pointer, const ir::Node* node, const ir::Node* expr,
              bool byCall = false);

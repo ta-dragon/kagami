@@ -108,7 +108,7 @@ bool initializerKnown(const ir::TranslationUnit& tu, const ir::Node& var) {
 
 Program::Program(const ir::TranslationUnit& tu, const std::vector<ir::Node*>& functions,
                  const std::set<const ir::Node*>& incomplete, const LinkIndex* link, size_t unit)
-    : tu_(tu), link_(link), unit_(unit), nextDecl_(tu.declCount) {
+    : tu_(tu), link_(link), unit_(unit), nextDecl_(tu.declCount), wrappers_(&tu) {
   for (const ir::Node* fn : functions) {
     if (fn && followable(*fn, incomplete))
       bodies_.emplace(fn->declId, fn);

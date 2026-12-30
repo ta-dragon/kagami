@@ -33,6 +33,7 @@
 
 namespace kagami::engine {
 class LinkIndex;
+struct UserModels;
 } // namespace kagami::engine
 
 namespace kagami::analysis {
@@ -58,6 +59,8 @@ struct DriverOptions {
   /// T-89: what the other units of the analysis offer; `unit` is this one.
   const engine::LinkIndex* link = nullptr;
   size_t unit = 0;
+  /// T-95: what a configuration says about functions without a body.
+  const engine::UserModels* models = nullptr;
 };
 
 /// Functions whose IR may lack statements: those with a compile error inside,
