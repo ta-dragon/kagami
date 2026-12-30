@@ -300,6 +300,14 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
             (bits >= 63 || (x << to) < (1LL << bits)))
           st.facts[out.id].range = IntRange{true, x << from, x << to};
       }
+      // What a callee's test says of an operand it says of the result too:
+      // `level--` in a callee that found `level` to be 0.
+      const auto told = [&](const Value& v) {
+        const Facts* f = v.isSym() ? st.facts.find(v.id) : nullptr;
+        return (f && f->assumed) || heard(st, v).has_value();
+      };
+      if (Facts* f = st.facts.find(out.id); f && (told(a) || told(b)))
+        f->assumed = true;
     }
   }
   return out;

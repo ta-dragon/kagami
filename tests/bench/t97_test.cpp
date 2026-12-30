@@ -201,3 +201,16 @@ KAGAMI_REVIEW_CASES(
          "void f(int level){ if(level<0||level>1) return; int*a=calloc(1<<(3*level),4); if(!a) "
          "return;\n"
          "  a[8]=1; }"});
+
+KAGAMI_REVIEW_CASES(
+    T97Derived,
+    // The first call finds the level to be 0 and counts it down; that -1 is no
+    // more evidence than the test it comes from.
+    Case{"counted_down_in_callee", "c", BWD, false,
+         "struct W { int level; int nb[10]; };\n"
+         "static void footer(struct W*w){ if(w->level) w->nb[w->level-1]++; w->level--; }\n"
+         "void show(struct W*w){ footer(w); footer(w); }"},
+    Case{"set_below_zero_before_calls", "c", BWD, true,
+         "struct W { int level; int nb[10]; };\n"
+         "static void footer(struct W*w){ if(w->level) w->nb[w->level-1]++; w->level--; }\n"
+         "void show(struct W*w){ w->level=0; footer(w); footer(w); }"});

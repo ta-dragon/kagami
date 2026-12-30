@@ -196,7 +196,10 @@ class Engine {
   /// The function's own test of a value makes what a callee learned its own.
   void confirm(State& st, const Value& v) {
     if (v.isSym()) {
-      if (Facts* f = st.facts.find(v.id))
+      // Testing a result already known (`level - 1` of a level found to be 0)
+      // tells nothing.
+      Facts* f = st.facts.find(v.id);
+      if (f && !(u_.sym(v.id).interned && f->range && f->range->lo == f->range->hi))
         f->assumed = false;
     }
   }
