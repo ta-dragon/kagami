@@ -431,6 +431,13 @@ std::string Context::token(RegionId region) const {
   const auto it = engine_->tokens_.find(region);
   return it == engine_->tokens_.end() ? std::string() : it->second;
 }
-void Context::report(Report r) { engine_->report(*state_, checker_, std::move(r)); }
+bool Context::handed(const Value& v) const {
+  const Facts* f = facts(v);
+  return f && f->handed;
+}
+void Context::report(Report r) {
+  if (!state_->doubtful)
+    engine_->report(*state_, checker_, std::move(r));
+}
 
 } // namespace kagami::engine

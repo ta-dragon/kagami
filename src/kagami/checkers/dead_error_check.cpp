@@ -12,7 +12,8 @@ DeadErrorCheckChecker::DeadErrorCheckChecker()
 
 void DeadErrorCheckChecker::onCondition(engine::Context& context,
                                         const engine::ConditionSummary& event) {
-  if (event.fromDeref || event.fromLength)
+  // A macro's generic test going one way here is what such tests do.
+  if (event.fromDeref || event.fromLength || event.inMacro)
     return;
   const char* direction = event.outcome ? "always true" : "always false";
   std::string basis;

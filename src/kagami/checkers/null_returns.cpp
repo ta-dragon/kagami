@@ -19,6 +19,9 @@ void NullReturnsChecker::onDeref(engine::Context& context, const engine::DerefEv
     return;
   if (context.vouched(event.pointer) || context.vouched(engine::Value::sym(origin)))
     return;
+  // A function that was given the pointer may be the check.
+  if (context.handed(engine::Value::sym(origin)))
+    return;
   engine::Context::Report r;
   r.defect = defect(476, "MEM03-C");
   r.defect.notes.push_back("pointer '" + event.name + "' from a null-returning callee, unchecked");

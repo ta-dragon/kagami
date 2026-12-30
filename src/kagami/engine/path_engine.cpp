@@ -185,6 +185,7 @@ void Engine::collectDeclarations(const ir::Node& fn) {
             (file ? "res" : "heap") + std::to_string(sites_[&n]);
     }
   });
+  watchConditions(fn);
 }
 
 /// The natural loop of every back edge. A jump into a loop makes the walk
@@ -398,10 +399,14 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
     const auto selector = midend::intTypeOf(typeOf(b.cond));
     const midend::IntType label_t =
         selector ? midend::promoteType(*selector) : midend::IntType{32, true, false};
+    // Without a `default` nothing is left once every enumerator has a case.
+    const bool exhaustive = coversEnum(b);
     for (Out& o : eval(std::move(state), b.cond)) {
       std::vector<std::pair<const CfgEdge*, State>> taken;
       for (const CfgEdge& e : b.succs) {
         if (e.kind != EdgeKind::Case && e.kind != EdgeKind::Default)
+          continue;
+        if (exhaustive && e.kind == EdgeKind::Default && e.cond != "default")
           continue;
         State st = o.state;
         bool feasible = true;
@@ -455,9 +460,19 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
       logCondition(before, b.cond, b.branch, outs);
     loop_ = outerLoop;
     unentered_ = outerUnentered;
+    if (fromMacro(b.branch))
+      onlyAssumed(outs, before);
+    unlinked(outs, b.branch);
+    const bool either =
+        std::any_of(outs.begin(), outs.end(), [](const auto& c) { return c.truth; });
+    const auto body = f.shape->loopBodies.find(block);
     for (CondOut& c : outs) {
-      if (loop && !c.truth && !before.loops.find(block))
+      noteOutcome(c.state, b.branch, c.truth);
+      if (loop && !c.truth && !before.loops.find(block)) {
         unproven(c.state, before);
+        if (either && body != f.shape->loopBodies.end())
+          skipped(c.state, before, body->second, b.cond);
+      }
       // Leaving a loop that was run through: entering it again starts anew.
       if (!c.truth && options_.program) {
         const auto done = [&](unsigned head) {
@@ -524,6 +539,7 @@ bool Engine::counting(const ir::Node* cond) {
 
 void Engine::follow(Frame& f, unsigned from, const CfgEdge& e, State state) {
   if (f.shape->backEdges.count({from, e.target})) {
+    state.tested.clear(); // another iteration may find the world changed
     Loop& loop = state.loops[e.target];
     if (++loop.count >= 2) {
       // With a bound the path decides, the loop runs as it is: the last
@@ -652,11 +668,25 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
     counters.emplace_back(region, next);
   }
 
+  // A flag keeps the value this path gave it: there are only so many.
+  const std::set<int> flags = flagsOf(code);
+  std::vector<std::pair<RegionId, const ir::Type*>> cursors;
+  for (const int decl : guardedCursors(code)) {
+    const RegionId region = u_.region(RegionKind::Local, 0, decl);
+    const Value* v = st.store.find(region);
+    const auto it = decls_.find(decl);
+    if (v && nullness(st, *v) == Nullness::NonNull && !addressTaken_.count(decl) &&
+        it != decls_.end())
+      cursors.emplace_back(region, it->second->type);
+  }
+
   std::vector<RegionId> gone;
   for (const auto& [region, value] : st.store) {
     const Region& r = u_.get(region);
     const Region root = u_.get(r.root);
     const bool local = root.kind == RegionKind::Local;
+    if (local && region == r.root && flags.count(root.key) && !addressTaken_.count(root.key))
+      continue;
     const bool changed = (local && written.count(root.key)) ||
                          (memory && (!local || region != r.root || addressTaken_.count(root.key) ||
                                      st.escaped(r.root)));
@@ -675,6 +705,11 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
     st.store[region] = value;
     if (options_.program)
       result_.contextual = true;
+  }
+  for (const auto& [region, type] : cursors) {
+    const Value v = fresh("(cursor)", type);
+    st.facts[v.id].nullness = Nullness::NonNull;
+    st.store[region] = v;
   }
   std::erase_if(st.uninit, [&](RegionId r) {
     const Region root = u_.get(u_.rootOf(r));
@@ -850,7 +885,7 @@ class Describer {
     key.put(1 + static_cast<std::uint64_t>(f->nullness));
     key.put((f->range ? 1u : 0u) | (f->zeroAdmitted ? 2u : 0u) | (f->fromDeref ? 4u : 0u) |
             (f->openLow ? 8u : 0u) | (f->openHigh ? 16u : 0u) | (f->assumed ? 32u : 0u) |
-            (f->seen ? 64u : 0u) | (f->vouched ? 128u : 0u));
+            (f->seen ? 64u : 0u) | (f->vouched ? 128u : 0u) | (f->handed ? 256u : 0u));
     if (f->seen) {
       key.put(static_cast<std::uint64_t>(f->seen->lo));
       key.put(static_cast<std::uint64_t>(f->seen->hi));
@@ -992,6 +1027,10 @@ std::string Engine::fingerprint(const State& st) const {
   d.key.bytes += '|';
   for (RegionId r : st.uninit)
     d.region(r);
+  d.key.bytes += '|';
+  d.key.put(st.doubtful);
+  for (const auto& [id, value] : st.tested)
+    d.key.put(static_cast<std::uint64_t>(id) * 2 + value);
   d.key.bytes += '|';
   for (int decl : st.fresh)
     d.key.put(static_cast<std::uint64_t>(decl));
@@ -1187,6 +1226,7 @@ void Engine::logCondition(const State& before, const ir::Node* cond, const ir::N
     s.node = cond;
     s.stmt = stmt;
     s.subject = exprText(subject);
+    s.inMacro = fromMacro(stmt);
     declRefs(cond, s.decls);
     s.pointerSubject = isPointerType(typeOf(subject));
     s.nullTest = isNullTest(cond);
