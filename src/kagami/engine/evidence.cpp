@@ -292,7 +292,7 @@ void Engine::unlinked(Conds& outs, const ir::Node* stmt) {
 /// fills, nor that the list it walks is empty.
 void Engine::skipped(State& after, const State& before, const std::vector<const ir::Node*>& body,
                      const ir::Node* cond) {
-  std::set<int> variables, members, read;
+  std::set<int> variables, members, read, through;
   for (const ir::Node* code : body) {
     visit(*code, [&](const ir::Node& n) {
       if (isWrite(n)) {
@@ -305,9 +305,20 @@ void Engine::skipped(State& after, const State& before, const std::vector<const 
             break;
           if (t->kind == K::MemberRef)
             members.insert(t->declId);
-          if (isPointerType(typeOf(t->kids.front())))
+          if (isPointerType(typeOf(t->kids.front()))) {
+            if (const ir::Node* p = bare(t->kids.front()); p && p->kind == K::DeclRef)
+              through.insert(p->declId);
             break; // what it points to is not the variable
+          }
           t = bare(t->kids.front());
+        }
+        if (const ir::Node* t = bare(n.kids.front());
+            t && t->kind == K::Unary && t->opSpelling == "*" && !t->kids.empty()) {
+          const ir::Node* p = bare(t->kids.front());
+          while (p && p->kind == K::Unary && !p->kids.empty()) // `*q++ = x`
+            p = bare(p->kids.front());
+          if (p && p->kind == K::DeclRef)
+            through.insert(p->declId);
         }
       }
       // Given to a call to be filled: `f(&x)`, `f(buffer)`.
@@ -353,6 +364,16 @@ void Engine::skipped(State& after, const State& before, const std::vector<const 
     }
     return false;
   };
+  // Blocks filled through a pointer: the loop that counts is the loop that fills.
+  for (const int decl : through) {
+    const Value* v = after.store.find(u_.region(RegionKind::Local, 0, decl));
+    const RegionId to = !v                             ? 0
+                        : v->kind == Value::Kind::Addr ? v->id
+                        : v->isSym()                   ? u_.sym(v->id).region
+                                                       : 0;
+    if (to)
+      std::erase_if(after.uninit, [&](RegionId r) { return u_.rootOf(r) == u_.rootOf(to); });
+  }
   std::vector<std::pair<RegionId, Value>> gone;
   for (const auto& [region, v] : after.store) {
     // A variable nothing but the loop sets stays "may never be written", and

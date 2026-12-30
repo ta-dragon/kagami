@@ -92,6 +92,27 @@ KAGAMI_REVIEW_CASES(
                "void f(void){ int *p = malloc(4); verify(p); *p = 1; free(p); }"},
     Case{"not_handed", "c", "NULL_RETURNS", true,
          DECLS "void f(void){ int *p = malloc(4); touch(); *p = 1; free(p); }"},
+    // --- the header of a loop a macro writes ---
+    Case{
+        "macro_for_without_step", "c", UNINIT "|DEAD_CODE", false,
+        "#define LOWER(n, i) do { int h = (n); for (i = 0; i < h;) { if (i > 2) i++; else h = i; } "
+        "} while (0)\n"
+        "int f(int n){ int at; LOWER(n, at); return at; }"},
+    Case{"macro_loop_leaves_unset", "c", UNINIT, true,
+         "#define SCAN(n, at) do { int i; for (i = 0; i < (n);) { i++; } } while (0)\n"
+         "int f(int n){ int at; SCAN(n, at); return at; }"},
+    Case{"macro_counting_down", "c", "DEAD_CODE", false,
+         "#define DOWN(i) for (i = 8; i--;)\n"
+         "int f(void){ int i, n = 0; DOWN(i) n += i; return n; }"},
+    // --- a predicate that accepts the pointer ---
+    Case{"predicate_accepts", "c", NUL, false,
+         DECLS NODE "extern int alive(struct node *);\n"
+                    "int f(struct node *n){ if (n != 0) use(1);\n"
+                    "  if (alive(n) && n->v) return 1; return 0; }"},
+    Case{"predicate_about_another", "c", NUL, true,
+         DECLS NODE "extern int alive(struct node *);\n"
+                    "int f(struct node *n, struct node *o){ if (n != 0) use(1);\n"
+                    "  if (alive(o) && n->v) return 1; return 0; }"},
     // --- a new block is not a local array ---
     Case{"heap_is_no_local", "c", "LEAK", false,
          DECLS "void f(int n){ char small[16]; char *p = small;\n"

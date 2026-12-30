@@ -863,6 +863,9 @@ class Lowering {
       const unsigned at = startOffset(clang_getRangeStart(clang_getCursorExtent(kids[i])));
       roles += at < semis[0] ? 'i' : at < semis[1] ? 'c' : 'n';
     }
+    // Parts written by a macro all start where it is used: nothing to tell.
+    if (roles.size() == 2 && (roles == "ii" || roles == "cc" || roles == "nn"))
+      return {};
     return roles;
   }
 

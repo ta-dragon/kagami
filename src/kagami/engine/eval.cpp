@@ -1708,6 +1708,9 @@ void Engine::vouch(Conds& outs, const Value& result, const ir::Node* call) const
     for (CondOut& c : outs) {
       if (!c.truth)
         continue;
+      // A null found earlier is not shown where the predicate accepts it.
+      if (nullness(c.state, a) == Nullness::Null)
+        c.state.facts[a.id].assumed = true;
       c.state.facts[a.id].vouched = true;
       if (origin)
         c.state.facts[origin].vouched = true;
