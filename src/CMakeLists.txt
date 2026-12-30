@@ -101,6 +101,8 @@ add_library(kagami_core STATIC
   kagami/engine/executor.cpp
   kagami/engine/models.cpp
   kagami/engine/path_engine.cpp
+  kagami/engine/link.cpp
+  kagami/engine/pack.cpp
   kagami/engine/program.cpp
   kagami/engine/summary.cpp
   kagami/engine/semantics.cpp

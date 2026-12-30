@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <tuple>
 #include <utility>
@@ -132,6 +133,39 @@ std::vector<CompilationUnitRecord> Store::listCompilationUnits(const std::string
   return rows;
 }
 
+namespace {
+
+/// T-89: the results of a unit can change with the content of another one it
+/// calls into. The last analysis lists what each unit depends on.
+bool addDependents(Store& store, IncrementalResult& result) {
+  const std::string latest = store.latestSnapshotId();
+  if (latest.empty())
+    return store.error.empty();
+  std::set<std::string> dirty;
+  for (const std::string& path : result.changed)
+    dirty.insert(core::normalizePath(path));
+  const std::vector<CompilationUnitRecord> units = store.listUnitDetails(latest);
+  for (bool grew = !dirty.empty(); grew;) {
+    grew = false;
+    for (const CompilationUnitRecord& unit : units) {
+      const std::string source = core::normalizePath(unit.sourcePath);
+      const auto it = std::find(result.unchanged.begin(), result.unchanged.end(), source);
+      if (it == result.unchanged.end() ||
+          std::none_of(unit.includes.begin(), unit.includes.end(), [&](const std::string& file) {
+            return dirty.count(core::normalizePath(file)) != 0;
+          }))
+        continue;
+      result.changed.push_back(*it);
+      result.unchanged.erase(it);
+      dirty.insert(source);
+      grew = true;
+    }
+  }
+  return store.error.empty();
+}
+
+} // namespace
+
 IncrementalResult incrementalScan(Store& store, const IncrementalOptions& options) {
   IncrementalResult result;
   store.error.clear();
@@ -168,6 +202,15 @@ IncrementalResult incrementalScan(Store& store, const IncrementalOptions& option
     return result;
   }
 
+  // A unit that was not there, or is gone, may change what any name means.
+  bool reshaped = false;
+  std::set<std::string> present;
+  for (const std::string& path : paths)
+    present.insert(core::projectRelative(path, options.dir));
+  for (const auto& [name, row] : existing)
+    reshaped = reshaped || !present.count(name);
+  const bool before = !existing.empty();
+
   for (const std::string& path : paths) {
     const std::string normalized = core::projectRelative(path, options.dir);
     std::ifstream in(core::toFsPath(path), std::ios::binary);
@@ -185,6 +228,7 @@ IncrementalResult incrementalScan(Store& store, const IncrementalOptions& option
       continue;
     }
 
+    reshaped = reshaped || (before && previous == existing.end());
     result.changed.push_back(normalized);
     CompilationUnitRecord record;
     record.id = makeCuId(options.snapshotId, normalized);
@@ -198,6 +242,13 @@ IncrementalResult incrementalScan(Store& store, const IncrementalOptions& option
       return result;
     }
     existing[normalized] = record;
+  }
+  if (reshaped) {
+    result.changed.insert(result.changed.end(), result.unchanged.begin(), result.unchanged.end());
+    result.unchanged.clear();
+  } else if (!addDependents(store, result)) {
+    result.error = store.error;
+    return result;
   }
   std::sort(result.changed.begin(), result.changed.end());
   std::sort(result.unchanged.begin(), result.unchanged.end());
