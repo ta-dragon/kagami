@@ -16,8 +16,14 @@
 //     the work list for the later parallel/analyze tasks.
 //   - Store::insertCompilationUnit uses INSERT OR REPLACE and
 //     listCompilationUnits(snapshotId) provides deterministic rows.
-//   - v0 limitations: no dependency tracking, no command/flag capture,
-//     no actual parse in this task; content hash is the whole skip key.
+//   - T-89: a unit also counts as changed when the last analysis in the store
+//     lists a changed one among the files it depends on (calls and globals
+//     across units), and all do when a unit appears or disappears. A changed
+//     unit that newly defines a name another one already called is not seen
+//     here. `analyze` itself always re-analyses every unit, so no stored
+//     result is stale.
+//   - v0 limitations: no command/flag capture, no actual parse in this task;
+//     headers are not hashed.
 
 #pragma once
 
