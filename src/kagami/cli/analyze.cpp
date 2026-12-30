@@ -11,6 +11,7 @@
 #include "report/json.h"
 #include "report/sarif.h"
 
+#include "checkers/api_checkers.h"
 #include "checkers/backward_buffer_overflow.h"
 #include "checkers/buffer_contract.h"
 #include "checkers/compare_before_assign.h"
@@ -456,36 +457,39 @@ DiffAwareResult filterDiffAware(kagami::report::Report& report, const DiffAwareO
 
 bool registerDefaultCheckers(analysis::CheckerRegistry& registry) {
   return addDefaultCheckers<
-      kagami::checkers::BackwardBufferOverflowChecker, kagami::checkers::CompareBeforeAssignChecker,
-      kagami::checkers::DeadErrorCheckChecker, kagami::checkers::DeadCodeChecker,
-      kagami::checkers::DerefAfterNullChecker, kagami::checkers::DivByZeroChecker,
-      kagami::checkers::DoubleFreeChecker, kagami::checkers::ForwardBufferOverflowChecker,
-      kagami::checkers::IntOverflowChecker, kagami::checkers::LeakChecker,
-      kagami::checkers::NullArithChecker, kagami::checkers::NullAssignThenCheckChecker,
-      kagami::checkers::NullForwardChecker, kagami::checkers::NullReturnsChecker,
-      kagami::checkers::OffByOneChecker, kagami::checkers::ResourceLeakChecker,
-      kagami::checkers::SelfAssignmentChecker, kagami::checkers::ShiftProblemChecker,
-      kagami::checkers::TruncatedConversionChecker, kagami::checkers::UninitMemberChecker,
-      kagami::checkers::UninitPtrChecker, kagami::checkers::UninitScalarChecker,
-      kagami::checkers::UseAfterFreeChecker, kagami::checkers::UnusedVariableChecker,
-      kagami::checkers::UnusedFunctionChecker, kagami::checkers::InvalidFreeChecker,
-      kagami::checkers::DeleteMismatchChecker, kagami::checkers::ReallocMisuseChecker,
-      // T-94: control flow and logic.
-      kagami::checkers::TautologicalExprChecker, kagami::checkers::MissingBreakChecker,
-      kagami::checkers::MissingDefaultChecker, kagami::checkers::InfiniteLoopChecker,
-      kagami::checkers::MisleadingBlockChecker, kagami::checkers::OperatorMisuseChecker,
-      kagami::checkers::UnboundedRecursionChecker, kagami::checkers::ReachableAssertChecker,
-      kagami::checkers::RedundantAssignmentChecker, kagami::checkers::LockUsageChecker,
-      // T-91: taint.
-      kagami::checkers::FormatStringChecker, kagami::checkers::CommandInjectionChecker,
-      kagami::checkers::PathTraversalChecker, kagami::checkers::SqlInjectionChecker,
-      kagami::checkers::LdapInjectionChecker, kagami::checkers::LibraryPathChecker,
-      kagami::checkers::ConfigControlChecker, kagami::checkers::UntrustedCopyChecker,
-      kagami::checkers::AllocationSizeChecker, kagami::checkers::UnboundedWorkChecker,
-      kagami::checkers::SignExtensionChecker,
-      // T-90: buffer sizes and string lengths.
-      kagami::checkers::BufferSizeMismatchChecker, kagami::checkers::MissingNulTerminationChecker,
-      kagami::checkers::StrFuncMisuseChecker, kagami::checkers::AllocSizeMismatchChecker>(registry);
+             kagami::checkers::BackwardBufferOverflowChecker,
+             kagami::checkers::CompareBeforeAssignChecker, kagami::checkers::DeadErrorCheckChecker,
+             kagami::checkers::DeadCodeChecker, kagami::checkers::DerefAfterNullChecker,
+             kagami::checkers::DivByZeroChecker, kagami::checkers::DoubleFreeChecker,
+             kagami::checkers::ForwardBufferOverflowChecker, kagami::checkers::IntOverflowChecker,
+             kagami::checkers::LeakChecker, kagami::checkers::NullArithChecker,
+             kagami::checkers::NullAssignThenCheckChecker, kagami::checkers::NullForwardChecker,
+             kagami::checkers::NullReturnsChecker, kagami::checkers::OffByOneChecker,
+             kagami::checkers::ResourceLeakChecker, kagami::checkers::SelfAssignmentChecker,
+             kagami::checkers::ShiftProblemChecker, kagami::checkers::TruncatedConversionChecker,
+             kagami::checkers::UninitMemberChecker, kagami::checkers::UninitPtrChecker,
+             kagami::checkers::UninitScalarChecker, kagami::checkers::UseAfterFreeChecker,
+             kagami::checkers::UnusedVariableChecker, kagami::checkers::UnusedFunctionChecker,
+             kagami::checkers::InvalidFreeChecker, kagami::checkers::DeleteMismatchChecker,
+             kagami::checkers::ReallocMisuseChecker,
+             // T-94: control flow and logic.
+             kagami::checkers::TautologicalExprChecker, kagami::checkers::MissingBreakChecker,
+             kagami::checkers::MissingDefaultChecker, kagami::checkers::InfiniteLoopChecker,
+             kagami::checkers::MisleadingBlockChecker, kagami::checkers::OperatorMisuseChecker,
+             kagami::checkers::UnboundedRecursionChecker, kagami::checkers::ReachableAssertChecker,
+             kagami::checkers::RedundantAssignmentChecker, kagami::checkers::LockUsageChecker,
+             // T-91: taint.
+             kagami::checkers::FormatStringChecker, kagami::checkers::CommandInjectionChecker,
+             kagami::checkers::PathTraversalChecker, kagami::checkers::SqlInjectionChecker,
+             kagami::checkers::LdapInjectionChecker, kagami::checkers::LibraryPathChecker,
+             kagami::checkers::ConfigControlChecker, kagami::checkers::UntrustedCopyChecker,
+             kagami::checkers::AllocationSizeChecker, kagami::checkers::UnboundedWorkChecker,
+             kagami::checkers::SignExtensionChecker,
+             // T-90: buffer sizes and string lengths.
+             kagami::checkers::BufferSizeMismatchChecker,
+             kagami::checkers::MissingNulTerminationChecker, kagami::checkers::StrFuncMisuseChecker,
+             kagami::checkers::AllocSizeMismatchChecker>(registry) &&
+         kagami::checkers::addApiCheckers(registry);
 }
 
 AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerRegistry& registry) {

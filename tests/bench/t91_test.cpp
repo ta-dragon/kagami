@@ -350,8 +350,8 @@ TEST(T91Sink, UnboundedCopies) {
 // One defect, one report: the buffer checkers see the same access (T-90).
 TEST(T91Sink, OneReportPerDefect) {
   // A call that cannot be told the size: the misuse, once.
-  auto ds = analyzeC("void bad(void) { char d[8]; scanf(\"%s\", d); }\n"
-                     "void good(void) { char d[8]; scanf(\"%7s\", d); }\n");
+  auto ds = analyzeC("void bad(void) { char d[8]; if (scanf(\"%s\", d) != 1) return; }\n"
+                     "void good(void) { char d[8]; if (scanf(\"%7s\", d) != 1) return; }\n");
   ASSERT_EQ(ds.size(), 1u) << describe(ds);
   EXPECT_EQ(ds[0].checker.name, "STR_FUNC_MISUSE");
   // A length from outside that certainly leaves the buffer: the input, once,
