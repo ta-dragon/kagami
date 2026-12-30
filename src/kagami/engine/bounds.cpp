@@ -80,6 +80,9 @@ std::optional<Bounds> derived(const Context& context, const SymInfo& info, int d
     out = {0, std::min(*a.hi, *b.lo - 1)};
   } else if (op == "<<" && b.exact() && *b.lo >= 0 && *b.lo < 62 && natural) {
     out = multiply(a, {1LL << *b.lo, 1LL << *b.lo});
+  } else if (op == "<<" && a.exact() && *a.lo > 0 && b.lo && b.hi && *b.lo >= 0 && *b.hi < 62 &&
+             *a.lo <= (LLONG_MAX >> *b.hi)) {
+    out = {*a.lo << *b.lo, *a.lo << *b.hi}; // `1 << (3 * level)`
   } else if (op == ">>" && b.exact() && *b.lo >= 0 && *b.lo < 63 && natural) {
     out = {*a.lo >> *b.lo, std::nullopt};
     if (a.hi)

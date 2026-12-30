@@ -292,6 +292,13 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
         const long long min = -(1LL << (t->width - 1)), max = -(min + 1);
         if (lo <= max && hi >= min)
           st.facts[out.id].range = IntRange{true, std::max(lo, min), std::min(hi, max)};
+      } else if (op == "<<" && t && t->width <= 64 && ra->range.lo == ra->range.hi) {
+        // `1 << (3 * level)`: a constant shifted by a count with known limits.
+        const long long x = ra->range.lo, from = rb->range.lo, to = rb->range.hi;
+        const unsigned bits = t->width - (t->isSigned ? 1 : 0);
+        if (x > 0 && from >= 0 && to < std::min(bits, 63u) && x <= (LLONG_MAX >> to) &&
+            (bits >= 63 || (x << to) < (1LL << bits)))
+          st.facts[out.id].range = IntRange{true, x << from, x << to};
       }
     }
   }

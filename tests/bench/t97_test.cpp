@@ -184,3 +184,20 @@ KAGAMI_REVIEW_CASES(
          "struct D { long x, y; };\n"
          "void f(void){ struct D*t=calloc(3,sizeof(*t)); if(!t) return;\n"
          "  for(unsigned i=0;i<=3;i++) t[i].y=1; }"});
+
+KAGAMI_REVIEW_CASES(
+    T97Shift,
+    // `1 << (3 * level)` with level 3 or 4 is at least 512: a loop up to it
+    // does not end after two rounds.
+    Case{"shifted_size", "c", ANY, false,
+         "extern void* calloc(unsigned long, unsigned long);\n"
+         "static int count(int level,int*n){ if(level<1||level>6) return 1; *n=1<<(3*level); "
+         "return 0; }\n"
+         "void f(int level){ int n; if(level<3||level>4) return; if(count(level,&n)) return;\n"
+         "  int*a=calloc(n,4); if(!a) return; for(int i=0;i<n;i++) a[i]=0;\n"
+         "  for(int i=0;i<64;i++) if(a[i]>0) a[i]/=2; }"},
+    Case{"shifted_size_too_small", "c", FWD, true,
+         "extern void* calloc(unsigned long, unsigned long);\n"
+         "void f(int level){ if(level<0||level>1) return; int*a=calloc(1<<(3*level),4); if(!a) "
+         "return;\n"
+         "  a[8]=1; }"});
