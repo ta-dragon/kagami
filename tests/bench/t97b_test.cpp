@@ -100,6 +100,13 @@ KAGAMI_REVIEW_CASES(
                "void f(void){ int *p = malloc(4); verify(p); *p = 1; free(p); }"},
     Case{"not_handed", "c", "NULL_RETURNS", true,
          DECLS "void f(void){ int *p = malloc(4); touch(); *p = 1; free(p); }"},
+    Case{"macro_bound_still_bounds", "c", "SHIFT_PROBLEM", false,
+         "#define NEED(n) do { if ((n) < 8) (n) += 8; } while (0)\n"
+         "unsigned long f(unsigned long c, int lc){ if (lc < 0) return 0;\n"
+         "  NEED(lc); lc -= 8; return c >> lc; }"},
+    Case{"shift_below_zero", "c", "SHIFT_PROBLEM", true,
+         "unsigned long f(unsigned long c, int lc){ if (lc < 0) return 0;\n"
+         "  lc -= 8; return c >> lc; }"},
     // --- the header of a loop a macro writes ---
     Case{
         "macro_for_without_step", "c", UNINIT "|DEAD_CODE", false,

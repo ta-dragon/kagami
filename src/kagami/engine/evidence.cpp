@@ -73,16 +73,21 @@ bool Engine::fromMacro(const ir::Node* n) const {
          options_.tu->macroSpellings.count(std::make_tuple(n->loc.file, n->loc.line, n->loc.col));
 }
 
+/// A bound a macro's test gives still bounds: only the null or zero it
+/// suggests is no evidence.
 void Engine::onlyAssumed(Conds& outs, const State& before) const {
   for (CondOut& c : outs) {
-    std::vector<SymId> learned;
+    std::vector<SymId> learned, admitted;
     for (const auto& [s, facts] : c.state.facts) {
       const Facts* was = before.facts.find(s);
       const bool null =
           facts.nullness == Nullness::Null && (!was || was->nullness != Nullness::Null);
-      const bool narrowed = facts.range && (!was || !was->range || !(*was->range == *facts.range));
-      if (null || narrowed)
+      const bool zero = facts.range && facts.range->lo == 0 && facts.range->hi == 0 &&
+                        (!was || !was->range || !(*was->range == *facts.range));
+      if (null || zero)
         learned.push_back(s);
+      if (facts.zeroAdmitted && !(was && was->zeroAdmitted))
+        admitted.push_back(s);
     }
     for (const SymId s : learned) {
       const Facts* was = before.facts.find(s);
@@ -90,8 +95,9 @@ void Engine::onlyAssumed(Conds& outs, const State& before) const {
       if (!facts.assumed)
         facts.seen = was ? was->range : std::nullopt;
       facts.assumed = true;
-      facts.zeroAdmitted = was && was->zeroAdmitted;
     }
+    for (const SymId s : admitted)
+      c.state.facts[s].zeroAdmitted = false;
   }
 }
 
