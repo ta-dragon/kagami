@@ -290,7 +290,10 @@ class Engine {
   bool stopped_ = false;
   int inlineDepth_ = 0;
   const ir::Node* loop_ = nullptr; ///< loop whose condition is being evaluated
-  NodeSet written_;                ///< subscripts, `*p` and `p->m` that are stored to
+  /// That loop has not run yet: leaving it here says little about its limit
+  /// (`for (i = 0; i < n; i++) ...; a[n - 1]`), so it is no evidence.
+  bool unentered_ = false;
+  NodeSet written_; ///< subscripts, `*p` and `p->m` that are stored to
 
   // Declarations of the function.
   std::set<int> locals_;                 ///< automatic variables and parameters

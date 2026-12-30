@@ -398,10 +398,12 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
     State before = state;
     const bool loop = b.branch && (b.branch->kind == K::For || b.branch->kind == K::While);
     loop_ = loop ? b.branch : nullptr;
+    unentered_ = loop && !state.loops.find(block);
     Conds outs = condition(std::move(state), b.cond, b.branch);
     if (b.branch && b.branch->kind == K::If && inlineDepth_ == 0)
       logCondition(before, b.cond, b.branch, outs);
     loop_ = nullptr;
+    unentered_ = false;
     for (CondOut& c : outs) {
       for (const CfgEdge& e : b.succs) {
         if (e.kind == (c.truth ? EdgeKind::True : EdgeKind::False))
@@ -473,12 +475,12 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
       written.insert(n.declId);
     if (n.kind == K::Call || n.kind == K::New || n.kind == K::Delete || n.kind == K::Construct ||
         n.kind == K::Lambda) {
-      memory = true;
       const ir::Node* callee =
           n.kind == K::Call && !n.kids.empty() ? strip(n.kids.front()) : nullptr;
       const TransferModel* t = callee ? findTransfer(callee->name) : nullptr;
+      // strlen and strcmp only read: what a loop with them knows stays.
       if (!t || (t->op != Transfer::Length && t->op != Transfer::Strings))
-        strings = true;
+        memory = strings = true;
     }
   };
   for (const ir::Node* n : code)

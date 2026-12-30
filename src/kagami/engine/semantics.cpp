@@ -601,8 +601,9 @@ bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, boo
       };
       bool refined = false, ok = true;
       // Each new limit is only as good as the one of the other side it came from.
-      const bool aLow = isOpen(st, a, false), aHigh = isOpen(st, a, true);
-      const bool bLow = isOpen(st, b, false), bHigh = isOpen(st, b, true);
+      const bool weak = unentered_ && !truth;
+      const bool aLow = weak || isOpen(st, a, false), aHigh = weak || isOpen(st, a, true);
+      const bool bLow = weak || isOpen(st, b, false), bHigh = weak || isOpen(st, b, true);
       const auto narrow = [&](const Value& v, long long lo, long long hi, bool zeroCheck,
                               bool openLow, bool openHigh) {
         refined = true;

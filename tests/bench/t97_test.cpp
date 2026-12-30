@@ -113,3 +113,18 @@ KAGAMI_REVIEW_CASES(
          "void f(void){ const char*d=dir(); const char*p; if(d) p=d; else p=\"\";\n"
          "  for(;;){ int n=step(p); if(n<=0 || p[0]=='\\0') break; p+=n; if(p[0]=='/') p++; } }"},
     Case{"past_empty_string", "c", FWD, true, "int f(void){ const char*p=\"\"; return p[1]; }"});
+
+KAGAMI_REVIEW_CASES(
+    T97Loops,
+    // A loop that did not run is no evidence that its limit is 0.
+    Case{"last_after_loop", "c", ANY, false,
+         "void f(int w){ char b[64]; if(w>64) return; int j; for(j=0;j<w-1;j++) b[j]=0; b[w-1]=1; "
+         "}"},
+    Case{"last_after_test", "c", BWD, true,
+         "void f(int w){ char b[64]; if(w>0) return; b[w-1]=1; }"},
+    // strlen in a loop writes nothing: what was tested before stays.
+    Case{"first_argument_tested", "c", ANY, false,
+         LIBC "void f(char**argv){ char b[64]; char*d=b; const char*s; char**p=argv; int n=0;\n"
+              "  if(*p==0) return; while(*p) n+=strlen(*p++); if(n>=64) return; p=argv;\n"
+              "  while((s=*p++)!=0){ while((*d++=*s++)!=0); d[-1]=' '; } d[-1]=0; use(b); }"},
+    Case{"nothing_copied", "c", BWD, true, "void f(void){ char b[64]; char*d=b; d[-1]=0; }"});
