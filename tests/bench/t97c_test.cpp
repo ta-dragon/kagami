@@ -20,6 +20,9 @@ std::string withDeclarations(const std::string& body, const std::string& ext) {
   return out;
 }
 
+/// The programs are POSIX ones: `long` holds more than `int` on every host.
+const char* const kTarget = "--target=x86_64-linux-gnu";
+
 bool isStyle(const analysis::Defect& d) { return d.checker.id.rfind("KGM-STY-", 0) == 0; }
 
 class Correct : public ::testing::TestWithParam<const char*> {};
@@ -30,7 +33,7 @@ TEST_P(Correct, NothingIsReported) {
   const std::string body = fixture(name);
   ASSERT_FALSE(body.empty());
   std::vector<analysis::Defect> wrong;
-  for (const auto& d : analyzeSource(withDeclarations(body, ext), ext)) {
+  for (const auto& d : analyzeSource(withDeclarations(body, ext), ext, kTarget)) {
     // A buffer report of safe07.c's writer loop belongs to the buffer checkers.
     if (isStyle(d) || d.checker.name == "FORWARD_BUFFER_OVERFLOW")
       continue;
@@ -57,7 +60,7 @@ class Defective : public ::testing::TestWithParam<Twin> {};
 
 TEST_P(Defective, IsStillReported) {
   const Twin& t = GetParam();
-  const auto defects = analyzeSource(withDeclarations(t.src, t.ext), t.ext);
+  const auto defects = analyzeSource(withDeclarations(t.src, t.ext), t.ext, kTarget);
   EXPECT_TRUE(std::any_of(defects.begin(), defects.end(),
                           [&](const auto& d) { return d.checker.name == t.checker; }))
       << t.src << "\nreported:\n"
