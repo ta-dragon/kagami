@@ -3,6 +3,7 @@ file(GLOB KAGAMI_REVIEW_TESTS CONFIGURE_DEPENDS review/*.cpp bench/*.cpp)
 
 add_executable(kagami_tests
   ${KAGAMI_REVIEW_TESTS}
+  git_env.cpp
   acceptance_test.cpp
   analysis_test.cpp
   build_test.cpp

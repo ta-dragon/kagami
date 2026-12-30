@@ -121,6 +121,24 @@ In order of expected gain per effort, as a hypothesis to test:
 About a fifth of the cases (14 of 68) show no local error at all, so a perfect
 function-level analyser would still miss them.
 
+## Wrong reports on real code
+
+After T-92 and T-94, 28 reports of the memory and arithmetic checkers in the tune half
+were drawn at random and read with a few lines around them (not a full audit). Patterns that are wrong in general:
+
+| pattern | example |
+|---|---|
+| `array[i]` is taken for the same object after `i++`: a loop that frees each element is a double free | krb5 `free_berdata` |
+| deleting while iterating (uthash `HASH_ITER` + `HASH_DEL` + `free`): use after free | nDPI `deleteReceivers` |
+| a loop bound is compared with an array the loop does not index by its counter; "one iteration too few" | LibRaw `foveon_sd_load_raw`, FFmpeg `viv_read_packet` |
+| a one-element array at the end of a record (`sections[1]`) stands for a longer one | binutils `elf.c` |
+| `if (s == NULL) s = "";` then a loop over `s` stopped by the NUL: past the end | libarchive `set_str` |
+| a project assertion is not seen as a check | FFmpeg `av_assert2(size)` |
+
+T-97 deals with them. True ones among the new checkers: a stream from `popen` closed with
+`fclose` (FFmpeg `compute_status`), `descsz >= 4 || descsz <= 20` (file `do_bid_note`),
+`p = realloc(p, n)` that loses the block (libarchive, radare2, oniguruma).
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and
