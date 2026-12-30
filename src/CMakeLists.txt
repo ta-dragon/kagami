@@ -22,6 +22,7 @@ add_library(kagami_core STATIC
   kagami/cli/database.cpp
   kagami/cli/git_diff.cpp
   kagami/core/path.cpp
+  kagami/core/deep_stack.cpp
   kagami/core/json_reader.cpp
   kagami/cli/report.cpp
   kagami/cli/triage.cpp
@@ -140,6 +141,12 @@ if(KAGAMI_HAVE_LIBCLANG)
   target_sources(kagami_core PRIVATE kagami/frontend/clang_frontend.cpp)
   target_include_directories(kagami_core PUBLIC ${KAGAMI_CLANG_C_INCLUDE_DIR})
   target_link_libraries(kagami_core PUBLIC ${KAGAMI_LIBCLANG_LIBRARY})
+  # libclang.dll has a C runtime of its own, which reads the environment when it
+  # is loaded: load it late, after prepareLibclang() has set a variable.
+  if(MSVC AND KAGAMI_LIBCLANG_DLL)
+    target_link_libraries(kagami_core PUBLIC delayimp)
+    target_link_options(kagami_core PUBLIC /DELAYLOAD:libclang.dll)
+  endif()
   target_compile_definitions(kagami_core PUBLIC KAGAMI_HAVE_CLANG=1)
   # Outside Windows libclang resolves its built-in headers (stddef.h, ...)
   # against the working directory, so the frontend has to name them.

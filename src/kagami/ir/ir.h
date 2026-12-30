@@ -290,6 +290,7 @@ struct TranslationUnit {
   std::map<int, Symbol> symbols;
   std::map<int, std::string> fieldNames;
   int declCount = 0;            ///< declIds are below this
+  int nesting = 0;              ///< deepest level of the tree as lowered (T-99)
   std::unique_ptr<Arena> arena; ///< Owns all nodes and types
 };
 

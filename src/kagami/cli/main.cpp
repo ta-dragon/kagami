@@ -13,6 +13,7 @@
 #include "cli/database.h"
 #include "cli/report.h"
 #include "cli/triage.h"
+#include "core/deep_stack.h"
 #include "core/path.h"
 #include "core/version.h"
 #include "dashboard/serve.h"
@@ -1427,7 +1428,11 @@ int wmain(int argc, wchar_t** wargv) {
   const UINT codepage = GetConsoleOutputCP(); // 0 when there is no console
   if (codepage)
     SetConsoleOutputCP(CP_UTF8);
-  const int code = run(argc, argv.data());
+#ifdef KAGAMI_HAVE_CLANG
+  kagami::frontend::prepareLibclang();
+#endif
+  int code = 0;
+  kagami::core::onDeepStack([&] { code = run(argc, argv.data()); });
   std::cout.flush();
   if (codepage)
     SetConsoleOutputCP(codepage);
@@ -1437,6 +1442,11 @@ int wmain(int argc, wchar_t** wargv) {
 int main(int argc, char** argv) {
   if (const auto code = capture::runCompilerWrapper({argv, argv + argc}))
     return *code;
-  return run(argc, argv);
+#ifdef KAGAMI_HAVE_CLANG
+  kagami::frontend::prepareLibclang();
+#endif
+  int exitCode = 0;
+  kagami::core::onDeepStack([&] { exitCode = run(argc, argv); });
+  return exitCode;
 }
 #endif
