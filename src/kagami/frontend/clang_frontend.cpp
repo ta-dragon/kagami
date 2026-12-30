@@ -1663,6 +1663,21 @@ class Lowering {
       if (unevaluated) {
         for (CXCursor child : kids)
           lowerUnevaluated(n, child);
+      } else if (kind == CXCursor_CompoundLiteralExpr) {
+        // `(__typeof__(x->f) *){p}`: only the initializer runs.
+        CXCursor init = clang_getNullCursor();
+        for (CXCursor child : kids) {
+          if (clang_isExpression(clang_getCursorKind(child)))
+            init = child;
+        }
+        for (CXCursor child : kids) {
+          if (clang_equalCursors(child, init))
+            lowerChildList(n, {child});
+          else if (clang_isExpression(clang_getCursorKind(child)))
+            lowerUnevaluated(n, child);
+          else
+            lowerChildList(n, {child});
+        }
       } else {
         lowerChildList(n, kids);
       }

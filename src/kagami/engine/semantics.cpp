@@ -322,6 +322,16 @@ std::optional<bool> Engine::decide(const State& st, CmpOp op, const Value& a, co
   if (isPointerValue(a) || isPointerValue(b)) {
     if (op != CmpOp::Eq)
       return std::nullopt;
+    // A fresh block is no variable and no literal.
+    const auto block = [&](const Value& v) { return v.isSym() && u_.sym(v.id).op == "alloc"; };
+    const auto storage = [&](const Value& v) {
+      if (v.kind != Value::Kind::Addr)
+        return false;
+      const RegionKind k = u_.rootKind(v.id);
+      return k == RegionKind::Local || k == RegionKind::Global || k == RegionKind::Literal;
+    };
+    if ((block(a) && storage(b)) || (block(b) && storage(a)))
+      return false;
     const Nullness na = nullness(st, a), nb = nullness(st, b);
     if (na == Nullness::Null && nb == Nullness::Null)
       return true;
@@ -558,10 +568,19 @@ bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, boo
     if (op != CmpOp::Eq)
       return true;
     const Nullness na = nullness(st, a), nb = nullness(st, b);
+    // `p == q` with `q` found null is no test of `p` against null.
+    const auto matched = [&](const Value& v, const Value& other) {
+      const bool unknown = v.isSym() && nullness(st, v) == Nullness::Unknown;
+      if (!(truth ? setNull(st, v) : setNonNull(st, v)))
+        return false;
+      if (truth && unknown && other.isSym())
+        st.facts[v.id].assumed = true;
+      return true;
+    };
     if (na == Nullness::Null)
-      return truth ? setNull(st, b) : setNonNull(st, b);
+      return matched(b, a);
     if (nb == Nullness::Null)
-      return truth ? setNull(st, a) : setNonNull(st, a);
+      return matched(a, b);
     if (truth && na == Nullness::NonNull && !setNonNull(st, b))
       return false;
     if (truth && nb == Nullness::NonNull && !setNonNull(st, a))
@@ -852,6 +871,10 @@ void Engine::overwrite(State& st, RegionId region) {
 
 void Engine::store(State& st, const Place& p, Value v) {
   v = convert(st, v, p.type);
+  if (!st.tested.empty()) {
+    const Region r = p.region ? u_.get(p.region) : Region{};
+    forgetOutcomes(st, p.decl, r.kind == RegionKind::Field ? r.key : -1);
+  }
   if (!p.region) {
     escape(st, v);
     clobber(st);

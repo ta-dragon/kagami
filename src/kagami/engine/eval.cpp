@@ -1451,6 +1451,7 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
 
   // Unknown code: whatever it can reach may change or be kept.
   for (size_t i = 0; i < args.size(); ++i) {
+    noteHanded(st, args[i], !target); // a body in this file does its checking here
     if (i < refs.size() && refs[i].region && !isConstTarget(param(i))) {
       escapeRegion(st, refs[i].region);
       havoc(st, refs[i].region);
@@ -1461,6 +1462,18 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   clobber(st, target != nullptr);
   const Value v = result(name.empty() ? "(call)" : name);
   return done(std::move(st), v);
+}
+
+void Engine::noteHanded(State& st, const Value& v, bool unseen) {
+  if (unseen && v.isSym()) {
+    const SymId origin = u_.sym(v.id).origin;
+    if (origin && u_.sym(origin).mayBeNull)
+      st.facts[origin].handed = true;
+  } else if (v.kind == Value::Kind::Addr) {
+    const Region& root = u_.get(u_.rootOf(v.id));
+    if (root.kind == RegionKind::Local || root.kind == RegionKind::Global)
+      forgetOutcomes(st, root.key, -1);
+  }
 }
 
 /// `%s` reads what it is given.
@@ -1741,8 +1754,27 @@ Conds Engine::branchCompare(State st, const std::string& op, const Value& a, con
     record(s, std::move(e));
     out.push_back({std::move(s), truth});
   };
-  confirm(st, a);
-  confirm(st, b);
+  const auto constant = [](const Value& v) {
+    return v.kind == Value::Kind::Int || v.kind == Value::Kind::Null;
+  };
+  if (constant(b))
+    confirm(st, a);
+  if (constant(a))
+    confirm(st, b);
+  // `i <= n` with a counter at 0 is no check that leaves `n` zero.
+  std::vector<SymId> unchecked;
+  const auto spelled = [](const ir::Node* e) {
+    const ir::Node* s = strip(e);
+    return s && (s->intValue || s->kind == K::SizeOf);
+  };
+  if (loop_ && stmt == loop_ && n->kids.size() == 2 && !spelled(n->kids[0]) &&
+      !spelled(n->kids[1])) {
+    for (const Value& v : {a, b}) {
+      const Facts* f = v.isSym() ? st.facts.find(v.id) : nullptr;
+      if (v.isSym() && !(f && f->zeroAdmitted))
+        unchecked.push_back(v.id);
+    }
+  }
   State whenTrue = st, whenFalse = std::move(st);
   const bool canBeTrue = assume(whenTrue, op, a, b, true);
   const bool canBeFalse = assume(whenFalse, op, a, b, false);
@@ -1755,6 +1787,12 @@ Conds Engine::branchCompare(State st, const std::string& op, const Value& a, con
     take(std::move(whenTrue), true);
   if (canBeFalse)
     take(std::move(whenFalse), false);
+  for (const SymId s : unchecked) {
+    for (CondOut& c : out) {
+      if (Facts* f = c.state.facts.find(s))
+        f->zeroAdmitted = false;
+    }
+  }
   return out;
 }
 
