@@ -90,6 +90,14 @@ def load_cases(root, pattern=None, split=None):
     return cases
 
 
+def linux_env():
+    """The environment without the Windows directories WSL adds to PATH: clang
+    looks for a tool chain in each of them for every file, which is slow."""
+    path = os.environ.get("PATH", "").split(os.pathsep)
+    return {**os.environ,
+            "PATH": os.pathsep.join(p for p in path if not p.startswith("/mnt/"))}
+
+
 def run_batch(kagami, root, work, index, cases, timeout, extra):
     """Analyse a batch; one that fails or times out is halved to find the case."""
     tmp = os.path.join(work, f"b{index}")
@@ -117,7 +125,7 @@ def run_batch(kagami, root, work, index, cases, timeout, extra):
                     [kagami, "analyze", "--captured", "s", *store, "--allow-partial",
                      "--format", "json", "--out", out]):
             p = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                               timeout=timeout, cwd=tmp)
+                               timeout=timeout, cwd=tmp, env=linux_env())
             log += p.stdout + p.stderr
             code = p.returncode
             if code not in (0, 1):
@@ -350,7 +358,9 @@ def cmd_score(a):
             else:
                 verdicts = [(judge(c, d), d) for d in r.get("defects", [])]
             n = collections.Counter(v for v, _ in verdicts)
-            for key in ((c["split"], c["group"]), (c["split"], "TOTAL")):
+            # "area/kind" groups are also summed per area.
+            area = {c["group"].split("/")[0], c["group"], "TOTAL"}
+            for key in ((c["split"], g) for g in area):
                 t = rows[key]
                 t["errors"] += "error" in r
                 partial = r.get("incomplete", 0) > 0

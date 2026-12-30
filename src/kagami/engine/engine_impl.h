@@ -209,6 +209,8 @@ class Engine {
                  const std::vector<Place>& refs, const ir::Node* target, RegionId self);
   Outs evalNew(State st, const ir::Node* n);
   Outs evalDelete(State st, const ir::Node* n);
+  void readPrinted(State& st, const ir::Node* call, const std::vector<Value>& args);
+  void noteMapFailed(Conds& outs, bool equal, const ir::Node* n, const Value& a, const Value& b);
   Outs havocExpression(State st, const ir::Node* n);
   /// Every operand in order, forking as needed.
   Outs evalAll(State st, const std::vector<ir::Node*>& kids);
@@ -264,6 +266,13 @@ class Engine {
   void release(State& st, const Value& pointer, Family family, const ir::Node* node,
                const ir::Node* expr);
   Value allocate(State& st, const ir::Node* site, Family family, bool nonNull);
+  /// CWE of releasing `pointer`, 0 when it may well be what an allocator returned.
+  int misplaced(const State& st, const Value& pointer, RegionId target) const;
+  /// `x = realloc(x, n)`: remember that the only copy of the old pointer is gone.
+  void noteReallocOverwrite(State& st, const Place& p, const Value& v, const ir::Node* lhs,
+                            const ir::Node* rhs, const ir::Node* node);
+  /// Reports blocks a failed reallocation lost; returns their regions.
+  std::vector<RegionId> lostByRealloc(const State& st, ExitKind kind, const ir::Node* node);
   void forgetRegionReferences(State& st, RegionId region);
   void noteExtent(RegionId array, const ir::Type* type);
   void noteSize(State& st, const Value& block, const Value& count, const Value& element);
@@ -274,7 +283,7 @@ class Engine {
   const ir::Node* functionOf(const ir::Node* n);
   const char* allocationKind(const State& st, RegionId region) const {
     const Object* o = st.objects.find(region);
-    return o && o->family == Family::File ? "acquire" : "alloc";
+    return o && isResource(o->family) ? "acquire" : "alloc";
   }
   std::vector<analysis::DefectEvent> trace(const State& st, const Context::Report& r);
   void declRefs(const ir::Node* n, std::vector<int>& out) const;

@@ -17,7 +17,7 @@ void NullAssignThenCheckChecker::onCondition(engine::Context& context,
     return;
   const char* direction = event.outcome ? "always true" : "always false";
   engine::Context::Report r;
-  r.defect = defect(event.outcome ? 570 : 571);
+  r.defect = defect(event.outcome ? 571 : 570);
   r.defect.notes.push_back("NULL check of '" + event.subject +
                            "' immediately after assignment (state: " +
                            (event.nullness == engine::Nullness::Null ? "null" : "non-null") +

@@ -60,7 +60,7 @@ TEST(DeadErrorCheck, Meta) {
 
 TEST(DeadErrorCheck, NullFalseDetects) {
   // p = malloc(4) → NonNull; `p == 0` always false → dead error
-  // branch (CWE-571).
+  // branch (CWE-570).
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
 
@@ -71,7 +71,7 @@ TEST(DeadErrorCheck, NullFalseDetects) {
   EXPECT_EQ(d.checker.name, "DEAD_ERROR_CHECK");
   EXPECT_EQ(d.function, "decNullFalse");
   EXPECT_EQ(d.location.line, 7); // if (p == 0)
-  EXPECT_EQ(d.taxonomy.cwe[0], 571);
+  EXPECT_EQ(d.taxonomy.cwe[0], 570);
   EXPECT_EQ(d.integrity, 3);
   EXPECT_EQ(d.impact, Impact::Low);
   ASSERT_FALSE(d.notes.empty());
@@ -88,7 +88,7 @@ TEST(DeadErrorCheck, NullFalseDetects) {
 }
 
 TEST(DeadErrorCheck, NullTrueDetects) {
-  // p = 0 → Null; `p == 0` always true → vacuous check (CWE-570).
+  // p = 0 → Null; `p == 0` always true → vacuous check (CWE-571).
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
 
@@ -96,7 +96,7 @@ TEST(DeadErrorCheck, NullTrueDetects) {
   ASSERT_EQ(defects.size(), 1u);
   EXPECT_EQ(defects[0].function, "decNullTrue");
   EXPECT_EQ(defects[0].location.line, 14);
-  EXPECT_EQ(defects[0].taxonomy.cwe[0], 570);
+  EXPECT_EQ(defects[0].taxonomy.cwe[0], 571);
   EXPECT_NE(defects[0].notes[0].find("always true"), std::string::npos);
   EXPECT_NE(defects[0].notes[0].find("null"), std::string::npos);
 }
@@ -110,7 +110,7 @@ TEST(DeadErrorCheck, IntFalseDetects) {
   ASSERT_EQ(defects.size(), 1u);
   EXPECT_EQ(defects[0].function, "decIntFalse");
   EXPECT_EQ(defects[0].location.line, 21);
-  EXPECT_EQ(defects[0].taxonomy.cwe[0], 571);
+  EXPECT_EQ(defects[0].taxonomy.cwe[0], 570);
   EXPECT_NE(defects[0].notes[0].find("x"), std::string::npos);
   EXPECT_NE(defects[0].notes[0].find("[3, 3]"), std::string::npos);
 }
@@ -124,11 +124,11 @@ TEST(DeadErrorCheck, IntTrueDetects) {
   ASSERT_EQ(defects.size(), 1u);
   EXPECT_EQ(defects[0].function, "decIntTrue");
   EXPECT_EQ(defects[0].location.line, 28);
-  EXPECT_EQ(defects[0].taxonomy.cwe[0], 570);
+  EXPECT_EQ(defects[0].taxonomy.cwe[0], 571);
 }
 
 TEST(DeadErrorCheck, NonNullVacuousDetects) {
-  // p = malloc(4); `p != 0` always true → vacuous (CWE-570).
+  // p = malloc(4); `p != 0` always true → vacuous (CWE-571).
   auto res = parseFixture();
   ASSERT_TRUE(res.ok) << res.error;
 
@@ -136,7 +136,7 @@ TEST(DeadErrorCheck, NonNullVacuousDetects) {
   ASSERT_EQ(defects.size(), 1u);
   EXPECT_EQ(defects[0].function, "decNonNullVacuous");
   EXPECT_EQ(defects[0].location.line, 35);
-  EXPECT_EQ(defects[0].taxonomy.cwe[0], 570);
+  EXPECT_EQ(defects[0].taxonomy.cwe[0], 571);
 }
 
 TEST(DeadErrorCheck, UntrackedClean) {

@@ -47,7 +47,10 @@ add_library(kagami_core STATIC
   kagami/dashboard/serve.cpp
   kagami/checkers/div_by_zero.cpp
   kagami/checkers/deref_after_null.cpp
+  kagami/checkers/delete_mismatch.cpp
   kagami/checkers/double_free.cpp
+  kagami/checkers/invalid_free.cpp
+  kagami/checkers/realloc_misuse.cpp
   kagami/checkers/forward_buffer_overflow.cpp
   kagami/checkers/backward_buffer_overflow.cpp
   kagami/checkers/compare_before_assign.cpp
@@ -72,6 +75,13 @@ add_library(kagami_core STATIC
   kagami/checkers/unused_function.cpp
   kagami/checkers/unused_variable.cpp
   kagami/checkers/use_after_free.cpp
+  kagami/checkers/flow_util.cpp
+  kagami/checkers/redundant_assignment.cpp
+  kagami/checkers/switch_flow.cpp
+  kagami/checkers/statement_mistakes.cpp
+  kagami/checkers/endless.cpp
+  kagami/checkers/reachable_assert.cpp
+  kagami/checkers/lock_usage.cpp
   kagami/engine/call.cpp
   kagami/engine/eval.cpp
   kagami/engine/executor.cpp

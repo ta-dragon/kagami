@@ -248,7 +248,9 @@ void Engine::settleObjects(State& st, const Value& value, const ir::Node* at) {
   }
   for (const RegionId region : made) {
     Object& object = st.objects[region];
-    if (reached.count(region)) {
+    if (object.family == Family::Stack) {
+      object.dead = true; // alloca: gone with the callee, never to be released
+    } else if (reached.count(region)) {
       object.allocNode = f.call; // the caller's to release now
     } else {
       emit(st, &Hooks::onLeak, LeakEvent{region, object, ExitKind::Return, at});
@@ -290,14 +292,29 @@ void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
       value.id = copy;
     }
   }
-  if (options_.program)
-    settleObjects(st, value, at);
-
-  // The callee's variables end here; whoever still points at one can be told.
   const auto owned = [&](RegionId r) {
     const Region& root = u_.get(u_.rootOf(r));
     return root.kind == RegionKind::Local && f.own->count(root.key) != 0;
   };
+  // A block the callee allocated and then lost to a failed reallocation is the
+  // callee's to answer for, before it is taken for a plain leak.
+  if (options_.program && !st.lost.empty()) {
+    State view = st;
+    view.store.eraseIf([&](const auto& item) { return owned(item.first); });
+    view.store[u_.region(RegionKind::Global, 0, -16 - f.depth)] = value;
+    view.reallocs = {};
+    std::erase_if(view.lost, [&](const auto& l) {
+      return u_.rootKind(l.second) != RegionKind::Heap || f.heapBefore.count(l.second) != 0;
+    });
+    for (const RegionId old : lostByRealloc(view, ExitKind::Return, at)) {
+      st.objects[old].escaped = true; // reported
+      std::erase_if(st.lost, [&](const auto& l) { return l.second == old; });
+    }
+  }
+  if (options_.program)
+    settleObjects(st, value, at);
+
+  // The callee's variables end here; whoever still points at one can be told.
   std::vector<RegionId> referred;
   const auto refer = [&](const Value& v) {
     const RegionId to = v.kind == Value::Kind::Addr ? v.id : v.isSym() ? u_.sym(v.id).region : 0;

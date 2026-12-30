@@ -177,7 +177,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | ID | タスク | テスト | 依存 | Status |
 |---|---|---|---|---|
 | T-72 | R29: 新規 clone からのビルド | CI のクリーンビルド | — | [x] |
-| T-72a | R29 の残り: Linux でのビルドと CI ジョブ(`support.h` の `_popen`/`_getpid`、Linux preset、`Acceptance.BenchSmoke`) | CI の Linux ジョブ(実装とローカル Linux での確認は済み。push 後に CI が通ったら完了) | T-72 | [ ] |
+| T-72a | R29 の残り: Linux でのビルドと CI ジョブ(`support.h` の `_popen`/`_getpid`、Linux preset、`Acceptance.BenchSmoke`) | CI の Linux ジョブ(2026-12-30 の run 52565716178 で Windows・Linux とも合格) | T-72 | [x] |
 | T-73 | R03: CFG の辺の修正 | `tests/review/r03_test.cpp` | — | [x] |
 | T-73a | R03 の残り: `try`→`catch`・range-for の辺、`[[noreturn]]`/`_Noreturn` の属性判定 | `tests/cfg_test.cpp` | T-73,T-74 | [x] |
 | T-74 | R04: frontend の lowering 欠落の修正 | `tests/review/r04_test.cpp` | — | [x] |
@@ -207,15 +207,19 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 |---|---|---|---|---|
 | T-84 | 評価ハーネス `tools/bench` と CASTLE・Juliet 1.3.1 の読み込み、最初の計測 | `kbench.py score` | T-80b | [x] |
 | T-85 | SATE6(Wireshark 1.2、SQLite 3.21)の読み込みと最初の計測([結果](bench/sate6.md)。SQLite は埋め込まれた欠陥が合体版ソース向けで、分割ソースでは 24 本中 16 本が不完全 → T-89 の後に測り直す) | 同上 | T-84 | [x] |
-| T-86 | SV-COMP 2026(メモリ安全・オーバーフロー・Juliet 以外)の読み込みと最初の計測 | 同上 | T-84 | [ ] |
+| T-86 | SV-COMP 2026(メモリ安全・オーバーフロー・Juliet 以外)の読み込みと最初の計測 | 同上 | T-84 | [x] |
 | T-87 | SecVulEval・LLM4Security の読み込みと最初の計測(単体で解析できる範囲を明記) | 同上 | T-84 | [x] |
 | T-88 | 関数間解析: 呼び出し先を文脈ごとに中へ入って調べ、欠陥も報告する。大域定数・関数ポインタ・回数の決まったループの値も追う | `tests/bench/t88_test.cpp`、Juliet・CASTLE | T-84 | [ ] |
 | T-89 | ファイルをまたぐ解析: 別の翻訳単位の関数と大域変数を解決する | 同 t89 | T-88 | [ ] |
 | T-90 | バッファの大きさと文字列長: 標準ライブラリの読み書き関数、ヒープ・alloca・途中を指すポインタ | 同 t90 | T-84 | [ ] |
 | T-91 | テイント: 入力関数 → 注入・パス・書式・確保サイズ・ループ回数・整数演算と変換 | 同 t91 | T-84 | [ ] |
-| T-92 | 解放の誤り: INVALID_FREE、DELETE_MISMATCH、資源の二重解放、途中を指すポインタの解放 | 同 t92 | T-84 | [ ] |
+| T-92 | 解放の誤り: INVALID_FREE、DELETE_MISMATCH、資源の二重解放、途中を指すポインタの解放 | 同 t92 | T-84 | [x] |
 | T-93 | API の誤用と安全でない設定: 戻り値、弱い暗号、直書きの秘密、危険な関数、sizeof、一時ファイル | 同 t93 | T-84 | [ ] |
-| T-94 | 制御フローと論理の誤り: 無限ループ・再帰、到達できる assert、switch、常に真偽、無駄な代入、ロック | 同 t94 | T-84 | [ ] |
+| T-94 | 制御フローと論理の誤り: 無限ループ・再帰、到達できる assert、switch、常に真偽、無駄な代入、ロック | 同 t94 | T-84 | [x] |
+| T-95 | 確保・解放の包み関数: 関数の中身から推定し、設定でも名前を足せる(`xmalloc`、`g_free` など)。終了関数の推定(`if (0) ; else abort();`)と、条件つきで終了する関数(`assume(p)`)の条件の反映も含む | 同 t95、見逃し分析([realworld](bench/realworld.md)、[svcomp](bench/svcomp.md)) | T-88,T-92 | [ ] |
+| T-96 | 構造体メンバー・引数・大域変数を通るサイズと所有権: メンバーが示す長さ、大域変数や構造体に残ったままのリーク | 同 t96、同上 | T-88,T-90 | [ ] |
+| T-97 | 欠陥のないプログラムへの誤報を減らす: 連結リストの不変条件、「null を返しうる」の文脈、余分な null 検査。再現コードは [svcomp](bench/svcomp.md) | 同 t97、SV-COMP の clean 側 | T-88 | [ ] |
+| T-98 | 全ベンチマークの測り直し(SATE6 SQLite は統合ソースで)と、次の見逃し分析 | [0004](0004-external-benchmarks.md) | T-88〜T-97 | [ ] |
 
 **計 73 タスク(S: 39 / M: 34)**。checker 25 件 = defect 23(T-22…T-42)+ unused 2(T-67)。
 

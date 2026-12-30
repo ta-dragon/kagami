@@ -75,3 +75,25 @@ TEST(T84, RecordsHoldingTheirOwnCopyDoNotCrash) {
       runCli("analyze \"" + t.root.string() + "\" --no-store --out \"" + t.path("r.json") + "\"");
   EXPECT_TRUE(r.code == 0 || r.code == 1) << r.code << r.out;
 }
+
+// Expressions share their operands (x + x), so a walk that follows every use
+// takes time exponential in the number of doublings.
+TEST(T84, RepeatedDoublingIsAnalyzedInTime) {
+  TempDir t;
+  std::string chain = "int x, n;\nvoid grow(void) { while (x < n) x = x + x; }\n"
+                      "unsigned p, q;\nvoid sq(void) { while (p < q) p = p * p + p; }\n"
+                      "int narrowed(int y0, int z) {\n  if (z < 1 || z > 9000) return 0;\n"
+                      "  if (y0 < 1 || y0 > 2) return 0;\n";
+  for (int i = 1; i <= 28; ++i) {
+    const std::string y = "y" + std::to_string(i), from = "y" + std::to_string(i - 1);
+    chain += "  int " + y + " = " + from + " + " + from + "; if (" + y + " < " +
+             std::to_string(1LL << i) + " || " + y + " > " + std::to_string(1LL << (i + 1)) +
+             ") return 0;\n";
+  }
+  t.write("a.c", chain + "  if (y28 < z) return 7;\n  return 1;\n}\n");
+  const auto start = std::chrono::steady_clock::now();
+  const auto r =
+      runCli("analyze \"" + t.root.string() + "\" --no-store --out \"" + t.path("r.json") + "\"");
+  EXPECT_TRUE(r.code == 0 || r.code == 1) << r.code << r.out;
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30));
+}

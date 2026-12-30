@@ -13,6 +13,7 @@ using midend::IntType;
 namespace {
 
 constexpr IntType kInt{32, true, false};
+constexpr int kPointerOfUnion = -3;
 
 template <class T> void append(std::vector<T>& to, std::vector<T>&& from) {
   to.insert(to.end(), std::make_move_iterator(from.begin()), std::make_move_iterator(from.end()));
@@ -383,6 +384,9 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
       if (record && isPointerType(record))
         record = record->pointee;
       p.unionMember = record && record->isUnion;
+      // The pointer members of a union are one pointer under several names.
+      if (p.unionMember && p.region && isPointerType(p.type))
+        p.region = u_.region(RegionKind::Field, object, kPointerOfUnion);
       out.push_back({std::move(s), std::move(p)});
     };
     if (!base || base->name == "CXXThisExpr") {
@@ -404,6 +408,12 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
     } else {
       for (PlaceOut& b : place(std::move(st), base, access))
         member(std::move(b.state), b.place.region, refs);
+    }
+    if (n->nonZeroOffset) {
+      for (const PlaceOut& p : out) {
+        if (p.place.region)
+          u_.setShifted(p.place.region);
+      }
     }
     return out;
   }
@@ -885,12 +895,30 @@ Outs Engine::evalAssign(State st, const ir::Node* n) {
         }
       }
       assign(p.state, p.place, v, n, rhs, !op.empty());
+      if (op.empty())
+        noteReallocOverwrite(p.state, p.place, v, lhs, rhs, n);
       const Value result = convert(p.state, v, p.place.type);
       out.push_back({std::move(p.state), result});
     }
   }
   cap(out);
   return out;
+}
+
+void Engine::noteReallocOverwrite(State& st, const Place& p, const Value& v, const ir::Node* lhs,
+                                  const ir::Node* rhs, const ir::Node* node) {
+  const ir::Node* call = strip(rhs);
+  while (call && call->kind == K::Cast && !call->kids.empty())
+    call = strip(call->kids.back());
+  if (!call || call->kind != K::Call || call->kids.size() < 2 || !v.isSym())
+    return;
+  PendingRealloc* pending = st.reallocs.find(v.id);
+  if (!pending || exprText(lhs) != exprText(call->kids[1]))
+    return;
+  // A local variable may be a copy of a pointer the caller still holds.
+  if (p.decl >= 0 && locals_.count(p.decl) && u_.rootKind(pending->old) != RegionKind::Heap)
+    return;
+  pending->overwrote = node;
 }
 
 // ---------------------------------------------------------------------------
@@ -1193,8 +1221,13 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   const bool function = callee && callee->kind == K::DeclRef && callee->type &&
                         callee->type->canonicalKind == ir::Type::Kind::Function;
   // A static function of the unit is not the library's function of that name.
-  const FunctionModel* model =
-      function && !(target && target->isInternal) ? findModel(name) : nullptr;
+  const bool library = function && !(target && target->isInternal);
+  const FunctionModel* model = library || name == "__builtin_alloca" ? findModel(name) : nullptr;
+  // A function of the program that shares a name with a system call.
+  if (model &&
+      ((model->usesHandle && !args.empty() && isPointerValue(args[0])) ||
+       (model->handle && model->allocates != Family::None && !midend::intTypeOf(call->type))))
+    model = nullptr;
   const auto done = [&](State&& s, const Value& v) {
     out.push_back({std::move(s), v});
     return std::move(out);
@@ -1233,10 +1266,25 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
     if (model->stream >= 0 && static_cast<size_t>(model->stream) < args.size() &&
         isPointerValue(args[model->stream]))
       deref(st, args[model->stream], call, argExpr(model->stream), true);
+    if (model->usesHandle && !args.empty() && args[0].isSym()) {
+      DerefEvent e;
+      e.node = call;
+      e.pointer = args[0];
+      e.target = targetOf(args[0]);
+      e.name = exprText(argExpr(0));
+      declRefs(argExpr(0), e.decls);
+      emit(st, &Hooks::onHandleUse, e);
+    }
+    if (name == "printf" || name == "fprintf")
+      readPrinted(st, call, args);
     if (model->releases != Family::None) {
-      if (!args.empty() && !model->handle && model->releases == Family::File &&
-          isPointerValue(args[0]))
-        deref(st, args[0], call, argExpr(0), true);
+      if (!args.empty() && isResource(model->releases) && model->releases != Family::Mapping &&
+          isPointerValue(args[0])) {
+        // Closing a closed stream is DOUBLE_FREE's report, not a use as well.
+        const Object* o = st.objects.find(targetOf(args[0]));
+        if (!o || o->status != Object::Status::Freed)
+          deref(st, args[0], call, argExpr(0), true);
+      }
       if (!args.empty())
         release(st, args[0], model->releases, call, argExpr(0));
       return done(std::move(st), result(name));
@@ -1248,7 +1296,13 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
       }
     }
     if (model->allocates != Family::None) {
-      const Value v = allocate(st, call, model->allocates, false);
+      // fdopen takes the descriptor over.
+      if (name == "fdopen" && !args.empty())
+        escape(st, args[0]);
+      // mmap and alloca do not return null.
+      const Value v =
+          allocate(st, call, model->allocates,
+                   model->allocates == Family::Mapping || model->allocates == Family::Stack);
       if (name == "malloc" && args.size() == 1)
         noteSize(st, v, args[0], Value::integer(1, kInt));
       else if (name == "calloc" && args.size() == 2)
@@ -1314,6 +1368,17 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
     }
   }
 
+  // A `const T*` parameter is there to be read.
+  for (size_t i = 0; i < args.size() && i + 1 < call->kids.size(); ++i) {
+    const ir::Type* t = param(i);
+    if (!args[i].isSym() || !isConstTarget(t) || !t->pointee ||
+        t->pointee->canonicalKind == ir::Type::Kind::Void)
+      continue;
+    const Object* o = st.objects.find(targetOf(args[i]));
+    if (o && o->status == Object::Status::Freed)
+      deref(st, args[i], call, argExpr(i), true);
+  }
+
   // Unknown code: whatever it can reach may change or be kept.
   for (size_t i = 0; i < args.size(); ++i) {
     if (i < refs.size() && refs[i].region && !isConstTarget(param(i))) {
@@ -1326,6 +1391,20 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   clobber(st, target != nullptr);
   const Value v = result(name.empty() ? "(call)" : name);
   return done(std::move(st), v);
+}
+
+/// `%s` reads what it is given.
+void Engine::readPrinted(State& st, const ir::Node* call, const std::vector<Value>& args) {
+  for (size_t i = 1; i < args.size() && i + 1 < call->kids.size(); ++i) {
+    if (!args[i].isSym() || !isPointerValue(args[i]))
+      continue;
+    const ir::Type* t = typeOf(call->kids[i + 1]);
+    if (!t || !t->pointee || t->pointee->sizeBytes != 1)
+      continue;
+    const Object* o = st.objects.find(targetOf(args[i]));
+    if (o && o->status == Object::Status::Freed)
+      deref(st, args[i], call, call->kids[i + 1], true);
+  }
 }
 
 Outs Engine::evalNew(State st, const ir::Node* n) {
@@ -1497,7 +1576,10 @@ Conds Engine::condition(State st, const ir::Node* n, const ir::Node* stmt) {
           emit(r.state, &Hooks::onOperator, OperatorEvent{s, a, r.value, nullptr, loop});
           const Value x = isPointerValue(r.value) ? asPointer(a, s->kids[0]) : a;
           const Value y = isPointerValue(a) ? asPointer(r.value, s->kids[1]) : r.value;
-          append(out, branchCompare(std::move(r.state), op, x, y, s, stmt));
+          Conds compared = branchCompare(std::move(r.state), op, x, y, s, stmt);
+          if (op == "==" || op == "!=")
+            noteMapFailed(compared, op == "==", s, a, r.value);
+          append(out, std::move(compared));
         }
       }
       cap(out);
@@ -1520,6 +1602,31 @@ Conds Engine::condition(State st, const ir::Node* n, const ir::Node* stmt) {
     append(out, branchValue(std::move(o.state), o.value, s ? s : n, stmt));
   cap(out);
   return out;
+}
+
+/// `p == MAP_FAILED`: there is no mapping to release.
+void Engine::noteMapFailed(Conds& outs, bool equal, const ir::Node* n, const Value& a,
+                           const Value& b) {
+  const auto minusOne = [](const ir::Node* e) {
+    e = strip(e);
+    while (e && e->kind == K::Cast && !e->kids.empty())
+      e = strip(e->kids.back());
+    if (!e || e->kind != K::Unary || e->opSpelling != "-" || e->kids.empty())
+      return false;
+    const ir::Node* one = strip(e->kids.front());
+    return one && one->intValue && *one->intValue == 1;
+  };
+  for (int side = 0; side < 2; ++side) {
+    const Value& v = side ? b : a;
+    if (!v.isSym() || !minusOne(n->kids[side ? 0 : 1]))
+      continue;
+    const RegionId region = u_.sym(v.id).region;
+    for (CondOut& c : outs) {
+      Object* o = region ? c.state.objects.find(region) : nullptr;
+      if (o && o->family == Family::Mapping && c.truth == equal)
+        o->status = Object::Status::None;
+    }
+  }
 }
 
 Conds Engine::branchCompare(State st, const std::string& op, const Value& a, const Value& b,

@@ -137,7 +137,7 @@ void Engine::collectDeclarations(const ir::Node& fn) {
       const ir::Node* callee = strip(n.kids.front());
       if (const FunctionModel* m = callee ? findModel(callee->name) : nullptr) {
         allocates = m->allocates != Family::None || m->reallocates;
-        file = m->allocates == Family::File;
+        file = isResource(m->allocates);
       }
     }
     if (allocates && !sites_.count(&n)) {
@@ -808,6 +808,10 @@ std::string Engine::fingerprint(const State& st) const {
       d.value(a);
     d.facts(s);
   }
+  for (const auto& [node, old] : st.lost) {
+    d.key.put(static_cast<std::uint64_t>(node->id));
+    d.region(old);
+  }
   d.key.bytes += '|';
   for (const Relation& r : st.relations) {
     d.key.put(static_cast<std::uint64_t>(r.op) * 2 + (r.truth ? 1 : 0));
@@ -842,13 +846,46 @@ void Engine::exitPath(State st, ExitKind kind, const ir::Node* node, const Value
       leaveCallee(std::move(st), value, node);
     return;
   }
+  const std::vector<RegionId> reported = lostByRealloc(st, kind, node);
   for (const auto& [region, object] : st.objects) {
     if (u_.get(region).kind == RegionKind::Heap && object.status == Object::Status::Allocated &&
-        !object.escaped)
+        !object.escaped && object.family != Family::Stack && !contains(reported, region))
       emit(st, &Hooks::onLeak, LeakEvent{region, object, kind, node});
   }
   if (options_.keepExitStates)
     result_.exits.push_back(std::move(st));
+}
+
+std::vector<RegionId> Engine::lostByRealloc(const State& st, ExitKind kind, const ir::Node* node) {
+  std::vector<std::pair<const ir::Node*, RegionId>> candidates = st.lost;
+  // Never checked: a block allocated here is taken to be used as if it could
+  // not fail; a field or global keeps the null for others to see.
+  for (const auto& [s, p] : st.reallocs) {
+    if (p.overwrote && u_.rootKind(p.old) != RegionKind::Heap)
+      candidates.emplace_back(p.overwrote, p.old);
+  }
+  std::vector<RegionId> reported;
+  for (const auto& [at, old] : candidates) {
+    const Object* found = st.objects.find(old);
+    const Object object = found ? *found : Object{};
+    // An unchecked reallocation is still pending: the old block reads as freed.
+    const bool pending = std::any_of(st.reallocs.begin(), st.reallocs.end(),
+                                     [&](const auto& item) { return item.second.old == old; });
+    if ((object.status == Object::Status::Freed && !pending) || object.escaped)
+      continue;
+    const bool held = std::any_of(st.store.begin(), st.store.end(), [&](const auto& item) {
+      const Value& v = item.second;
+      const RegionId to = v.kind == Value::Kind::Addr ? v.id : v.isSym() ? u_.sym(v.id).region : 0;
+      return to && u_.rootOf(to) == old && u_.rootOf(item.first) != old;
+    });
+    if (held)
+      continue;
+    LeakEvent e{old, object, kind, node};
+    e.reallocation = at;
+    emit(st, &Hooks::onLeak, e);
+    reported.push_back(old);
+  }
+  return reported;
 }
 
 void Engine::lostObjects(const State& st, const ir::Node* at) {
@@ -878,7 +915,7 @@ void Engine::lostObjects(const State& st, const ir::Node* at) {
   }
   for (const auto& [region, object] : st.objects) {
     if (u_.get(region).kind == RegionKind::Heap && object.status == Object::Status::Allocated &&
-        !object.escaped && !reached.count(region))
+        !object.escaped && object.family != Family::Stack && !reached.count(region))
       emit(st, &Hooks::onLeak, LeakEvent{region, object, ExitKind::Crash, at});
   }
 }

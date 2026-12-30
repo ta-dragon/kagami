@@ -166,6 +166,37 @@ KAGAMI_REVIEW_CASES(
     Case{"long_loop_monotone_counter", "c", "DIV_BY_ZERO|" DEAD, false,
          "int f(int n){ int i; int c=1; for(i=0;i<n;i++) c++; if(c<1) return 0; return 1/c; }"});
 
+#define LIBC "#include <stdlib.h>\n#include <stdio.h>\n"
+
+// Releases and allocations of T-92's checkers on the far side of a call.
+KAGAMI_REVIEW_CASES(
+    T88Release,
+    Case{"callee_frees_a_local", "c", "INVALID_FREE", true,
+         LIBC "static void drop(int *p){ free(p); }\nvoid f(void){ int x=0; drop(&x); }"},
+    Case{"callee_frees_the_block", "c", "INVALID_FREE|DOUBLE_FREE|LEAK", false,
+         LIBC "static void drop(int *p){ free(p); }\nvoid f(void){ drop(malloc(4)); }"},
+    Case{"new_in_callee_freed", "cpp", "DELETE_MISMATCH", true,
+         "#include <cstdlib>\nstatic int *make(){ return new int(0); }\n"
+         "void f(){ int *p=make(); free(p); }"},
+    Case{"new_in_callee_deleted", "cpp", "DELETE_MISMATCH|LEAK", false,
+         "static int *make(){ return new int(0); }\nvoid f(){ int *p=make(); delete p; }"},
+    Case{"stream_from_callee_left_open", "c", "RESOURCE_LEAK", true,
+         LIBC "static FILE *make(void){ return fopen(\"a\",\"r\"); }\n"
+              "void f(void){ FILE *p=make(); if(p) fgetc(p); }"},
+    Case{"stream_closed_by_callee", "c", "RESOURCE_LEAK|DOUBLE_FREE|USE_AFTER_FREE|INVALID_FREE",
+         false,
+         LIBC "static void done(FILE *p){ fclose(p); }\n"
+              "void f(void){ FILE *p=fopen(\"a\",\"r\"); if(p) done(p); }"},
+    Case{"block_lost_by_realloc_in_callee", "c", "REALLOC_MISUSE", true,
+         LIBC "static void grow(void){ char *p=malloc(4); if(!p) return; p=realloc(p,8); "
+              "if(!p) return; free(p); }\nvoid f(void){ grow(); }"},
+    Case{"field_lost_by_realloc_in_callee", "c", "REALLOC_MISUSE", true,
+         LIBC "struct S{char *b;};\nstatic int grow(struct S *s){ s->b=realloc(s->b,8); "
+              "if(!s->b) return 0; return 1; }\nint f(struct S *s){ return grow(s); }"},
+    Case{"alloca_in_callee_is_no_leak", "c", "LEAK|RESOURCE_LEAK|INVALID_FREE", false,
+         "static int work(void){ char *p=__builtin_alloca(8); p[0]=1; return p[0]; }\n"
+         "int f(void){ return work(); }"});
+
 namespace {
 
 const char* const kShared = "static int read(int *p){\n" // 1
