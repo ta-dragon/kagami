@@ -618,32 +618,38 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
   // A counter stays on its side of the value it has now. That prunes paths
   // (`i < 0` after `i++`) but says nothing about how far it gets.
   std::vector<std::pair<RegionId, Value>> counters;
-  if (options_.program) {
-    for (const auto& [decl, way] : direction) {
-      if (!way || addressTaken_.count(decl))
+  for (const auto& [decl, way] : direction) {
+    if (!way || addressTaken_.count(decl))
+      continue;
+    const RegionId region = u_.region(RegionKind::Local, 0, decl);
+    const Value* v = st.store.find(region);
+    const auto type = v ? intTypeOfValue(*v) : std::nullopt;
+    const auto now = type ? knownRange(st, *v) : std::nullopt;
+    if (!now || !type->isSigned)
+      continue;
+    midend::IntRange range = midend::typeRange(*type);
+    // Only -1, 0 and 1 are kept: the next round's `i + 1` has a range one
+    // step further, and the loop state would never repeat.
+    // On the function's own only "not negative" is kept (`plane < n` then says
+    // `n > 0`): more would make `c < 1` after `c++` a condition that is always
+    // false.
+    if (!options_.program) {
+      if (way < 0 || now->lo < 0)
         continue;
-      const RegionId region = u_.region(RegionKind::Local, 0, decl);
-      const Value* v = st.store.find(region);
-      const auto type = v ? intTypeOfValue(*v) : std::nullopt;
-      const auto now = type ? knownRange(st, *v) : std::nullopt;
-      if (!now || !type->isSigned)
-        continue;
-      midend::IntRange range = midend::typeRange(*type);
-      // Only -1, 0 and 1 are kept: the next round's `i + 1` has a range one
-      // step further, and the loop state would never repeat.
-      if (way > 0 && now->lo >= -1)
-        range.lo = std::min<long long>(now->lo, 1);
-      else if (way < 0 && now->hi <= 1)
-        range.hi = std::max<long long>(now->hi, -1);
-      SymInfo info;
-      info.op = "(counter)";
-      info.type = *type;
-      const Value next = Value::sym(u_.newSym(std::move(info)));
-      Facts& f = st.facts[next.id];
-      f.range = range;
-      f.openLow = f.openHigh = true;
-      counters.emplace_back(region, next);
+      range.lo = 0;
+    } else if (way > 0 && now->lo >= -1) {
+      range.lo = std::min<long long>(now->lo, 1);
+    } else if (way < 0 && now->hi <= 1) {
+      range.hi = std::max<long long>(now->hi, -1);
     }
+    SymInfo info;
+    info.op = "(counter)";
+    info.type = *type;
+    const Value next = Value::sym(u_.newSym(std::move(info)));
+    Facts& f = st.facts[next.id];
+    f.range = range;
+    f.openLow = f.openHigh = true;
+    counters.emplace_back(region, next);
   }
 
   std::vector<RegionId> gone;
@@ -667,7 +673,8 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
   }
   for (const auto& [region, value] : counters) {
     st.store[region] = value;
-    result_.contextual = true;
+    if (options_.program)
+      result_.contextual = true;
   }
   std::erase_if(st.uninit, [&](RegionId r) {
     const Region root = u_.get(u_.rootOf(r));
