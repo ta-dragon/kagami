@@ -790,6 +790,16 @@ void Engine::taintChecked(State& st, CmpOp op, const Value& a, const Value& b, b
       flags &= static_cast<std::uint16_t>(~sides | (limit->flags & sides));
     }
     markValue(st, x, flags, 0);
+    // The variable holding the number remembers too: an unknown call makes an
+    // escaped one be read again, which must not undo the check.
+    if (x.isSym() && !st.taint.text.empty()) {
+      for (const auto& [region, value] : st.store) {
+        if (value.isSym() && value.id == x.id) {
+          if (Taint* t = st.taint.text.find(region))
+            t->flags |= flags & Taint::kChecks;
+        }
+      }
+    }
     checkedText(st, x, other, op == CmpOp::Eq && truth);
   }
 }

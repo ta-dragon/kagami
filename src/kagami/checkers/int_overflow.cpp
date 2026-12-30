@@ -187,6 +187,15 @@ void IntOverflowChecker::onOperator(engine::Context& context, const engine::Oper
       if (const auto operand = typeOfExpr(n->kids.front()))
         in = *operand;
     }
+    // An unsigned 64-bit number read as signed has no range here.
+    const auto reread = [&](const engine::Value& v) {
+      if (!v.isSym() || !type->isSigned)
+        return false;
+      const auto t = context.intType(v);
+      return t && !t->isSigned && t->width >= 64;
+    };
+    if (reread(event.lhs) || (!step && !negate && reread(event.rhs)))
+      return;
     Reach x = reachOf(context, event.lhs), y;
     if (negate) {
       y = x;

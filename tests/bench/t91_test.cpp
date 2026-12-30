@@ -350,6 +350,12 @@ TEST(T91Sink, UnboundedCopies) {
 }
 
 TEST(T91Sink, AllocationsLoopsAndWaits) {
+  // A check stays when unknown code in the loop makes the variable be re-read.
+  both("UNTRUSTED_LOOP_BOUND",
+       "void bad(void) { int n; if (scanf(\"%d\", &n) != 1) return; "
+       "for (int i = 0; i < n; i++) log_line(\"x\"); }\n"
+       "void good(void) { int n; if (scanf(\"%d\", &n) != 1) return; if (n > 20) return; "
+       "for (int i = 0; i < n; i++) log_line(\"x\"); }\n");
   both("DYNAMIC_ALLOCATION_UNBOUNDED",
        "void bad(void) { int n = atoi(getenv(\"N\")); free(malloc(n)); }\n"
        "void good(void) { int n = atoi(getenv(\"N\")); if (n <= 0 || n > 4096) return; "
@@ -403,6 +409,12 @@ TEST(T91Integer, DeliberateWrapAndSign) {
                            "void good(void) { int n = (int)(rand() & 1 ? URAND() : -URAND() - 1); "
                            "if (n < 100 && n > -100) printf(\"%d\", n + 1); }\n");
   EXPECT_EQ(count(ds, "INTEGER_OVERFLOW"), 0) << describe(ds);
+  // The same in 64 bits, where the unsigned parts go past long long.
+  const auto wide =
+      analyzeC("#define URAND() (((unsigned long long)rand() << 60) ^ (unsigned long long)rand())\n"
+               "void good(void) { long long n = (long long)(rand() & 1 ? URAND() : -URAND() - 1); "
+               "if (n > -9223372036854775807LL - 1) { n--; printf(\"%lld\", n); } }\n");
+  EXPECT_EQ(count(wide, "INTEGER_OVERFLOW"), 0) << describe(wide);
 }
 
 TEST(T91Integer, FloatDivisionGuards) {
