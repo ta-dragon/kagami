@@ -214,3 +214,11 @@ KAGAMI_REVIEW_CASES(
          "struct W { int level; int nb[10]; };\n"
          "static void footer(struct W*w){ if(w->level) w->nb[w->level-1]++; w->level--; }\n"
          "void show(struct W*w){ w->level=0; footer(w); footer(w); }"});
+
+KAGAMI_REVIEW_CASES(
+    T97Mask,
+    // `(4 - align) & 3` of an `align` found to be 0 is 0.
+    Case{"mask_of_known_value", "c", ANY, false,
+         "void f(int align){ char t[4]; int a; align&=3; a=(4-align)&3; if(!align) t[a+3]=0; }"},
+    Case{"mask_past_the_end", "c", FWD, true,
+         "void f(int align){ char t[4]; int a; align&=3; a=(4-align)&3; if(!align) t[a+4]=0; }"});

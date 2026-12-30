@@ -87,6 +87,8 @@ std::optional<Bounds> derived(const Context& context, const SymInfo& info, int d
     out = {*a.lo >> *b.lo, std::nullopt};
     if (a.hi)
       out.hi = *a.hi >> *b.lo;
+  } else if (op == "&" && a.exact() && b.exact()) {
+    out = {*a.lo & *b.lo, *a.lo & *b.lo}; // `(4 - align) & 3` of an `align` found to be 0
   } else if (op == "&" && natural && a.hi && b.lo && *b.lo >= 0 && b.hi) {
     out = {0, std::min(*a.hi, *b.hi)};
   }
