@@ -1576,6 +1576,7 @@ class Lowering {
           if (bits >= 0)
             n->fieldOffset = bits / 8;
         }
+        n->nonZeroOffset = clang_Cursor_getOffsetOfField(ref) > 0;
       }
       n->declId = declIdOf(ref);
       noteNoReturn(ref, n->declId);

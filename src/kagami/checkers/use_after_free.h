@@ -15,6 +15,7 @@ class UseAfterFreeChecker final : public PathChecker {
  public:
   UseAfterFreeChecker();
   void onDeref(engine::Context& context, const engine::DerefEvent& event) override;
+  void onHandleUse(engine::Context& context, const engine::DerefEvent& event) override;
 };
 
 } // namespace kagami::checkers

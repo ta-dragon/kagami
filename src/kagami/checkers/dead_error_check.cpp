@@ -22,7 +22,7 @@ void DeadErrorCheckChecker::onCondition(engine::Context& context,
   else if (!event.rangeText.empty())
     basis = "range " + event.rangeText;
   engine::Context::Report r;
-  r.defect = defect(event.outcome ? 570 : 571);
+  r.defect = defect(event.outcome ? 571 : 570);
   r.defect.notes.push_back("error check on '" + event.subject + "' is " + direction +
                            (basis.empty() ? "" : " (" + basis + ")"));
   r.sink = event.node;

@@ -16,9 +16,13 @@ void UseAfterFreeChecker::onDeref(engine::Context& context, const engine::DerefE
     return;
   const std::string token = context.token(context.universe().rootOf(event.target));
   engine::Context::Report r;
-  r.defect = defect(416);
-  r.defect.notes.push_back("pointer '" + event.name + "' references freed object" +
-                           (token.empty() ? "" : " " + token));
+  const bool descriptor = object->family == engine::Family::Descriptor;
+  r.defect = defect(descriptor ? 910 : 416);
+  if (engine::isResource(object->family))
+    r.defect.taxonomy.cwe.push_back(672);
+  r.defect.notes.push_back(descriptor ? "descriptor '" + event.name + "' used after close"
+                                      : "pointer '" + event.name + "' references freed object" +
+                                            (token.empty() ? "" : " " + token));
   r.sink = event.node;
   r.cause = object->freeNode;
   r.eventKind = "uaf";
@@ -27,6 +31,10 @@ void UseAfterFreeChecker::onDeref(engine::Context& context, const engine::DerefE
   r.region = context.universe().rootOf(event.target);
   r.decls = event.decls;
   context.report(std::move(r));
+}
+
+void UseAfterFreeChecker::onHandleUse(engine::Context& context, const engine::DerefEvent& event) {
+  onDeref(context, event);
 }
 
 } // namespace kagami::checkers
