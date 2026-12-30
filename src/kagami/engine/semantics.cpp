@@ -571,7 +571,13 @@ bool Engine::exclude(State& st, const Value& v, long long c) {
 bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, bool truth) {
   if (isPointerValue(a) || isPointerValue(b)) {
     if (op != CmpOp::Eq) {
-      st.relations.push_back({static_cast<int>(op), a, b, truth}); // `s > buf`
+      // `s > buf`. Not of `&p[0]` at an unknown place, which is one value
+      // wherever `p` has moved to.
+      const auto placed = [&](const Value& v) {
+        return isPointerValue(v) && !(v.kind == Value::Kind::Addr && u_.get(v.id).weak);
+      };
+      if (placed(a) && placed(b))
+        st.relations.push_back({static_cast<int>(op), a, b, truth});
       return true;
     }
     const Nullness na = nullness(st, a), nb = nullness(st, b);

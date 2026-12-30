@@ -151,3 +151,14 @@ KAGAMI_REVIEW_CASES(
          LIBC
          "extern void* memcpy(void*, const void*, size_t);\n"
          "void f(void){ char h[64]; unsigned at=62; if(at<=64) memcpy(h+at,\"abc\",4); use(h); }"});
+
+KAGAMI_REVIEW_CASES(
+    T97Moved,
+    // `&p[0]` after `p` moved on is another place: the same check is not redundant.
+    Case{"check_again_after_moving", "c", "DEAD_ERROR_CHECK", false,
+         "extern const unsigned char* last(void); int use(int);\n"
+         "int f(const unsigned char*p, int n){ const unsigned char*end=last(); p+=n;\n"
+         "  if(!(&p[0]<=end-4)) return -1; p+=4;\n"
+         "  if(!(&p[0]<=end-4)) return -1; return use(p[0]); }"},
+    Case{"check_again_in_place", "c", "DEAD_ERROR_CHECK", true,
+         "int f(int n){ if(n<0) return -1; if(n<0) return -1; return n; }"});
