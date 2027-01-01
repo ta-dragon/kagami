@@ -4,6 +4,8 @@
 
 #include "analysis/defect.h"
 
+#include <algorithm>
+
 namespace kagami::analysis {
 
 std::string impactToString(Impact i) {
@@ -104,6 +106,21 @@ void jsonLocation(const SourceLocation& l, std::string& out) {
 }
 
 } // namespace
+
+void sortByJson(std::vector<Defect>& defects) {
+  if (defects.size() < 2)
+    return;
+  std::vector<std::pair<std::string, size_t>> keys;
+  keys.reserve(defects.size());
+  for (size_t i = 0; i < defects.size(); ++i)
+    keys.emplace_back(defectToJson(defects[i]), i);
+  std::sort(keys.begin(), keys.end()); // the index keeps equal ones in order
+  std::vector<Defect> sorted;
+  sorted.reserve(defects.size());
+  for (const auto& [text, i] : keys)
+    sorted.push_back(std::move(defects[i]));
+  defects = std::move(sorted);
+}
 
 std::string defectToJson(const Defect& d) {
   std::string out;

@@ -8,6 +8,7 @@
 
 #include "analysis/anchor.h"
 
+#include "core/deep_stack.h"
 #include "core/path.h"
 #include "engine/path_engine.h"
 #include "ir/ir_dump.h" // collectFunctions
@@ -339,7 +340,26 @@ void mergeSameCause(std::vector<Defect>& defects) {
 
 } // namespace
 
+namespace {
+
+DriverResult analyzeHere(const ir::TranslationUnit& tu, const CheckerRegistry& registry,
+                         const DriverOptions& options);
+
+} // namespace
+
 DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& registry,
+                         const DriverOptions& options) {
+  // A shallow unit fits on any thread; a deep one asks for its own (T-99).
+  if (tu.nesting <= 128)
+    return analyzeHere(tu, registry, options);
+  DriverResult out;
+  core::onDeepStack([&] { out = analyzeHere(tu, registry, options); });
+  return out;
+}
+
+namespace {
+
+DriverResult analyzeHere(const ir::TranslationUnit& tu, const CheckerRegistry& registry,
                          const DriverOptions& options) {
   DriverResult out;
 
@@ -549,5 +569,7 @@ DriverResult runAnalysis(const ir::TranslationUnit& tu, const CheckerRegistry& r
   }
   return out;
 }
+
+} // namespace
 
 } // namespace kagami::analysis
