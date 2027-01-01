@@ -25,6 +25,7 @@ struct UserModels {
 ///     noreturn NAME
 ///     nonnull  NAME                     # the result is never null
 ///     nullable NAME                     # the result may be null
+///     takes    NAME                     # owns what it is given, const or not
 ///     keep     NAME                     # nothing is known: overrides the tables
 ///
 /// FAMILY: malloc (default), new, newarray, file, pipe, descriptor, directory.

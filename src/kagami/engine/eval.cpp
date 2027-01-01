@@ -1545,12 +1545,13 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
   }
 
   // Unknown code: whatever it can reach may change or be kept.
+  const bool takes = model && model->takesArguments;
   for (size_t i = 0; i < args.size(); ++i) {
     noteHanded(st, args[i], !target); // a body in this file does its checking here
     if (i < refs.size() && refs[i].region && !isConstTarget(param(i))) {
       escapeRegion(st, refs[i].region);
       havoc(st, refs[i].region);
-    } else if (!isConstTarget(param(i))) {
+    } else if (takes || !isConstTarget(param(i))) {
       escape(st, args[i]);
     }
   }

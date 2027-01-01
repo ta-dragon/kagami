@@ -33,6 +33,7 @@ freep    NAME [FAMILY] [arg=N]
 noreturn NAME
 nonnull  NAME
 nullable NAME
+takes    NAME
 keep     NAME
 ```
 
@@ -44,6 +45,7 @@ keep     NAME
 | `freep` | releases what argument `N` points at and stores null there |
 | `noreturn` | does not return |
 | `nonnull` / `nullable` | the result is never / may be null |
+| `takes` | keeps or frees the objects passed to it, also through `const` parameters |
 | `keep` | nothing is known; overrides the table below |
 
 `FAMILY` says which release fits: `malloc` (default), `new`, `newarray`,
@@ -78,6 +80,8 @@ Do not return: `__assert*`, `g_assertion_message*`, `pthread_exit`, `thrd_exit`,
 `siglongjmp`, `ExitProcess`, `ExitThread`, `__fortify_fail`, `lua_error`,
 `luaL_error`, `rb_raise`, `rb_memerror`, `png_error`, `__builtin_trap`,
 `__builtin_unreachable`.
+
+`av_dict_set` takes the strings passed to it (`AV_DICT_DONT_STRDUP_*`).
 
 Releases of reference-counted objects (`X509_free`, `BIO_free`,
 `g_object_unref`, `av_buffer_unref`) are deliberately unlisted.

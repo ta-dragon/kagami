@@ -145,6 +145,7 @@ struct SymInfo {
   SymId origin = 0;
   bool mayBeNull = false; ///< that call may return null
   bool stored = false;    ///< a null a callee put into the caller's memory
+  bool answered = false;  ///< the null of a precondition (T-95), or one passed on
   /// Pointer arithmetic (`args`: pointer and amount, `op`: + or -): size in
   /// bytes of what the pointer expression points to.
   long long step = 0;

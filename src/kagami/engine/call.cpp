@@ -349,11 +349,14 @@ void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
   const bool callers = value.isSym() && (value.id < f.symsBefore || inputs_.count(value.id) != 0);
   if (options_.program && isPointerType(type) && !callers &&
       nullness(st, value) == Nullness::Null) {
+    // `return lookup(x);` passes on what the inner call answered.
+    const SymId inner = value.isSym() ? u_.sym(value.id).origin : 0;
     SymInfo info;
     info.op = f.fn->name;
     info.pointer = true;
     info.source = f.call;
-    info.mayBeNull = !answersCall(*f.fn, at, f.call);
+    info.answered = (inner && u_.sym(inner).answered) || answersCall(*f.fn, at, f.call);
+    info.mayBeNull = !info.answered;
     const SymId s = u_.newSym(std::move(info));
     u_.sym(s).origin = s;
     value = Value::sym(s);

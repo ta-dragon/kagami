@@ -99,6 +99,9 @@ KAGAMI_REVIEW_CASES(
                "int f(struct L* l, struct N* n){ drop(l, n); return n->v; }"},
     // --- null only as the answer to a question ---
     Case{"precondition_null", "c", NUL, false, DECLS TABLE "int f(int k){ return find(k)->v; }"},
+    Case{"precondition_passed_on", "c", NUL, false,
+         DECLS TABLE "static struct T* get(int k){ return find(k); }\n"
+                     "int f(int k){ return get(k)->v; }"},
     Case{"precondition_most_callers_test", "c", NUL, true,
          DECLS TABLE ASKS("a") ASKS("b") "int f(int k){ return find(k)->v; }"},
     Case{"precondition_broken_by_constant", "c", NUL, true,
@@ -144,6 +147,10 @@ KAGAMI_REVIEW_CASES(
     Case{"buffer_of_wrapper_size", "c", "FORWARD_BUFFER_OVERFLOW", true,
          "void* g_malloc(unsigned long); void g_free(void*);\n"
          "void f(void){ char* p = g_malloc(4); p[6] = 1; g_free(p); }"},
+    Case{"dictionary_takes_the_string", "c", "LEAK", false,
+         "void* av_malloc(unsigned long); void av_dict_set(void*, const char*, const char*, int);\n"
+         "int f(void* d){ char* p = av_malloc(4); if (!p) return -1;\n"
+         "  av_dict_set(d, \"k\", p, 8); return 0; }"},
     // A function the project defines is read, whatever the table says of it.
     Case{"own_function_beats_table", "c", HEAP, false,
          "void g_free(void* p){ (void)p; }\n"

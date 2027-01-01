@@ -99,6 +99,9 @@ Table buildTable() {
        "avformat_close_input", "av_dict_free", "swr_free"},
       release(M, 0, true));
 
+  // With AV_DICT_DONT_STRDUP_* the dictionary owns the strings passed.
+  t["av_dict_set"].takesArguments = true;
+
   // OpenSSL: what has one owner. Reference-counted objects are only allocated
   // here (see above).
   add(t, {"CRYPTO_malloc", "CRYPTO_zalloc", "OPENSSL_malloc", "OPENSSL_zalloc"},
@@ -136,8 +139,7 @@ Table buildTable() {
        "SSL_CTX_new",
        "BIO_new",
        "BIO_new_file",
-       "BIO_new_mem_buf",
-       "BIO_new_fp"},
+       "BIO_new_mem_buf"},
       block(M, false));
   add(t, {"CRYPTO_realloc", "OPENSSL_realloc"}, reallocation(false));
   add(t,
@@ -308,6 +310,8 @@ std::string parseModels(std::string_view text, UserModels& out) {
       m = release(family, arg, kind == "freep");
     } else if (kind == "noreturn") {
       m.noReturn = true;
+    } else if (kind == "takes") {
+      m.takesArguments = true;
     } else if (kind == "nonnull") {
       m.neverNull = true;
     } else if (kind == "nullable") {

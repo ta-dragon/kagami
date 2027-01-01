@@ -41,6 +41,7 @@ struct FunctionModel {
   int stream = -1;             ///< argument that must be a valid stream
   // What external_models.h adds (T-95).
   bool neverNull = false;       ///< the result is never null
+  bool takesArguments = false;  ///< owns what it is given, const or not
   bool releasesPointee = false; ///< releases `*argument` and nulls it
   int releasedArg = 0;          ///< which argument is released
   int sizeArg = -1;             ///< allocation of `size` (* `count`) bytes
