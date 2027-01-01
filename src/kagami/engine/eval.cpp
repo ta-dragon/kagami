@@ -3,6 +3,7 @@
 
 #include "engine/buffers.h"
 #include "engine/engine_impl.h"
+#include "engine/external_models.h"
 
 #include <iterator>
 
@@ -96,7 +97,8 @@ bool isFunctionName(const ir::Node* callee) {
     return false;
   return callee->type->canonicalKind == ir::Type::Kind::Function ||
          (callee->name.starts_with("__builtin_") &&
-          (findModel(callee->name) || findTransfer(callee->name)));
+          (findModel(callee->name) || findTransfer(callee->name) ||
+           findExternalModel(callee->name, nullptr)));
 }
 
 void Engine::cap(Outs& outs) {
@@ -1334,7 +1336,12 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
       return out;
     }
   }
-  if (target && !model && !stops) {
+  // `unref` is unknown code: whether it frees depends on who else holds it.
+  const bool counted = target && !model && !stops && options_.program &&
+                       options_.program->wrappers().releasesReference(*target);
+  if (counted)
+    handOver(st, self);
+  if (target && !model && !stops && !counted) {
     if (target->isSystemHeader) {
       plan = taintBefore(st, call, callee, name, args, self);
       planned = true;
@@ -1362,6 +1369,9 @@ const FunctionModel* Engine::modelOf(const ir::Node* call, const ir::Node* calle
   if (!isFunctionName(callee) || (target && target->isInternal))
     return nullptr;
   const FunctionModel* model = findModel(callee->name);
+  // Libraries and configured names speak for bodies that are not there.
+  if (!model && !target)
+    model = findExternalModel(callee->name, options_.models);
   // A function of the program that shares a name with a system call.
   if (model &&
       ((model->usesHandle && !args.empty() && isPointerValue(args[0])) ||
@@ -1392,7 +1402,8 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
                        args[1].kind == Value::Kind::Int && args[1].bits == 0;
     const bool summary =
         callee && options_.nullReturners && options_.nullReturners->count(callee->declId);
-    info.mayBeNull = info.pointer && !found && ((model && model->mayReturnNull) || summary);
+    info.mayBeNull = info.pointer && !found && !(model && model->neverNull) &&
+                     ((model && model->mayReturnNull) || summary);
     return v;
   };
   if ((model && model->noReturn) || (callee && callee->isNoReturn))
@@ -1419,15 +1430,20 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
     if (name == "printf" || name == "fprintf")
       readPrinted(st, call, args);
     if (model->releases != Family::None) {
-      if (!args.empty() && isResource(model->releases) && model->releases != Family::Mapping &&
-          isPointerValue(args[0])) {
+      const size_t at = static_cast<size_t>(model->releasedArg);
+      if (at >= args.size() || at + 1 >= call->kids.size())
+        return done(std::move(st), result(name));
+      if (isResource(model->releases) && model->releases != Family::Mapping &&
+          isPointerValue(args[at])) {
         // Closing a closed stream is DOUBLE_FREE's report, not a use as well.
-        const Object* o = st.objects.find(targetOf(args[0]));
+        const Object* o = st.objects.find(targetOf(args[at]));
         if (!o || o->status != Object::Status::Freed)
-          deref(st, args[0], call, argExpr(0), true);
+          deref(st, args[at], call, argExpr(at), true);
       }
-      if (!args.empty())
-        release(st, args[0], model->releases, call, argExpr(0));
+      if (model->releasesPointee)
+        releasePointee(st, args[at], model->releases, call, argExpr(at));
+      else
+        release(st, args[at], model->releases, call, argExpr(at));
       return done(std::move(st), result(name));
     }
     if (model->readsArguments) {
@@ -1441,9 +1457,15 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
       if (name == "fdopen" && !args.empty())
         escape(st, args[0]);
       // mmap and alloca do not return null.
-      const Value v =
-          allocate(st, call, model->allocates,
-                   model->allocates == Family::Mapping || model->allocates == Family::Stack);
+      const Value v = allocate(st, call, model->allocates,
+                               model->neverNull || model->allocates == Family::Mapping ||
+                                   model->allocates == Family::Stack);
+      if (model->sizeArg >= 0 && static_cast<size_t>(model->sizeArg) < args.size()) {
+        const bool counted =
+            model->countArg >= 0 && static_cast<size_t>(model->countArg) < args.size();
+        noteSize(st, v, args[model->sizeArg],
+                 counted ? args[model->countArg] : Value::integer(1, kInt));
+      }
       if ((name == "malloc" || model->allocates == Family::Stack) && args.size() == 1)
         noteSize(st, v, args[0], Value::integer(1, kInt));
       else if (name == "calloc" && args.size() == 2) {
@@ -1467,12 +1489,13 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
         pending.old = target;
         release(st, old, Family::Malloc, call, argExpr(0));
       }
-      const Value v = allocate(st, call, Family::Malloc, false);
+      const Value v = allocate(st, call, Family::Malloc, model->neverNull);
       if (args.size() == 2)
         noteSize(st, v, args[1], Value::integer(1, kInt));
       std::erase_if(st.uninit,
                     [&](RegionId r) { return r == u_.sym(v.id).region; }); // contents copied
-      if (pending.old)
+      // One that cannot fail leaves no old block to go back to.
+      if (pending.old && !model->neverNull)
         st.reallocs[v.id] = pending;
       return done(std::move(st), v);
     }
@@ -1534,12 +1557,13 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
   }
 
   // Unknown code: whatever it can reach may change or be kept.
+  const bool takes = model && model->takesArguments;
   for (size_t i = 0; i < args.size(); ++i) {
     noteHanded(st, args[i], !target); // a body in this file does its checking here
     if (i < refs.size() && refs[i].region && !isConstTarget(param(i))) {
       escapeRegion(st, refs[i].region);
       havoc(st, refs[i].region);
-    } else if (!isConstTarget(param(i))) {
+    } else if (takes || !isConstTarget(param(i))) {
       escape(st, args[i]);
     }
   }

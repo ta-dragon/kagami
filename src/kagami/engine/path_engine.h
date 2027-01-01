@@ -253,6 +253,8 @@ class Hooks {
   virtual void onSize(Context&, const SizeEvent&) {}
 };
 
+struct UserModels; // engine/external_models.h
+
 struct RunOptions {
   Limits limits;
   const ir::TranslationUnit* tu = nullptr;    ///< enum constants; may be null
@@ -263,7 +265,8 @@ struct RunOptions {
   bool keepExitStates = false; ///< keep variables and collect exit states
   /// declIds of functions of this TU that may return null.
   const std::set<int>* nullReturners = nullptr;
-  bool incomplete = false; ///< see Context::incomplete
+  const UserModels* models = nullptr; ///< what a configuration names (T-95)
+  bool incomplete = false;            ///< see Context::incomplete
 };
 
 /// Where a defect was found: what makes two reports the same one.

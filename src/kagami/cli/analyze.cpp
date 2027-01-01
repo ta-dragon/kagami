@@ -7,6 +7,7 @@
 #include "cli/database.h"
 #include "cli/git_diff.h"
 #include "core/path.h"
+#include "engine/external_models.h"
 #include "report/html.h"
 #include "report/json.h"
 #include "report/sarif.h"
@@ -51,10 +52,12 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <memory>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <system_error>
 #include <unordered_map>
 #include <utility>
@@ -529,6 +532,19 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
     out.error = "invalid --header-filter regex: " + std::string(e.what());
     return out;
   }
+  engine::UserModels models;
+  for (const std::string& file : options.models) {
+    std::ifstream in(core::toFsPath(file), std::ios::binary);
+    std::ostringstream text;
+    text << in.rdbuf();
+    const std::string wrong =
+        in ? engine::parseModels(text.str(), models) : std::string("cannot read the file");
+    if (!wrong.empty()) {
+      out.exitCode = 3;
+      out.error = "--models " + file + ": " + wrong;
+      return out;
+    }
+  }
   DiffAwareOptions diffAware = options.diffAware;
   const bool fromGit =
       !diffAware.ref.empty() && diffAware.hunks.empty() && !diffAware.functionScope;
@@ -585,6 +601,7 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   analysis::DriverOptions driver;
   driver.styleOnly = options.styleOnly;
   driver.systemHeaders = options.systemHeaders;
+  driver.models = &models;
   backend::ParallelResult analyzed;
   if (isCaptured) {
     driver.projectRoot = root;

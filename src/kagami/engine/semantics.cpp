@@ -1169,6 +1169,34 @@ void Engine::release(State& st, const Value& pointer, Family family, const ir::N
   record(st, std::move(ev));
 }
 
+void Engine::releasePointee(State& st, const Value& address, Family family, const ir::Node* node,
+                            const ir::Node* expr) {
+  if (!isPointerValue(address) || nullness(st, address) == Nullness::Null ||
+      !deref(st, address, node, expr, true))
+    return;
+  const RegionId at = targetOf(address);
+  const ir::Type* type = typeOf(expr);
+  if (!at || !type || !type->pointee || !isPointerType(type->pointee))
+    return;
+  // `&p` names `p`.
+  const ir::Node* operand = strip(expr);
+  while (operand && operand->kind == ir::Node::Kind::Cast && !operand->kids.empty())
+    operand = strip(operand->kids.back());
+  const bool direct = operand && operand->kind == ir::Node::Kind::Unary &&
+                      operand->opSpelling == "&" && !operand->kids.empty();
+  if (direct)
+    operand = strip(operand->kids.front());
+  Place p{at, type->pointee};
+  if (direct && operand && operand->kind == ir::Node::Kind::DeclRef) {
+    p.decl = operand->declId;
+    p.name = operand->name;
+    p.refs = {operand->declId};
+  }
+  const Value held = load(st, p, node);
+  release(st, held, family, node, direct ? operand : expr);
+  store(st, p, Value::null());
+}
+
 int Engine::misplaced(const State& st, const Value& pointer, RegionId target) const {
   const auto named = [&](RegionId r) {
     const RegionKind k = u_.rootKind(r);

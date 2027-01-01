@@ -100,6 +100,8 @@ add_library(kagami_core STATIC
   kagami/engine/buffers.cpp
   kagami/engine/eval.cpp
   kagami/engine/evidence.cpp
+  kagami/engine/external_models.cpp
+  kagami/engine/wrappers.cpp
   kagami/engine/executor.cpp
   kagami/engine/models.cpp
   kagami/engine/path_engine.cpp

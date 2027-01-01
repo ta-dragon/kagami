@@ -386,6 +386,62 @@ merged. **20 right, 19 wrong, 3 unclear.**
 No `FORMAT_STRING` report on a format parameter of unknown origin appeared on any of
 this code, so that rule is unchanged.
 
+### Wrappers and library functions after T-95
+
+"Before" is `phase1-review-fixes` with T-97b (e47ae21) plus T-99, "after" adds
+T-95. Tune half; unique counts as above.
+
+| SecVulEval reports | before | after | unique before | unique after |
+|---|---:|---:|---:|---:|
+| `LEAK` | 66 | 74 | 32 | 38 |
+| `NULL_RETURNS` | 672 | 664 | 317 | 313 |
+| `DOUBLE_FREE` | 2 | 2 | 1 | 1 |
+| `USE_AFTER_FREE` | 0 | 0 | 0 | 0 |
+| `FORWARD_BUFFER_OVERFLOW` | 249 | 262 | 89 | 95 |
+| `DEAD_ERROR_CHECK` | 272 | 276 | 147 | 149 |
+| fixes found | 6 of 387 | 6 of 387 | | |
+| fixed versions with a report | 12 of 387 | 12 of 387 | | |
+
+LLM4Security: fixes found 1 to 2 of 18, no fixed version reported, reports 563
+to 563. SecVulEval has no new find. The one new find:
+
+- FFmpeg `ass_split_section` (`LEAK`, "heap object never freed"): the block
+  `av_realloc_array` returns stays in the local `order` and is never written back
+  to `ctx->field_order`. The message names the lost block, not the dangling
+  pointer left in the context.
+
+The other six cases of "project allocator or release wrapper" are still missed.
+In `parse_stab_struct_fields` and `pr_function_type` the block is passed to
+another function before the leaking return, so it counts as handed over; the
+other four were not examined.
+
+New reports of the other two checkers, as far as read: the buffer report in
+FFmpeg `ff_get_format` is wrong (a loop stopped by a terminator in an
+`av_malloc_array` block whose size is now known); the `DEAD_ERROR_CHECK` in
+`parse_read_interval` is wrong (a write through a `strchr` result is not seen to
+change the string, which shows now that `av_strdup` is known to allocate).
+
+#### Judgement of a sample of 40
+
+Drawn at random from SecVulEval tune (28 `NULL_RETURNS`, 11 `LEAK`, 1
+`DOUBLE_FREE`; there is no `USE_AFTER_FREE`), each read with a few lines around
+it. **29 right, 9 wrong, 2 unclear.** Two of the wrong ones are gone in the
+final version.
+
+| report | checker | judgement |
+|---|---|---|
+| radare2 `get_debug_info`, `r_core_anal_cycles`, `anal_block_cb`, `Pe32_r_bin_pe_get_entrypoint`, `r_core_anal_propagate_noreturn`, `load_buffer`, `r_cmd_macro_add`, `num_callback`, `set_bin_relocs`, `Pe32_check_unknow`, `fcn_print_verbose`, `r_cmd_parsed_args_new`, `r_bin_dwarf_parse_attr_value` | `NULL_RETURNS` | right: unchecked allocation |
+| rdesktop `mcs_send_dpu`; FreeRDP `sspi_ContextBufferAllocTableNew`; gpac `gf_odf_hevc_cfg_read_bs`, `gf_odf_tx3g_read`, `swf_parse_styles`, `gf_m4v_rewrite_par` | `NULL_RETURNS` | right: unchecked allocation |
+| FFmpeg `avcodec_open2`; LibRaw `tiff_head`; htmldoc `pdf_start_object` | `NULL_RETURNS` | right: the library call or lookup may fail |
+| vim `put_setstring`, `ExpandSettingSubtract`, `stropt_get_newval`, `do_set_option_bool`, `do_set_option_string` | `NULL_RETURNS` | wrong: null only for a hidden option or by a "cannot happen" `return NULL` |
+| FFmpeg `get_frag_time` | `NULL_RETURNS` | unclear: depends on an invariant of the index |
+| leptonica `makeRGBToIndexTables`, `pixFixedOctcubeQuant256`; OpenSC `authentic_manage_sdo_encode_prvkey`, `authentic_update_blob`, `authentic_sm_get_wrapped_apdu` | `LEAK` | right: lost when a later allocation or step fails |
+| FFmpeg `mxf_read_local_tags`; radare2 `__ne_get_resources` | `LEAK` | right |
+| FFmpeg `mxf_add_umid_metadata`, `mxf_read_identification_metadata` | `LEAK` | wrong: `av_dict_set` takes the string (fixed) |
+| radare2 `r_cmd_alias_set_raw` | `LEAK` | wrong: the block goes into a hash table inside a struct |
+| radare2 `r_bin_wasm_get_sections` | `LEAK` | unclear |
+| krb5 `free_berdata` | `DOUBLE_FREE` | wrong: the element type does not parse |
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and

@@ -1,0 +1,39 @@
+// src/kagami/engine/external_models.h — functions whose body is not in the
+// project: widely used libraries, and what a configuration file names (T-95).
+
+#pragma once
+
+#include "engine/models.h"
+
+#include <map>
+#include <string>
+#include <string_view>
+
+namespace kagami::engine {
+
+/// What a configuration says about a project's own functions.
+struct UserModels {
+  std::map<std::string, FunctionModel> functions;
+};
+
+/// Reads the lines of a configuration (docs/user/models.md) into `out`:
+///
+///     alloc    NAME [FAMILY] [nonnull] [size=N] [count=N]
+///     realloc  NAME [nonnull]
+///     free     NAME [FAMILY] [arg=N]
+///     freep    NAME [FAMILY] [arg=N]    # releases *argument and nulls it
+///     noreturn NAME
+///     nonnull  NAME                     # the result is never null
+///     nullable NAME                     # the result may be null
+///     takes    NAME                     # owns what it is given, const or not
+///     keep     NAME                     # nothing is known: overrides the tables
+///
+/// FAMILY: malloc (default), new, newarray, file, pipe, descriptor, directory.
+/// Arguments are counted from 1. Returns an empty string, or what is wrong.
+std::string parseModels(std::string_view text, UserModels& out);
+
+/// The model of a function that has no body in the project: the user's
+/// entry, else the library table's. nullptr when neither knows the name.
+const FunctionModel* findExternalModel(const std::string& name, const UserModels* user);
+
+} // namespace kagami::engine

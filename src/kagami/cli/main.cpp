@@ -152,6 +152,8 @@ void printAnalyzeUsage() {
                "  --allow-partial      exit 0/1 even if a TU did not parse completely\n"
                "  --extension <EXT>    additional TU extension (repeatable)\n"
                "  --clang-arg <ARG>    forwarded frontend argument (repeatable)\n"
+               "  --models <FILE>      allocators, deallocators, noreturn functions of\n"
+               "                       code that is not analyzed (docs/user/models.md)\n"
                "  --help, -h           this message\n";
 }
 
@@ -549,6 +551,11 @@ int cmdAnalyze(int argc, char** argv) {
       if (!nextValue(i, arg, value))
         return 3;
       options.clangArgs.push_back(std::move(value));
+    } else if (arg == "--models") {
+      std::string value;
+      if (!nextValue(i, arg, value))
+        return 3;
+      options.models.push_back(std::move(value));
     } else if (!arg.empty() && arg[0] != '-' && options.dir.empty()) {
       options.dir = arg;
     } else {
