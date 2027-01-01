@@ -5,6 +5,7 @@
 // recursion terminates.
 
 #include "engine/engine_impl.h"
+#include "engine/wrappers.h"
 
 namespace kagami::engine {
 
@@ -12,8 +13,12 @@ namespace {
 
 class Returns final : public Hooks {
  public:
+  Returns(WrapperFacts& facts, const ir::Node& fn) : facts_(facts), fn_(fn) {}
   bool mayBeNull = false;
   void onReturn(Context& context, const ReturnEvent& event) override {
+    // A precondition's null is not one the callers have to expect (T-95).
+    if (facts_.precondition(fn_, event.node))
+      return;
     const Nullness n = context.nullness(event.value);
     if (n == Nullness::Null) {
       mayBeNull = true;
@@ -24,6 +29,10 @@ class Returns final : public Hooks {
         mayBeNull = true;
     }
   }
+
+ private:
+  WrapperFacts& facts_;
+  const ir::Node& fn_;
 };
 
 void referenced(const ir::Node& n, std::set<int>& out) {
@@ -54,6 +63,7 @@ std::set<int> nullReturningFunctions(const std::vector<ir::Node*>& fns, const Ru
   run.budget = nullptr; // the limits of one function bound each exploration
   run.nullReturners = &out;
   std::set<int> added;
+  WrapperFacts facts(options.tu);
   for (bool first = true; first || !added.empty(); first = false) {
     std::set<int> next;
     for (const Candidate& c : todo) {
@@ -64,7 +74,7 @@ std::set<int> nullReturningFunctions(const std::vector<ir::Node*>& fns, const Ru
       const auto cfg = midend::buildCfg(c.fn);
       if (!cfg)
         continue;
-      Returns hook;
+      Returns hook(facts, *c.fn);
       engine::run(*cfg, *c.fn, {&hook}, run);
       if (hook.mayBeNull) {
         out.insert(c.fn->declId);

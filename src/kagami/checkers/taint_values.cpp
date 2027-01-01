@@ -86,6 +86,10 @@ std::optional<Reach> derived(const engine::Context& context, const engine::SymIn
     }
     return Reach{};
   }
+  // A byte moved to its place in a word (`c1 << 8`) keeps its limits.
+  if (op == "<<" && b.exact() && *b.lo >= 0 && *b.lo < 32 && natural && a.hi && !a.above &&
+      *a.hi <= (LLONG_MAX >> *b.lo))
+    return Reach{*a.lo << *b.lo, *a.hi << *b.lo};
   // Mixed bits of numbers nothing limits (rand() << 30 ^ rand()): any value.
   if (op == "<<" || op == "|" || op == "^") {
     for (const Value& x : info.args) {
@@ -117,6 +121,15 @@ Reach reach(const engine::Context& context, const Value& v, int depth) {
 
   std::optional<Reach> from =
       info.interned && !info.args.empty() ? derived(context, info, depth + 1) : std::nullopt;
+  // `labs(x)` is no further from zero than x.
+  if (!from &&
+      (info.op == "abs" || info.op == "labs" || info.op == "llabs" || info.op == "imaxabs")) {
+    if (const auto taint = context.taintOf(v); taint && taint->alias && taint->alias != v.id) {
+      const Reach a = reach(context, Value::sym(taint->alias), depth + 1);
+      if (a.lo && a.hi && !a.below && !a.above && *a.lo > LLONG_MIN)
+        from = Reach{0, std::max(-*a.lo, *a.hi)};
+    }
+  }
   // A test made inside a callee limits what arrives, as any other does.
   const std::optional<IntRange> tested = context.testedRange(v);
   Reach out;

@@ -291,6 +291,13 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
   if (t && op == "-" && a.isSym() && sameValue(a, b))
     return Value::integer(0, *t);
   const Value out = Value::sym(u_.intern(op, {a, b}, t));
+  // The same expression computed again is the same number: what the path has
+  // tested of it since (`if (*s - '0' > 7)`) stays.
+  const auto know = [&](const IntRange& r) {
+    std::optional<IntRange>& have = st.facts[out.id].range;
+    if (!have || have->lo < r.lo || have->hi > r.hi)
+      have = r;
+  };
   if (ta && tb) {
     std::optional<TypedRange> ra, rb;
     if (auto r = knownRange(st, a))
@@ -300,7 +307,7 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
     if (ra && rb) {
       const auto result = midend::binaryRange(op, ra, rb);
       if (result.value && !result.overflow) {
-        st.facts[out.id].range = result.value->range;
+        know(result.value->range);
       } else if (additive && t && t->isSigned && t->width <= 32) {
         // Signed arithmetic does not wrap: `num - 1` of `num <= 0` stays
         // negative, so `j < num - 1` cannot let a counter from 0 in.
@@ -309,14 +316,14 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
         const long long hi = op == "+" ? x.hi + y.hi : x.hi - y.lo;
         const long long min = -(1LL << (t->width - 1)), max = -(min + 1);
         if (lo <= max && hi >= min)
-          st.facts[out.id].range = IntRange{true, std::max(lo, min), std::min(hi, max)};
+          know(IntRange{true, std::max(lo, min), std::min(hi, max)});
       } else if (op == "<<" && t && t->width <= 64 && ra->range.lo == ra->range.hi) {
         // `1 << (3 * level)`: a constant shifted by a count with known limits.
         const long long x = ra->range.lo, from = rb->range.lo, to = rb->range.hi;
         const unsigned bits = t->width - (t->isSigned ? 1 : 0);
         if (x > 0 && from >= 0 && to < std::min(bits, 63u) && x <= (LLONG_MAX >> to) &&
             (bits >= 63 || (x << to) < (1LL << bits)))
-          st.facts[out.id].range = IntRange{true, x << from, x << to};
+          know(IntRange{true, x << from, x << to});
       }
       // What a callee's test says of an operand it says of the result too:
       // `level--` in a callee that found `level` to be 0.
@@ -709,7 +716,9 @@ bool Engine::assumeBase(State& st, CmpOp op, const Value& a, const Value& b, boo
       }
       if (!ok)
         return false;
-      if (refined && (a.kind == Value::Kind::Int || b.kind == Value::Kind::Int))
+      const auto quotient = [&](const Value& v) { return v.isSym() && u_.sym(v.id).op == "/"; };
+      if (refined && (a.kind == Value::Kind::Int || b.kind == Value::Kind::Int) && !quotient(a) &&
+          !quotient(b))
         return true;
     }
   }
@@ -821,7 +830,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   }
   if (const Value* v = st.store.find(p.region)) {
     if (v->kind != Value::Kind::Uninit)
-      return *v;
+      return isByteOfWider(*v, p.type) ? byteOf(st, *v, p) : *v;
   } else if (!unwritten(st, p.region)) {
     const Value v = fresh(p.name, p.type);
     st.store[p.region] = v;
@@ -854,6 +863,25 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   const Value v = fresh(name, p.type);
   st.store[p.region] = v; // reported once per path
   taintRead(st, p.region, v, p.type);
+  return v;
+}
+
+/// `((unsigned char*)&word)[0]`: the memory holds a wider number than is read.
+bool Engine::isByteOfWider(const Value& v, const ir::Type* type) const {
+  const auto read = midend::intTypeOf(type);
+  const auto held = read && read->width == 8 && !read->isBool ? intTypeOfValue(v) : std::nullopt;
+  return held && held->width > 8;
+}
+
+/// One of its bytes: a number of its own, from the same place.
+Value Engine::byteOf(State& st, const Value& whole, const Place& p) {
+  const auto taint = valueTaint(st, whole);
+  const Value v = fresh(p.name, p.type);
+  if (taint) {
+    Taint t = *taint;
+    t.flags &= static_cast<std::uint16_t>(~(Taint::kChecks | Taint::kByte | Taint::kRandom));
+    st.taint.values[v.id] = t;
+  }
   return v;
 }
 
@@ -1145,6 +1173,34 @@ void Engine::release(State& st, const Value& pointer, Family family, const ir::N
   ev.sources = e.decls;
   ev.text = e.name;
   record(st, std::move(ev));
+}
+
+void Engine::releasePointee(State& st, const Value& address, Family family, const ir::Node* node,
+                            const ir::Node* expr) {
+  if (!isPointerValue(address) || nullness(st, address) == Nullness::Null ||
+      !deref(st, address, node, expr, true))
+    return;
+  const RegionId at = targetOf(address);
+  const ir::Type* type = typeOf(expr);
+  if (!at || !type || !type->pointee || !isPointerType(type->pointee))
+    return;
+  // `&p` names `p`.
+  const ir::Node* operand = strip(expr);
+  while (operand && operand->kind == ir::Node::Kind::Cast && !operand->kids.empty())
+    operand = strip(operand->kids.back());
+  const bool direct = operand && operand->kind == ir::Node::Kind::Unary &&
+                      operand->opSpelling == "&" && !operand->kids.empty();
+  if (direct)
+    operand = strip(operand->kids.front());
+  Place p{at, type->pointee};
+  if (direct && operand && operand->kind == ir::Node::Kind::DeclRef) {
+    p.decl = operand->declId;
+    p.name = operand->name;
+    p.refs = {operand->declId};
+  }
+  const Value held = load(st, p, node);
+  release(st, held, family, node, direct ? operand : expr);
+  store(st, p, Value::null());
 }
 
 int Engine::misplaced(const State& st, const Value& pointer, RegionId target) const {

@@ -93,6 +93,10 @@ std::string stateToString(DefectState s);
 /// Serialize one defect (spec 04 §4 field order; 2-space indent).
 std::string defectToJson(const Defect& d);
 
+/// Order by that text, which is computed once per defect: a long trace makes
+/// it big.
+void sortByJson(std::vector<Defect>& defects);
+
 /// Per-function analysis output (what an engine run yields for one function).
 struct AnalysisResult {
   std::string function;

@@ -1,5 +1,6 @@
 #include "frontend/clang_frontend.h"
 
+#include "core/deep_stack.h"
 #include "core/path.h"
 #include "ir/ir_dump.h" // walkPreorder
 #include "midend/cfg.h" // inferNoReturn
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -651,6 +653,9 @@ class Lowering {
   std::map<int, ir::Symbol> symbols;
   std::map<int, std::string> fieldNames;
   int declCount() const { return static_cast<int>(declIds_.size()); }
+  /// T-99: where code was nested too deeply to be read, once per function.
+  std::vector<ir::SourceLocation> tooDeep;
+  int deepest = 0;
 
  private:
   ir::Arena& arena_;
@@ -665,6 +670,8 @@ class Lowering {
   std::unordered_set<StmtKey, StmtKeyHash> lowered_;
   std::unordered_set<StmtKey, StmtKeyHash> skipped_; ///< compiler-synthesized subtrees
   std::unordered_map<CXType, ir::Type*, TypeHash, TypeEq> typeMemo_;
+  int depth_ = 0;
+  bool cut_ = false; ///< the function being lowered is already in tooDeep
 
   int declIdOf(CXCursor decl) {
     if (clang_Cursor_isNull(decl) || !clang_isDeclaration(clang_getCursorKind(decl)))
@@ -1365,7 +1372,34 @@ class Lowering {
 
   // --- cursor dispatch -----------------------------------------------------
 
+  /// Everything after lowering recurses over the IR, so it gets no deeper
+  /// than this; what lies below is left out and reported.
   ir::Node* lowerCursor(CXCursor c) {
+    if (depth_ >= kMaxNesting)
+      return cutOff(c);
+    const bool function = isFunctionKind(clang_getCursorKind(c));
+    const bool cut = cut_;
+    if (function || depth_ == 0)
+      cut_ = false;
+    deepest = std::max(deepest, ++depth_);
+    ir::Node* n = lowerKind(c);
+    --depth_;
+    cut_ = function ? cut : cut_;
+    return n;
+  }
+
+  ir::Node* cutOff(CXCursor c) {
+    if (isExprOrStmt(clang_getCursorKind(c)))
+      skipped_.insert(stmtKey(c));
+    if (!cut_)
+      tooDeep.push_back(locOf(c));
+    cut_ = true;
+    auto* n = mk(ir::Node::Kind::Unexposed, c);
+    n->name = "TooDeep";
+    return n;
+  }
+
+  ir::Node* lowerKind(CXCursor c) {
     using K = ir::Node::Kind;
     const CXCursorKind kind = clang_getCursorKind(c);
     cov(1, kind);
@@ -1746,7 +1780,25 @@ class Lowering {
 // ClangFrontend
 // ---------------------------------------------------------------------------
 
+void prepareLibclang() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+#ifdef _WIN32
+    _putenv_s("LIBCLANG_NOTHREADS", "1");
+#else
+    setenv("LIBCLANG_NOTHREADS", "1", 1);
+#endif
+  });
+}
+
 ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& opts) {
+  prepareLibclang();
+  ParseResult result;
+  core::onDeepStack([&] { result = parseHere(path, opts); });
+  return result;
+}
+
+ParseResult ClangFrontend::parseHere(const std::string& path, const ParseOptions& opts) {
   ParseResult res;
   std::unordered_set<uint32_t> covSet;
 
@@ -1772,6 +1824,9 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
   // templates unparsed; they would be missing from the analysis. Last, so that
   // a captured build option cannot turn it back on.
   args.push_back("-fno-delayed-template-parsing");
+  // Nothing reads warnings, and some are quadratic in how deep an expression
+  // is. Also last: a captured -Werror would make errors of them.
+  args.push_back("-w");
   // Old C that other compilers accept with a warning. Clang makes these errors,
   // and an error would silence most checkers in the function (R08).
   for (const char* a :
@@ -1840,6 +1895,7 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
   res.tu.symbols = std::move(lowering.symbols);
   res.tu.fieldNames = std::move(lowering.fieldNames);
   res.tu.declCount = lowering.declCount();
+  res.tu.nesting = lowering.deepest;
   midend::inferNoReturn(res.tu); // same-TU wrappers, before anyone builds a CFG
   res.tu.macroSpellings = std::move(lowering.macroSpellings);
   res.coverage.assign(covSet.begin(), covSet.end());
@@ -1877,6 +1933,14 @@ ParseResult ClangFrontend::parse(const std::string& path, const ParseOptions& op
     }
     clang_disposeDiagnostic(d);
     res.tu.diagnostics.push_back(std::move(diag));
+  }
+
+  for (const ir::SourceLocation& at : lowering.tooDeep) {
+    const std::string message =
+        "nesting deeper than " + std::to_string(kMaxNesting) + " levels; not analysed completely";
+    res.errors.push_back(
+        {"error", at.file, static_cast<int>(at.line), static_cast<int>(at.col), message});
+    res.tu.diagnostics.push_back({ir::Diagnostic::Severity::Error, message, at});
   }
 
   res.status = core::TuStatus::Complete;

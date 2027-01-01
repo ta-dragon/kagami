@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "engine/wrappers.h"
 #include "ir/ir.h"
 #include "midend/cfg.h"
 
@@ -85,6 +86,9 @@ class Program {
   /// The full name of a class, however a type spells it.
   static std::string recordName(const ir::Type* type);
 
+  /// What the bodies say about wrappers (T-95).
+  WrapperFacts& wrappers() { return wrappers_; }
+
  private:
   /// A declaration that another unit's definition may stand behind.
   struct Wanted {
@@ -114,6 +118,7 @@ class Program {
   const LinkIndex* link_ = nullptr;
   size_t unit_ = 0;
   int nextDecl_ = 0;
+  WrapperFacts wrappers_;
   std::map<int, Wanted> wanted_;           ///< declId → what to look up
   std::map<std::string, int> externalIds_; ///< linkage name → declId
   std::map<std::string, int> fieldIds_;    ///< "record.field" → declId

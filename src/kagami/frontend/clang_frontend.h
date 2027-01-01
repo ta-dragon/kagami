@@ -14,6 +14,14 @@
 
 namespace kagami::frontend {
 
+/// T-99: statements and expressions nested deeper than this are not read; the
+/// function they are in counts as not analysed completely.
+inline constexpr int kMaxNesting = 1000;
+
+/// libclang parses on a thread of its own with 8 MB of stack unless told
+/// otherwise, which it has to be before it is first used.
+void prepareLibclang();
+
 struct ParseOptions {
   std::vector<std::string> clangArgs; ///< Forwarded to clang (-I, -D, --std=, ...)
   bool keepGoing = true;              ///< Continue past errors (error recovery)
@@ -39,6 +47,9 @@ struct ParseResult {
 class ClangFrontend {
  public:
   ParseResult parse(const std::string& path, const ParseOptions& opts = {});
+
+ private:
+  ParseResult parseHere(const std::string& path, const ParseOptions& opts);
 };
 
 } // namespace kagami::frontend

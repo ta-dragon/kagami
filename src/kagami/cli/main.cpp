@@ -13,6 +13,7 @@
 #include "cli/database.h"
 #include "cli/report.h"
 #include "cli/triage.h"
+#include "core/deep_stack.h"
 #include "core/path.h"
 #include "core/version.h"
 #include "dashboard/serve.h"
@@ -151,6 +152,8 @@ void printAnalyzeUsage() {
                "  --allow-partial      exit 0/1 even if a TU did not parse completely\n"
                "  --extension <EXT>    additional TU extension (repeatable)\n"
                "  --clang-arg <ARG>    forwarded frontend argument (repeatable)\n"
+               "  --models <FILE>      allocators, deallocators, noreturn functions of\n"
+               "                       code that is not analyzed (docs/user/models.md)\n"
                "  --help, -h           this message\n";
 }
 
@@ -548,6 +551,11 @@ int cmdAnalyze(int argc, char** argv) {
       if (!nextValue(i, arg, value))
         return 3;
       options.clangArgs.push_back(std::move(value));
+    } else if (arg == "--models") {
+      std::string value;
+      if (!nextValue(i, arg, value))
+        return 3;
+      options.models.push_back(std::move(value));
     } else if (!arg.empty() && arg[0] != '-' && options.dir.empty()) {
       options.dir = arg;
     } else {
@@ -1427,7 +1435,11 @@ int wmain(int argc, wchar_t** wargv) {
   const UINT codepage = GetConsoleOutputCP(); // 0 when there is no console
   if (codepage)
     SetConsoleOutputCP(CP_UTF8);
-  const int code = run(argc, argv.data());
+#ifdef KAGAMI_HAVE_CLANG
+  kagami::frontend::prepareLibclang();
+#endif
+  int code = 0;
+  kagami::core::onDeepStack([&] { code = run(argc, argv.data()); });
   std::cout.flush();
   if (codepage)
     SetConsoleOutputCP(codepage);
@@ -1437,6 +1449,11 @@ int wmain(int argc, wchar_t** wargv) {
 int main(int argc, char** argv) {
   if (const auto code = capture::runCompilerWrapper({argv, argv + argc}))
     return *code;
-  return run(argc, argv);
+#ifdef KAGAMI_HAVE_CLANG
+  kagami::frontend::prepareLibclang();
+#endif
+  int exitCode = 0;
+  kagami::core::onDeepStack([&] { exitCode = run(argc, argv); });
+  return exitCode;
 }
 #endif

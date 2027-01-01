@@ -344,6 +344,104 @@ gpac, OpenSC: 4), a call or a write taken to change what was tested, or a second
 answer otherwise (oniguruma, ImageMagick, vim: 3), and a callee whose null return the
 caller excludes (htmldoc, radare2 twice: 3).
 
+### Taint and integer reports after T-97c
+
+42 reports of the taint, integer, shift and division checkers: all 27 on the SecVulEval
+tune functions and 15 on other source files beside tune cases (598 files, compiled
+with the case's arguments, none that a holdout case names). Judged before T-89 was
+merged. **20 right, 19 wrong, 3 unclear.**
+
+| where | report | verdict and reason |
+|---|---|---|
+| leptonica `pixHtmlViewer`, `alltests_reg` | `COMMAND_INJECTION` | right: an argument goes into `system` |
+| htmldoc `image_load_bmp` | `UNTRUSTED_COPY` | right: `colormap[EOF]` |
+| htmldoc `image_load_gif`, `image_load_bmp` | overflow of a product | right: the largest width and height leave `int` |
+| htmldoc `main` | overflow | right: `strtol` kept in an `int` |
+| radare2 `__ne_get_resources` | `SHIFT_PROBLEM` | right: a failed read returns `UT16_MAX` |
+| radare2 `update_graph_sizes` | overflow | right: a length is not clamped |
+| file `get_offset_from_virtaddr`, `doshn` | overflow | right: offset plus size from the file wraps |
+| LibRaw `identify` | overflow | right: `i*8` with 16000 by 16000 |
+| openjpeg `pgxtoimage`, `pnmtoimage` | overflow | right: numbers from `fscanf` are multiplied |
+| openjpeg `opj_pi_next_{rpcl,pcrl,cprl}` | `DIV_BY_ZERO` | right: a known CVE |
+| leptonica `pixBlockconvTiled` | `DIV_BY_ZERO` | right: `nx` of 0 |
+| jasper `jas_seq2d_create`, `jas_seq2d_input` | overflow | right |
+| libgd `gd2time` | `UNTRUSTED_LOOP_BOUND` | right: the count comes from `argv` |
+| openjpeg `pgxtoimage`, loop over `w*h` | loop bound | unclear: the allocation bounds it |
+| FFmpeg `get_preset_file` | `PATH_TRAVERSAL` | unclear: the user's own `HOME` |
+| radare2 `update_node_dimension` | overflow | unclear: needs a title above `INT_MAX` bytes |
+| gpac `swf_read_sint`, libvncserver `rfbProcessClientNormalMessage` | `TRUNCATED_CONVERSION` | wrong, fixed: a cast of the same width |
+| openjpeg `readuint`, `readushort`, `rawtoimage_common` | conversion, overflow | wrong, fixed: bytes assembled into a word |
+| ImageMagick6 `GetImageChannelKurtosis` | `DIV_BY_ZERO` | wrong, fixed: `area != 0.0` was tested |
+| libarchive `isint`, `isint_w` | overflow | wrong, fixed: the last digit was checked |
+| nDPI `analyzeUnitTest` | overflow | wrong: `rand()*i` is unsigned |
+| radare2 `r_bin_dwarf_parse_aranges_raw` (two revisions) | overflow | wrong: `idx + 8` below a buffer length |
+| FFmpeg `populate_distribution` | overflow | wrong: the value is a byte plus 1 |
+| FFmpeg `mxf_compute_sample_count` | overflow | wrong: excluded by `av_assert2` |
+| FFmpeg `print_report` | overflow | wrong: a quotient by `AV_TIME_BASE` is small |
+| FFmpeg `open_output_file`, `process_input` | overflow of a difference of times | wrong: option values the program has checked |
+| libtiff `setupMap` | overflow | wrong: the range is bounded |
+| binutils `bfd_elf_get_elf_syms` | overflow | wrong: a size checked where it was read |
+| miniupnp `build_chunked_response` | "may be negative" | wrong: `rand` is bounded and positive |
+
+No `FORMAT_STRING` report on a format parameter of unknown origin appeared on any of
+this code, so that rule is unchanged.
+
+### Wrappers and library functions after T-95
+
+"Before" is `phase1-review-fixes` with T-97b (e47ae21) plus T-99, "after" adds
+T-95. Tune half; unique counts as above.
+
+| SecVulEval reports | before | after | unique before | unique after |
+|---|---:|---:|---:|---:|
+| `LEAK` | 66 | 74 | 32 | 38 |
+| `NULL_RETURNS` | 672 | 664 | 317 | 313 |
+| `DOUBLE_FREE` | 2 | 2 | 1 | 1 |
+| `USE_AFTER_FREE` | 0 | 0 | 0 | 0 |
+| `FORWARD_BUFFER_OVERFLOW` | 249 | 262 | 89 | 95 |
+| `DEAD_ERROR_CHECK` | 272 | 276 | 147 | 149 |
+| fixes found | 6 of 387 | 6 of 387 | | |
+| fixed versions with a report | 12 of 387 | 12 of 387 | | |
+
+LLM4Security: fixes found 1 to 2 of 18, no fixed version reported, reports 563
+to 563. SecVulEval has no new find. The one new find:
+
+- FFmpeg `ass_split_section` (`LEAK`, "heap object never freed"): the block
+  `av_realloc_array` returns stays in the local `order` and is never written back
+  to `ctx->field_order`. The message names the lost block, not the dangling
+  pointer left in the context.
+
+The other six cases of "project allocator or release wrapper" are still missed.
+In `parse_stab_struct_fields` and `pr_function_type` the block is passed to
+another function before the leaking return, so it counts as handed over; the
+other four were not examined.
+
+New reports of the other two checkers, as far as read: the buffer report in
+FFmpeg `ff_get_format` is wrong (a loop stopped by a terminator in an
+`av_malloc_array` block whose size is now known); the `DEAD_ERROR_CHECK` in
+`parse_read_interval` is wrong (a write through a `strchr` result is not seen to
+change the string, which shows now that `av_strdup` is known to allocate).
+
+#### Judgement of a sample of 40
+
+Drawn at random from SecVulEval tune (28 `NULL_RETURNS`, 11 `LEAK`, 1
+`DOUBLE_FREE`; there is no `USE_AFTER_FREE`), each read with a few lines around
+it. **29 right, 9 wrong, 2 unclear.** Two of the wrong ones are gone in the
+final version.
+
+| report | checker | judgement |
+|---|---|---|
+| radare2 `get_debug_info`, `r_core_anal_cycles`, `anal_block_cb`, `Pe32_r_bin_pe_get_entrypoint`, `r_core_anal_propagate_noreturn`, `load_buffer`, `r_cmd_macro_add`, `num_callback`, `set_bin_relocs`, `Pe32_check_unknow`, `fcn_print_verbose`, `r_cmd_parsed_args_new`, `r_bin_dwarf_parse_attr_value` | `NULL_RETURNS` | right: unchecked allocation |
+| rdesktop `mcs_send_dpu`; FreeRDP `sspi_ContextBufferAllocTableNew`; gpac `gf_odf_hevc_cfg_read_bs`, `gf_odf_tx3g_read`, `swf_parse_styles`, `gf_m4v_rewrite_par` | `NULL_RETURNS` | right: unchecked allocation |
+| FFmpeg `avcodec_open2`; LibRaw `tiff_head`; htmldoc `pdf_start_object` | `NULL_RETURNS` | right: the library call or lookup may fail |
+| vim `put_setstring`, `ExpandSettingSubtract`, `stropt_get_newval`, `do_set_option_bool`, `do_set_option_string` | `NULL_RETURNS` | wrong: null only for a hidden option or by a "cannot happen" `return NULL` |
+| FFmpeg `get_frag_time` | `NULL_RETURNS` | unclear: depends on an invariant of the index |
+| leptonica `makeRGBToIndexTables`, `pixFixedOctcubeQuant256`; OpenSC `authentic_manage_sdo_encode_prvkey`, `authentic_update_blob`, `authentic_sm_get_wrapped_apdu` | `LEAK` | right: lost when a later allocation or step fails |
+| FFmpeg `mxf_read_local_tags`; radare2 `__ne_get_resources` | `LEAK` | right |
+| FFmpeg `mxf_add_umid_metadata`, `mxf_read_identification_metadata` | `LEAK` | wrong: `av_dict_set` takes the string (fixed) |
+| radare2 `r_cmd_alias_set_raw` | `LEAK` | wrong: the block goes into a hash table inside a struct |
+| radare2 `r_bin_wasm_get_sections` | `LEAK` | unclear |
+| krb5 `free_berdata` | `DOUBLE_FREE` | wrong: the element type does not parse |
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and

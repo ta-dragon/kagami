@@ -70,8 +70,15 @@ void TruncatedConversionChecker::onOperator(engine::Context& context,
   const Bounds v = boundsOf(context, event.lhs);
   const midend::IntRange range = midend::typeRange(*target);
   const bool explicitCast = n->kind == ir::Node::Kind::Cast;
-  // An implicit conversion may keep every bit: up to the unsigned maximum.
-  const long long top = explicitCast ? range.hi : 2 * range.hi + 1;
+  // An implicit conversion may keep every bit: up to the unsigned maximum. So
+  // may a cast which says what is wanted: of a constant (`(char)0xB0`), or one
+  // between the signed and unsigned type of one width (`(int)code`).
+  bool keeps = !explicitCast || declsOf(*n).empty();
+  if (!keeps) {
+    const auto source = context.intType(event.lhs);
+    keeps = source && source->width <= target->width;
+  }
+  const long long top = keeps ? 2 * range.hi + 1 : range.hi;
   const bool above = (v.lo && *v.lo > top) || (!explicitCast && v.hi && *v.hi > top);
   const bool below = (v.hi && *v.hi < range.lo) || (!explicitCast && v.lo && *v.lo < range.lo);
   if (!above && !below)

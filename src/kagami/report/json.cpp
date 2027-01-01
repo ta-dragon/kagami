@@ -66,10 +66,7 @@ void canonicalize(Report& report) {
                      return analysis::resultToJson(a) < analysis::resultToJson(b);
                    });
   for (analysis::AnalysisResult& result : report.results) {
-    std::stable_sort(result.defects.begin(), result.defects.end(),
-                     [](const analysis::Defect& a, const analysis::Defect& b) {
-                       return analysis::defectToJson(a) < analysis::defectToJson(b);
-                     });
+    analysis::sortByJson(result.defects);
   }
 }
 

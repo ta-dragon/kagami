@@ -3,6 +3,7 @@
 #include "backend/parallel.h"
 
 #include "backend/fingerprint.h"
+#include "core/deep_stack.h"
 #include "core/path.h"
 #include "engine/link.h"
 #include "ir/ir_dump.h" // collectFunctions
@@ -109,23 +110,12 @@ bool forEach(size_t count, unsigned workers, const std::function<void(size_t)>& 
     }
   };
   bool started = true;
-  if (workers == 1) {
-    work(); // jobs=1: deterministic sequential path
-  } else {
-    std::vector<std::thread> threads;
-    threads.reserve(workers - 1);
-    try {
-      for (unsigned i = 1; i < workers; ++i)
-        threads.emplace_back(work);
-    } catch (...) {
-      started = false;
-    }
-    work(); // the calling thread is also a worker
-    for (std::thread& thread : threads) {
-      if (thread.joinable())
-        thread.join();
-    }
-  }
+  std::vector<core::DeepThread> threads(workers > 1 ? workers - 1 : 0);
+  for (core::DeepThread& thread : threads)
+    started = thread.start(work) && started;
+  core::onDeepStack(work); // the calling thread's share; alone, the sequential path
+  for (core::DeepThread& thread : threads)
+    thread.join();
   return started;
 }
 
@@ -174,10 +164,7 @@ void canonicalize(ParallelResult& out) {
       defect.firstSnapshot.clear();
       defect.lastSnapshot.clear();
     }
-    std::stable_sort(result.defects.begin(), result.defects.end(),
-                     [](const analysis::Defect& a, const analysis::Defect& b) {
-                       return analysis::defectToJson(a) < analysis::defectToJson(b);
-                     });
+    analysis::sortByJson(result.defects);
   }
   std::stable_sort(out.errors.begin(), out.errors.end(),
                    [](const ParallelError& a, const ParallelError& b) {

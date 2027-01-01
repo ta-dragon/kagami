@@ -82,7 +82,8 @@ const Pair kPairs[] = {
     {"StrcmpMagnitude", "KGM-API-002", "int f(const char *a) { return strcmp(a, \"x\") == 1; }\n",
      "int f(const char *a) { return strcmp(a, \"x\") > 0; }\n"},
     // --- dangerous functions -----------------------------------------------
-    {"Gets", "KGM-SEC-001", "char *gets(char *);\nvoid f(char *b) { gets(b); }\n",
+    // One report with the buffer checker's (T-97c).
+    {"Gets", "KGM-BUF-006", "char *gets(char *);\nvoid f(char *b) { gets(b); }\n",
      "void f(char *b) { if (!fgets(b, 8, stdin)) b[0] = 0; }\n"},
     {"TemporaryName", "KGM-SEC-001", "char *mktemp(char *);\nvoid f(char *t) { use(mktemp(t)); }\n",
      "int mkstemp(char *);\nvoid f(char *t) { int d = mkstemp(t); use(&d); }\n"},
