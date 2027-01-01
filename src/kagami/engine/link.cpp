@@ -2,6 +2,7 @@
 
 #include "engine/link.h"
 
+#include "engine/members.h"
 #include "engine/models.h"
 #include "engine/pack.h"
 #include "engine/program.h"
@@ -54,6 +55,8 @@ UnitExport exportUnit(const ir::TranslationUnit& tu, const std::set<const ir::No
     return out;
   const std::vector<ir::Node*> fns = ir::collectFunctions(tu);
   const UnitGlobals globals = scanUnitGlobals(tu);
+  out.members = memberWrites(fns);
+  out.paired = Members::paired(fns);
 
   std::map<int, const ir::Node*> bodies;
   for (const ir::Node* fn : fns) {
@@ -130,6 +133,7 @@ void LinkIndex::set(size_t unit, UnitExport offered) {
 void LinkIndex::seal(size_t maxBytes) {
   external_.clear();
   writers_.clear();
+  memberWriters_.clear();
   internal_.assign(units_.size(), {});
   size_t bytes = 0;
   bool complete = true, main = false;
@@ -143,6 +147,8 @@ void LinkIndex::seal(size_t maxBytes) {
     main = main || unit.main;
     for (const std::string& name : unit.written)
       writers_[name].insert(u);
+    for (const std::string& name : unit.members)
+      memberWriters_[name].insert(u);
     for (const LinkItem& item : unit.items) {
       if (item.external)
         external_[item.name].push_back({u, &item});
@@ -210,6 +216,11 @@ bool LinkIndex::neverWritten(const std::string& name) const {
   return closed_ && !writers_.count(name);
 }
 
+bool LinkIndex::writtenByOthers(const std::string& key, size_t unit) const {
+  const auto it = memberWriters_.find(key);
+  return it != memberWriters_.end() && (it->second.size() > 1 || !it->second.count(unit));
+}
+
 std::vector<size_t> LinkIndex::dependencies(size_t unit) const {
   std::set<size_t> out;
   for (const std::string& name : units_[unit].used) {
@@ -218,6 +229,11 @@ std::vector<size_t> LinkIndex::dependencies(size_t unit) const {
         out.insert(f.unit);
     }
     if (const auto it = writers_.find(name); it != writers_.end())
+      out.insert(it->second.begin(), it->second.end());
+  }
+  // A pairing of this unit stands only while no other one writes its members.
+  for (const std::string& name : units_[unit].paired) {
+    if (const auto it = memberWriters_.find(name); it != memberWriters_.end())
       out.insert(it->second.begin(), it->second.end());
   }
   out.erase(unit);

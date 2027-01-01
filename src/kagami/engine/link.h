@@ -38,6 +38,8 @@ struct UnitExport {
   std::vector<LinkItem> items;
   std::set<std::string> written; ///< external variables assigned or aliased
   std::set<std::string> used;    ///< external names referred to
+  std::set<std::string> members; ///< members.h: what it writes of records
+  std::set<std::string> paired;  ///< members whose other writers it depends on
   bool main = false;
   bool complete = false; ///< parsed without errors
 };
@@ -71,6 +73,10 @@ class LinkIndex {
   std::optional<Found> internal(size_t unit, const std::string& name) const;
   /// The project is a program, all of it was read, and nothing writes `name`.
   bool neverWritten(const std::string& name) const;
+  /// The project is a program and all of it was read.
+  bool closed() const { return closed_; }
+  /// A unit other than `unit` writes this member or record (memberWrites).
+  bool writtenByOthers(const std::string& key, size_t unit) const;
   /// The other units whose content the analysis of `unit` may depend on.
   std::vector<size_t> dependencies(size_t unit) const;
 
@@ -82,6 +88,7 @@ class LinkIndex {
   std::map<std::string, std::vector<Found>> external_;
   std::vector<std::map<std::string, const LinkItem*>> internal_;
   std::map<std::string, std::set<size_t>> writers_;
+  std::map<std::string, std::set<size_t>> memberWriters_;
   bool closed_ = false;
 };
 

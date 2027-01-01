@@ -6,6 +6,7 @@
 #include "engine/members.h"
 
 #include "engine/engine_impl.h"
+#include "engine/link.h"
 
 #include <algorithm>
 #include <cctype>
@@ -152,7 +153,8 @@ struct Pairing {
 struct Field {
   std::optional<Pairing> pairing;
   std::string from;
-  bool broken = false; ///< set from something else, or its address is taken
+  std::string name, record; ///< of the pointer member
+  bool broken = false;      ///< set from something else, or its address is taken
 };
 
 long long pointeeOf(const ir::Node& pointer) {
@@ -162,9 +164,66 @@ long long pointeeOf(const ir::Node& pointer) {
   return static_cast<long long>(t->pointee->sizeBytes);
 }
 
+/// The record a pointer (or `&record`) argument points to, or "".
+std::string recordOf(const ir::Node* n) {
+  n = bare(n);
+  if (!n || !n->type)
+    return {};
+  const ir::Type* t = n->type->isPointer ? n->type->pointee : nullptr;
+  if (!t || t->canonicalKind != ir::Type::Kind::Record)
+    return {};
+  return t->spelling.rfind("const ", 0) == 0 ? t->spelling.substr(6) : t->spelling;
+}
+
 } // namespace
 
-Members::Members(const std::vector<ir::Node*>& functions) {
+std::set<std::string> memberWrites(const std::vector<ir::Node*>& functions) {
+  std::set<std::string> out;
+  for (const ir::Node* fn : functions) {
+    if (!fn)
+      continue;
+    each(*fn, [&](const ir::Node& n) {
+      if (n.kind == K::Call && n.kids.size() >= 3) {
+        // The argument a copy or a read from outside writes to.
+        const std::string name = calleeOf(n);
+        const bool zero = name.find("memset") != std::string::npos && constant(n.kids[2]) == 0;
+        size_t to = 0;
+        if (name.find("memcpy") != std::string::npos || name.find("memmove") != std::string::npos ||
+            name.find("memset") != std::string::npos || name.find("fread") != std::string::npos)
+          to = 1;
+        else if (name == "read" || name == "recv" || name == "recvfrom")
+          to = 2;
+        if (to && !zero && to < n.kids.size()) {
+          if (const std::string record = recordOf(n.kids[to]); !record.empty())
+            out.insert("*" + record);
+        }
+        return;
+      }
+      const bool step = n.kind == K::Unary &&
+                        (n.opSpelling == "++" || n.opSpelling == "--" || n.opSpelling == "&");
+      const bool assign = n.kind == K::Binary && isAssignOp(n.opSpelling);
+      if ((step || assign) && !n.kids.empty()) {
+        if (const ir::Node* m = member(n.kids[0]))
+          out.insert(m->name);
+      }
+    });
+  }
+  return out;
+}
+
+std::set<std::string> Members::paired(const std::vector<ir::Node*>& functions) {
+  std::set<std::string> out;
+  for (const auto& [pointer, names] : Members(functions).names_) {
+    (void)pointer;
+    out.insert(names.first);
+    out.insert(names.second);
+  }
+  return out;
+}
+
+Members::Members(const std::vector<ir::Node*>& functions, const LinkIndex* link, size_t unit) {
+  if (link && !link->closed())
+    return;
   std::map<int, Field> fields;
   /// Count member → the pointer members it may stand for.
   std::map<int, std::set<int>> counted;
@@ -233,6 +292,10 @@ Members::Members(const std::vector<ir::Node*>& functions) {
       if (!p) {
         f.broken = true;
       } else if (!f.pairing) {
+        f.name = pointer.name;
+        f.record = recordOf(pointer.kids[0]);
+        if (f.record.empty() && pointer.kids[0]->type)
+          f.record = pointer.kids[0]->type->spelling;
         f.pairing = p;
         f.from = fn->name;
         counted[p->count].insert(pointer.declId);
@@ -313,10 +376,19 @@ Members::Members(const std::vector<ir::Node*>& functions) {
         fields[pointer].broken = true;
     }
   }
+  const std::set<std::string> here = memberWrites(functions);
   for (const auto& [id, f] : fields) {
     if (f.broken || !f.pairing || exposed.count(id) || exposed.count(f.pairing->count))
       continue;
+    // A record filled from bytes holds whatever they say.
+    const std::string record = "*" + f.record;
+    const std::string& count = f.pairing->ref->name;
+    if (here.count(record) ||
+        (link && (link->writtenByOthers(record, unit) || link->writtenByOthers(f.name, unit) ||
+                  link->writtenByOthers(count, unit))))
+      continue;
     sizes_[id] = {f.pairing->ref, f.pairing->element, f.pairing->extra, f.from};
+    names_[id] = {f.name, count};
   }
 }
 

@@ -2,6 +2,8 @@
 // Every pattern has the code that must stay silent and its defective twin.
 #include "review/support.h"
 
+#include "backend/parallel.h"
+
 #define SHIFT "SHIFT_PROBLEM"
 
 KAGAMI_REVIEW_CASES(
@@ -105,12 +107,15 @@ KAGAMI_REVIEW_CASES(
          COPY "void f(const unsigned char* p, unsigned n){ unsigned char d[20];\n"
               "  memcpy(d, p, n); use(d); }"});
 
+// A pairing speaks only for a program that was read whole.
+#define MAIN "int main(void){ return 0; }\n"
 #define CACHE                                                                                      \
-  "typedef __SIZE_TYPE__ size_t; extern void* calloc(size_t, size_t); extern void free(void*);\n"  \
-  "struct C { void** entries; unsigned number; };\n"                                               \
-  "void make(struct C* c, unsigned n){ c->number=n; c->entries=calloc(c->number, "                 \
-  "sizeof(void*));\n"                                                                              \
-  "}\n"
+  MAIN "typedef __SIZE_TYPE__ size_t; extern void* calloc(size_t, size_t); extern void "           \
+       "free(void*);\n"                                                                            \
+       "struct C { void** entries; unsigned number; };\n"                                          \
+       "void make(struct C* c, unsigned n){ c->number=n; c->entries=calloc(c->number, "            \
+       "sizeof(void*));\n"                                                                         \
+       "}\n"
 
 KAGAMI_REVIEW_CASES(
     T96Members,
@@ -130,10 +135,21 @@ KAGAMI_REVIEW_CASES(
                "void put(struct C* c, unsigned i, void* p){ if(i>c->number) return;\n"
                "  c->entries[i]=p; }"},
     Case{"one_more_allocated", "c", "OFF_BY_ONE|FORWARD_BUFFER_OVERFLOW", false,
+         MAIN "typedef __SIZE_TYPE__ size_t; extern void* malloc(size_t);\n"
+              "struct S { char* s; int len; };\n"
+              "void make(struct S* s, int n){ s->len=n; s->s=malloc(s->len+1); }\n"
+              "void end(struct S* s, int i){ if(i>s->len) return; s->s[i]=0; }"},
+    // Other code of a library may write either member.
+    Case{"library_unit", "c", "OFF_BY_ONE|FORWARD_BUFFER_OVERFLOW", false,
          "typedef __SIZE_TYPE__ size_t; extern void* malloc(size_t);\n"
          "struct S { char* s; int len; };\n"
-         "void make(struct S* s, int n){ s->len=n; s->s=malloc(s->len+1); }\n"
-         "void end(struct S* s, int i){ if(i>s->len) return; s->s[i]=0; }"});
+         "void make(struct S* s, int n){ s->len=n; s->s=malloc(s->len); }\n"
+         "void end(struct S* s, int i){ if(i>s->len) return; s->s[i]=0; }"},
+    Case{"record_read_as_bytes", "c", "OFF_BY_ONE|FORWARD_BUFFER_OVERFLOW", false,
+         CACHE "extern long read(int, void*, size_t);\n"
+               "void load(struct C* c){ read(0, c, sizeof(*c)); }\n"
+               "void put(struct C* c, unsigned i, void* p){ if(i>c->number) return;\n"
+               "  c->entries[i]=p; }"});
 
 KAGAMI_REVIEW_CASES(
     T96SignedAddress,
@@ -169,12 +185,109 @@ KAGAMI_REVIEW_CASES(
     T96MemberBytes,
     // A constant index and a length in bytes, not only an index in elements.
     Case{"past_constant_count", "c", "FORWARD_BUFFER_OVERFLOW", true,
-         "typedef __SIZE_TYPE__ size_t; extern void* malloc(size_t);\n"
-         "extern void* memset(void*, int, size_t); struct S { char* s; int len; };\n"
-         "void make(struct S* s){ s->len=8; s->s=malloc(s->len); }\n"
-         "void end(struct S* s){ if(s->len==8) memset(s->s, 0, 9); }"},
+         MAIN "typedef __SIZE_TYPE__ size_t; extern void* malloc(size_t);\n"
+              "extern void* memset(void*, int, size_t); struct S { char* s; int len; };\n"
+              "void make(struct S* s){ s->len=8; s->s=malloc(s->len); }\n"
+              "void end(struct S* s){ if(s->len==8) memset(s->s, 0, 9); }"},
     Case{"within_constant_count", "c", "FORWARD_BUFFER_OVERFLOW", false,
-         "typedef __SIZE_TYPE__ size_t; extern void* malloc(size_t);\n"
-         "extern void* memset(void*, int, size_t); struct S { char* s; int len; };\n"
-         "void make(struct S* s){ s->len=8; s->s=malloc(s->len); }\n"
-         "void end(struct S* s){ if(s->len==8) memset(s->s, 0, 8); }"});
+         MAIN "typedef __SIZE_TYPE__ size_t; extern void* malloc(size_t);\n"
+              "extern void* memset(void*, int, size_t); struct S { char* s; int len; };\n"
+              "void make(struct S* s){ s->len=8; s->s=malloc(s->len); }\n"
+              "void end(struct S* s){ if(s->len==8) memset(s->s, 0, 8); }"});
+
+#define OVER "FORWARD_BUFFER_OVERFLOW"
+// The shape of a captured-length macro: what is checked is what the macro says.
+#define PACKET                                                                                     \
+  "struct nd { const unsigned char* snapend; }; extern void use(int);\n"                           \
+  "#define TTEST(var,l) ((unsigned long)nd->snapend - (l) <= (unsigned long)nd->snapend && \\\n"   \
+  "  (unsigned long)&(var) <= (unsigned long)nd->snapend - (l))\n"                                 \
+  "#define TCHECK(var) if (!TTEST(var, sizeof(var))) goto trunc\n"                                 \
+  "struct gen { unsigned char np, flags, len[2]; };\n"                                             \
+  "struct ke { struct gen h; unsigned short group, pad; };\n"
+
+KAGAMI_REVIEW_CASES(
+    T96Checked,
+    // The check covers the generic header; the fields after it are read too.
+    Case{"larger_record_read", "c", OVER, true,
+         PACKET "void f(struct nd* nd, const struct gen* ext){ const struct ke* k;\n"
+                "  k=(const struct ke*)ext; TCHECK(*ext); use(k->group); trunc: return; }"},
+    Case{"larger_record_checked", "c", OVER, false,
+         PACKET "void f(struct nd* nd, const struct gen* ext){ const struct ke* k;\n"
+                "  k=(const struct ke*)ext; TCHECK(*k); use(k->group); trunc: return; }"},
+    Case{"copied_past_check", "c", OVER, true,
+         PACKET "extern void* memcpy(void*, const void*, unsigned long);\n"
+                "void f(struct nd* nd, const struct gen* ext){ struct ke k; TCHECK(*ext);\n"
+                "  memcpy(&k, ext, sizeof(k)); use(k.group); trunc: return; }"},
+    Case{"past_end_pointer", "c", OVER, true,
+         "void f(const unsigned char* p, const unsigned char* ep, int* out){\n"
+         "  if (ep - p < 4) return; out[0]=p[3]; out[1]=p[4]; }"},
+    Case{"within_end_pointer", "c", OVER, false,
+         "void f(const unsigned char* p, const unsigned char* ep, int* out){\n"
+         "  if (ep - p < 5) return; out[0]=p[3]; out[1]=p[4]; }"},
+    Case{"after_the_step", "c", OVER, true,
+         "void f(const unsigned char* p, const unsigned char* ep, int* out){\n"
+         "  if (p + 2 > ep) return; out[0]=*p++; out[1]=*p++; out[2]=*p; }"},
+    Case{"checked_again_after_step", "c", OVER, false,
+         "void f(const unsigned char* p, const unsigned char* ep, int* out){\n"
+         "  if (p + 2 > ep) return; out[0]=*p++; out[1]=*p++;\n"
+         "  if (p >= ep) return; out[2]=*p; }"},
+    Case{"past_length", "c", OVER, true,
+         "void f(const unsigned char* p, unsigned length, int* out){\n"
+         "  if (length < 4) return; out[0]=p[5]; }"},
+    Case{"length_copied", "c", OVER, true,
+         "void f(const unsigned char* p, unsigned length, int* out){ unsigned left=length-2;\n"
+         "  if (left < 4) return; out[0]=p[6]; }"},
+    Case{"length_counts_down", "c", OVER, false,
+         "void f(const unsigned char* p, unsigned length, int* out){\n"
+         "  while (length >= 2) { out[0]=p[0]; out[1]=p[1]; p+=2; length-=2; } }"},
+    Case{"length_checked_after_step", "c", OVER, false,
+         "void f(const unsigned char* p, unsigned length, int* out){\n"
+         "  if (length < 2) return; p+=2; length-=2; if (length < 4) return; out[0]=p[3]; }"},
+    // An extent that is not known here may cover anything.
+    Case{"variable_extent", "c", OVER, false,
+         "void f(const unsigned char* p, const unsigned char* ep, unsigned n, int* out){\n"
+         "  if (ep - p < 2) return; if (ep - p < n) return; out[0]=p[5]; }"},
+    Case{"checked_by_a_call", "c", OVER, false,
+         "extern int check_room(const unsigned char*, int);\n"
+         "void f(const unsigned char* p, const unsigned char* ep, int* out){\n"
+         "  if (ep - p < 2) return; if (!check_room(p, 8)) return; out[0]=p[5]; }"},
+    // Only the end of a buffer says what follows.
+    Case{"one_at_a_time", "c", OVER, false,
+         "void f(const char* p, const char* ep, int* out){\n"
+         "  while (p < ep) { out[0]=p[0]; out[1]=p[1]; p++; } }"});
+
+namespace {
+
+// The pairing is of one file, a write of its count in another.
+bool reportedInProject(const char* other) {
+  TempDir tmp;
+  const std::string shared = "struct S { char* s; int len; };\n";
+  tmp.write("a.c", shared + "extern void* malloc(unsigned long long);\n"
+                            "void make(struct S* s, int n){ s->len=n; s->s=malloc(s->len); }\n"
+                            "void end(struct S* s, int i){ if(i>s->len) return; s->s[i]=0; }\n"
+                            "int main(void){ return 0; }\n");
+  tmp.write("b.c", shared + other);
+  analysis::CheckerRegistry registry;
+  EXPECT_TRUE(cli::registerDefaultCheckers(registry));
+  backend::ParallelOptions options;
+  options.dir = tmp.root.generic_string();
+  options.jobs = 1;
+  const auto result = backend::parallelAnalyzeDir(options, registry);
+  for (const auto& r : result.results) {
+    for (const auto& d : r.defects) {
+      if (d.checker.name == "OFF_BY_ONE")
+        return true;
+    }
+  }
+  return false;
+}
+
+TEST(T96Project, EveryWriteSeen) {
+  EXPECT_TRUE(reportedInProject("int twice(int n){ return n+n; }\n"));
+}
+
+TEST(T96Project, CountWrittenElsewhere) {
+  EXPECT_FALSE(reportedInProject("void grow(struct S* s){ s->len++; }\n"));
+}
+
+} // namespace

@@ -62,6 +62,7 @@ add_library(kagami_core STATIC
   kagami/checkers/forward_buffer_overflow.cpp
   kagami/checkers/backward_buffer_overflow.cpp
   kagami/checkers/buffer_access.cpp
+  kagami/checkers/checked_bytes.cpp
   kagami/checkers/data_bounds.cpp
   kagami/checkers/buffer_contract.cpp
   kagami/checkers/compare_before_assign.cpp

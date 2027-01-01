@@ -3,6 +3,8 @@
 #include "checkers/forward_buffer_overflow.h"
 
 #include "checkers/buffer_access.h"
+#include "checkers/checked_bytes.h"
+#include "ir/ir_dump.h" // collectFunctions
 
 namespace kagami::checkers {
 
@@ -34,6 +36,51 @@ void ForwardBufferOverflowChecker::onDeref(engine::Context& context,
 void ForwardBufferOverflowChecker::onCall(engine::Context& context,
                                           const engine::CallEvent& event) {
   reportOne(context, event, defect(787));
+}
+
+std::vector<analysis::AnalysisResult>
+ForwardBufferOverflowChecker::analyzeTranslationUnit(const ir::TranslationUnit& tu,
+                                                     analysis::AnalysisBudget&) {
+  std::vector<analysis::AnalysisResult> out;
+  // As for the other whole-unit passes: after a compile error the IR may lack
+  // statements, a check among them.
+  for (const ir::Diagnostic& d : tu.diagnostics) {
+    if (d.severity == ir::Diagnostic::Severity::Fatal)
+      return out;
+  }
+  for (const ir::Node* fn : ir::collectFunctions(tu)) {
+    if (!fn || fn->isSystemHeader)
+      continue;
+    const bool broken =
+        std::any_of(tu.diagnostics.begin(), tu.diagnostics.end(), [&](const ir::Diagnostic& d) {
+          return d.severity == ir::Diagnostic::Severity::Error && d.loc.file == fn->loc.file &&
+                 fn->loc.offset <= d.loc.offset && d.loc.offset <= fn->endOffset;
+        });
+    if (broken)
+      continue;
+    analysis::AnalysisResult result;
+    result.function = fn->name;
+    result.file = fn->loc.file;
+    for (const ShortCheck& s : readsPastChecks(*fn)) {
+      analysis::Defect d = defect(125);
+      d.integrity = 2;
+      d.location = {s.read.file, static_cast<int>(s.read.line), static_cast<int>(s.read.col)};
+      d.function = fn->name;
+      const std::string checked = "the check at line " + std::to_string(s.check.line) + " covers " +
+                                  std::to_string(s.checked) + " bytes";
+      d.notes.push_back("'" + s.pointer + "' is read up to byte " + std::to_string(s.needed) +
+                        ", but " + checked);
+      analysis::DefectEvent e;
+      e.kind = "flow";
+      e.symbol = s.pointer;
+      e.loc = d.location;
+      d.events.push_back(std::move(e));
+      result.defects.push_back(std::move(d));
+    }
+    if (!result.defects.empty())
+      out.push_back(std::move(result));
+  }
+  return out;
 }
 
 } // namespace kagami::checkers
