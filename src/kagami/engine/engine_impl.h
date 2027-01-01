@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "engine/members.h"
 #include "engine/path_engine.h"
 
 #include <functional>
@@ -168,7 +169,10 @@ class Engine {
   static void unproven(State& after, const State& before);
   static bool counting(const ir::Node* cond);
   void follow(Frame& f, unsigned from, const midend::CfgEdge& e, State state);
-  void widen(State& st, const std::vector<const ir::Node*>& code);
+  /// `test`: the condition at the loop head; `latch`: the statements before
+  /// the back edge.
+  void widen(State& st, const std::vector<const ir::Node*>& code, const ir::Node* test,
+             const std::vector<ir::Node*>& latch);
   /// `live` restricts the variables `own`; other frames' variables are kept.
   void collect(State& st, const std::set<int>* live, const std::set<int>* own);
   std::string fingerprint(const State& st) const;
@@ -212,6 +216,13 @@ class Engine {
               bool accumulates);
   void pointerArith(const State& st, const ir::Node* n, const ir::Node* expr, const Value& pointer);
   void divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d);
+  /// `field` was read as `pointer`: the block it points to is as large as the
+  /// member that counts it says.
+  void sizeMember(State& st, RegionId field, const Value& pointer);
+  /// Computed from what a function without a body here returned.
+  bool fromCall(const Value& v, int depth) const;
+  /// After a shift the amount is taken to have been in range.
+  void shifted(State& st, const ir::Node* left, const Value& amount);
   Conds condition(State st, const ir::Node* n, const ir::Node* stmt);
   /// The function's own test of a value makes what a callee learned its own.
   /// A callee's test of a value of its caller's does not.

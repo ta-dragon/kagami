@@ -18,6 +18,10 @@ class ForwardBufferOverflowChecker final : public PathChecker {
   void onIndex(engine::Context& context, const engine::IndexEvent& event) override;
   void onDeref(engine::Context& context, const engine::DerefEvent& event) override;
   void onCall(engine::Context& context, const engine::CallEvent& event) override;
+
+  /// T-96: accesses past what the function itself checked (checked_bytes.h).
+  std::vector<analysis::AnalysisResult>
+  analyzeTranslationUnit(const ir::TranslationUnit& tu, analysis::AnalysisBudget& budget) override;
 };
 
 } // namespace kagami::checkers

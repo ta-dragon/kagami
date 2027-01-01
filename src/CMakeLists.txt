@@ -63,6 +63,8 @@ add_library(kagami_core STATIC
   kagami/checkers/forward_buffer_overflow.cpp
   kagami/checkers/backward_buffer_overflow.cpp
   kagami/checkers/buffer_access.cpp
+  kagami/checkers/checked_bytes.cpp
+  kagami/checkers/data_bounds.cpp
   kagami/checkers/buffer_contract.cpp
   kagami/checkers/compare_before_assign.cpp
   kagami/checkers/dead_code.cpp
@@ -105,6 +107,7 @@ add_library(kagami_core STATIC
   kagami/engine/executor.cpp
   kagami/engine/models.cpp
   kagami/engine/path_engine.cpp
+  kagami/engine/members.cpp
   kagami/engine/link.cpp
   kagami/engine/pack.cpp
   kagami/engine/program.cpp

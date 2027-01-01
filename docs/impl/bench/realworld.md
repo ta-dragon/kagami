@@ -442,6 +442,87 @@ final version.
 | radare2 `r_bin_wasm_get_sections` | `LEAK` | unclear |
 | krb5 `free_berdata` | `DOUBLE_FREE` | wrong: the element type does not parse |
 
+### Sizes and lengths (T-96)
+
+New rules: a member counting another member's elements sizes it (from the
+allocations of the file); a signed index converted from an unsigned value that was
+read, checked only from above; a loop that only the data it reads stops; a copy
+into a fixed array by a length from the copied data, or tested against the size
+on another path. Also fixed: after a shift the amount was in range, a mask
+covering a value keeps it, a counter stepped by one is bounded by its loop test.
+
+SecVulEval tune, before and after T-96: fixes found 6 → 7 of 387, fixed versions
+with a report 12 → 12. The new find is gpac `diST_box_read` (CVE-2022-1441: bytes
+read into `str[1024]` until a NUL, with no limit). The two reports naming
+CVE-2021-30014 in `gf_avc_read_pps_bs_internal` count as "near": they are on the
+uses, 3 and 5 lines below the changed checks. LLM4Security tune: no report changed.
+Run time (best of 7, the two builds alternating, shared machine): cJSON
+284 → 271 ms, zlib 1917 → 2170 ms (1.13x).
+
+The new reports on real code are fewer than 40, so all were judged (distinct
+function and message; cJSON has none, zlib lost two wrong ones):
+
+| project, function | report | verdict and reason |
+|---|---|---|
+| file `do_bid_note` | `descsz` not limited on this path, 20 bytes | right: `||` for `&&` |
+| gpac `diST_box_read` | index past 1024 | right: only the data ends the loop |
+| gpac `gf_avc_read_pps_bs_internal` | `pps_id` can be negative | right: exp-golomb read, only `>= 255` tested |
+| gpac `gf_avc_read_pps_bs_internal` | `sps_id` can be negative | right: the same |
+| gpac `avc_parse_slice` | `pps_id` can be negative | right: only `> 255` tested |
+| gpac `svc_parse_slice` | `pps_id` can be negative | right: the same |
+| gpac `hevc_parse_slice_segment` | `pps_id` can be negative | right: only `>= 64` tested |
+| gpac `xml_sax_parse_attribute` | `buffer + att_name_start - 1` reaches byte -1 | wrong: the index is set on every way there unless `current_pos > line_size` |
+| libarchive `read_SubStreamsInfo` | `*usizes++` reaches byte 8 of 0 | wrong: with `unpack_streams == 0` no folder has a stream to store |
+
+Seven of nine are right, a small sample from three projects. The last
+two rows are the only reports from the member sizes: both come from the new
+pairing and both are wrong, so on this code that rule has not paid yet. The
+libarchive one replaces an earlier wrong report on the same line ("byte 16 of
+8"). The case in the subset that needs member sizes (FreeRDP `glyph_cache_put`)
+keeps its block in an array element at an unknown index, which the path engine
+does not follow.
+
+Not done: invariants of the values a member holds; arrays inside records with a
+count member; globals; a comparison of reads against the end pointer or length
+parameter of a buffer (the tcpdump shape); globals overwritten by a new block;
+objects freed without the members their release function frees; `memset` of a new
+block not read back; `i + len <= MAX` with `j < len`.
+
+### Reads past what was checked (T-96, second part)
+
+New: a forward analysis of each function follows pointers by constant steps and
+notes what its checks cover (end pointers, captured-length macros by their
+expansion, byte counts paired with a byte pointer); a read beyond that is
+reported, unless some check of that pointer has an unknown extent. Member sizes
+now report only in a program read whole with no other writer of either member.
+
+Against e47ae21: SecVulEval tune 6 → 9 of 387 (gpac `diST_box_read`, as before;
+tcpdump `ikev2_ID_print` and `ikev2_ke_print`, CVE-2017-13690: the generic
+header is checked and the longer payload read), fixed versions with a report
+12 → 13. CASTLE unchanged, Juliet tune 74.3% → 74.4% (31 clean hits), cJSON 1,
+zlib 131 → 129, run time cJSON 1.02x, zlib 1.04x.
+
+Judged, one line per function (15 new, all right):
+
+| function | why it is right |
+|---|---|
+| FFmpeg `kempf_decode_tile` | `src_size >= 2` checked, then 3 more bytes copied after the first |
+| tcpdump `ikev2_ID_print`, `ikev2_ke_print`, `ikev2_auth_print` | 4-byte header checked, 8 bytes read |
+| tcpdump `isis_print_extd_ip_reach` | one byte checked, status and prefix length both read |
+| tcpdump `lldp_private_8023_print` | `tlv_len >= 4` checked, MTU case reads bytes 4 and 5 |
+| tcpdump `l2tp_result_code_print` | `length > 2` checked, a 2-byte error code read at 2 |
+| tcpdump `decode_multicast_vpn` | the route distinguisher checked, the AS number after it read |
+| file `do_bid_note`, gpac `diST_box_read`, five `pps_id`/`sps_id` | as in the table above |
+
+A first version was wrong four times in twelve: a `void*` context or a count of
+elements taken as a number of bytes, `p + 1 < end` taken to hold one byte, and a
+captured length computed from the end pointer not followed. All four are fixed
+and tested.
+
+Not done: a check that follows the read (`ikev1_attr_print`), a length parameter
+that guards only some reads (`isis_print_id`), extents that are not constant,
+and the values a member can hold (point 4, skipped).
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and

@@ -59,6 +59,7 @@ struct BufferFinding {
   std::string value;                 ///< for the event
   std::vector<int> decls;
   std::vector<int> cwe;
+  int integrity = 0; ///< 0: the checker's own
 };
 
 std::optional<BufferFinding> bufferFinding(const engine::Context& context,

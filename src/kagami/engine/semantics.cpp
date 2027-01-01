@@ -226,7 +226,35 @@ Value Engine::convert(State& st, Value v, const ir::Type* type) {
   const Value out = Value::sym(u_.intern("cast" + std::to_string(t->width) +
                                              (t->isSigned ? "s" : "u") + (t->isBool ? "b" : ""),
                                          {v}, *t));
+  // `int id = read_u32();` is negative for half of what can be read.
+  if (t->isSigned && !from->isSigned && from->width == t->width && t->width >= 16 &&
+      !from->isBool && fromCall(v, 0))
+    st.facts[out.id].wraps = true;
   return out;
+}
+
+bool Engine::fromCall(const Value& v, int depth) const {
+  if (!v.isSym() || depth > 4)
+    return false;
+  const SymInfo& info = u_.sym(v.id);
+  if (info.source && info.source->kind == ir::Node::Kind::Call && !info.pointer) {
+    // A length is not data, `rb16` or `r8` cannot read a large number, and
+    // neither can `read_int(bs, 4)`.
+    for (const char* narrow : {"len", "8", "16", "24"}) {
+      if (info.op.find(narrow) != std::string::npos)
+        return false;
+    }
+    const bool bits =
+        info.op.find("int") != std::string::npos || info.op.find("bit") != std::string::npos;
+    return !bits || std::none_of(info.args.begin(), info.args.end(), [](const Value& a) {
+      return a.kind == Value::Kind::Int && a.bits > 0 && a.bits < 32;
+    });
+  }
+  for (const Value& a : info.args) {
+    if (fromCall(a, depth + 1))
+      return true;
+  }
+  return false;
 }
 
 Value Engine::offsetPointer(State& st, const std::string& op, const Value& pointer,
@@ -325,6 +353,15 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
             (bits >= 63 || (x << to) < (1LL << bits)))
           know(IntRange{true, x << from, x << to});
       }
+      // A mask that covers all of `x` leaves it: `(4 - a) & 3` of an `a` in 1..3.
+      const auto covers = [](const IntRange& mask, const IntRange& x) {
+        return mask.lo == mask.hi && mask.lo >= 0 && (mask.lo & (mask.lo + 1)) == 0 && x.lo >= 0 &&
+               x.hi <= mask.lo;
+      };
+      if (op == "&" && covers(rb->range, ra->range))
+        st.facts[out.id].range = ra->range;
+      else if (op == "&" && covers(ra->range, rb->range))
+        st.facts[out.id].range = rb->range;
       // What a callee's test says of an operand it says of the result too:
       // `level--` in a callee that found `level` to be 0.
       const auto told = [&](const Value& v) {
@@ -839,6 +876,8 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
     if (frame_->depth > 0 && !(root.kind == RegionKind::Local && frame_->own->count(root.key)))
       inputs_[v.id] = frame_->depth;
     taintRead(st, p.region, v, p.type);
+    if (options_.members && isPointerType(p.type))
+      sizeMember(st, p.region, v);
     return v;
   }
   // Reading a freed block is USE_AFTER_FREE, whatever it held.

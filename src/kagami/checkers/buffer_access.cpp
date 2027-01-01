@@ -2,6 +2,7 @@
 
 #include "checkers/buffer_access.h"
 
+#include "checkers/data_bounds.h"
 #include "checkers/path_values.h"
 #include "engine/models.h"
 
@@ -140,6 +141,15 @@ std::vector<int> taxonomy(int precise, bool write) {
   return {general, precise};
 }
 
+/// A size that no allocation here shows: say where it was taken from. Writes
+/// other files may make were not seen, so it is less sure.
+void sourced(const Memory& m, BufferFinding& f) {
+  if (!m.from)
+    return;
+  f.detail += "; " + *m.from;
+  f.integrity = 2;
+}
+
 /// The finding of one access, if it leaves its object.
 std::optional<BufferFinding> overflow(const BufferAccess& a, const std::string& subject) {
   long long reach = 0;
@@ -162,6 +172,7 @@ std::optional<BufferFinding> overflow(const BufferAccess& a, const std::string& 
                " (past the end)";
   else
     f.detail = subject + " reaches " + std::to_string(reach) + " bytes past the end";
+  sourced(a.memory, f);
   f.value = a.start.str();
   return f;
 }
@@ -281,8 +292,41 @@ std::vector<BufferAccess> accessesOf(const Context& context, const engine::Index
   return {a};
 }
 
+namespace {
+
+/// `p = &a[id]` with such an `id`: the pointer is made before the array, to be
+/// used later.
+std::optional<BufferFinding> wrappedAddress(const Context& context,
+                                            const engine::IndexEvent& event) {
+  if (!checkedOnlyAbove(context, event.index))
+    return std::nullopt;
+  const ir::Node& n = *event.node;
+  const auto s = subscript(n);
+  if (!s || !s->index || !fixedSize(context, s->base))
+    return std::nullopt;
+  const auto m = engine::memoryAt(context, event.pointer, s->size);
+  if (!m || !m->sized || !m->offset.exact() || *m->offset.lo != 0)
+    return std::nullopt;
+  BufferFinding f;
+  f.kind = Kind::Before;
+  f.node = event.node;
+  f.buffer = textOf(s->base);
+  f.index = textOf(s->index);
+  f.decls = declsOf(n);
+  f.cwe = {787, 129};
+  f.detail = "index '" + f.index + "' of buffer '" + f.buffer +
+             "' can be negative: it was converted from an unsigned value another function "
+             "read, and only its upper limit is checked";
+  f.value = engine::boundsOf(context, event.index).str();
+  return f;
+}
+
+} // namespace
+
 std::optional<BufferFinding> bufferFinding(const Context& context,
                                            const engine::IndexEvent& event) {
+  if (!event.access)
+    return wrappedAddress(context, event);
   const auto accesses = accessesOf(context, event);
   if (accesses.empty())
     return std::nullopt;
@@ -306,20 +350,42 @@ std::optional<BufferFinding> bufferFinding(const Context& context,
     if (mayEqual(context, event.index, *count)) {
       f.kind = Kind::Equal;
       f.detail = subject + " may equal the number of elements allocated";
+      sourced(a.memory, f);
       f.cwe = {193};
       return named(f);
     }
     if (engine::sameValue(event.index, *count)) {
       f.kind = Kind::After;
       f.detail = subject + " equals the number of elements (past the end)";
+      sourced(a.memory, f);
       f.value = engine::boundsOf(context, event.index).str();
       return named(f);
     }
   }
 
   auto f = overflow(a, subject);
-  if (!f)
-    return std::nullopt;
+  if (!f) {
+    if (!a.memory.size.hi)
+      return std::nullopt;
+    BufferFinding missing;
+    missing.node = event.node;
+    if (checkedOnlyAbove(context, event.index)) {
+      missing.kind = Kind::Before;
+      missing.cwe = taxonomy(cweOf(a.memory, Side::Before, event.write), event.write);
+      missing.detail = subject + " can be negative: it was converted from an unsigned value "
+                                 "another function read, and only its upper limit is checked";
+    } else if (event.write && writtenUntilTheData(context.function(), n)) {
+      missing.kind = Kind::After;
+      missing.cwe = taxonomy(cweOf(a.memory, Side::After, true), true);
+      missing.detail = subject + " can pass the end (length " +
+                       std::to_string(*a.memory.size.hi / s.size) +
+                       "): the loop only stops when the data it reads says so";
+    } else {
+      return std::nullopt;
+    }
+    missing.value = engine::boundsOf(context, event.index).str();
+    return named(missing);
+  }
   // Say it in elements.
   const Bounds i = engine::boundsOf(context, event.index);
   const bool before = f->kind == Kind::Before;
@@ -328,6 +394,7 @@ std::optional<BufferFinding> bufferFinding(const Context& context,
               (reach ? std::to_string(*reach) : std::string("an index out of bounds"));
   if (a.memory.size.hi)
     f->detail += " (length " + std::to_string(*a.memory.size.hi / s.size) + ")";
+  sourced(a.memory, *f);
   f->value = i.str();
   asAllocation(context, a, s.size, *f);
   return named(*f);
@@ -895,6 +962,26 @@ std::optional<BufferFinding> bufferFinding(const Context& context, const engine:
     }
     return f;
   }
+  if (model->op == Transfer::Copy && !model->wide && c.has(model->count)) {
+    const auto target = c.memory(model->dst);
+    const ir::Node* count = c.argument(model->count);
+    if (target && count && settled(context, *count)) {
+      if (const auto why =
+              unguardedLength(context, *event.node, event.args[static_cast<size_t>(model->count)],
+                              *target, c.memory(model->src))) {
+        BufferFinding f;
+        f.kind = Kind::After;
+        f.node = event.node;
+        f.cause = c.argument(model->dst);
+        f.buffer = textOf(f.cause);
+        f.index = f.buffer;
+        f.decls = declsOf(*event.node);
+        f.cwe = taxonomy(cweOf(*target, Side::After, true), true);
+        f.detail = *why;
+        return f;
+      }
+    }
+  }
   return sizeArgument(c);
 }
 
@@ -904,6 +991,8 @@ void reportBufferFinding(Context& context, const BufferFinding& finding, analysi
   Context::Report r;
   r.defect = std::move(base);
   r.defect.notes.push_back(finding.detail);
+  if (finding.integrity)
+    r.defect.integrity = finding.integrity;
   r.sink = finding.node;
   r.cause = finding.cause;
   r.eventAt = finding.eventAt;

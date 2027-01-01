@@ -169,6 +169,8 @@ void OffByOneChecker::onIndex(engine::Context& context, const engine::IndexEvent
   engine::Context::Report r;
   r.defect = defect(193);
   r.defect.notes.push_back(f->detail);
+  if (f->integrity)
+    r.defect.integrity = f->integrity;
   r.sink = f->node;
   r.eventKind = "offbyone";
   r.symbol = f->buffer;

@@ -4,6 +4,7 @@
 #include "engine/engine_impl.h"
 #include "engine/external_models.h"
 
+#include <climits>
 #include <iterator>
 
 namespace kagami::engine {
@@ -578,7 +579,7 @@ void Engine::follow(Frame& f, unsigned from, const CfgEdge& e, State state) {
         loop.widened = true;
         const auto body = f.shape->loopBodies.find(e.target);
         if (body != f.shape->loopBodies.end())
-          widen(state, body->second);
+          widen(state, body->second, f.cfg->blocks[e.target].cond, f.cfg->blocks[from].stmts);
         result_.widened = true;
       }
     }
@@ -589,8 +590,73 @@ void Engine::follow(Frame& f, unsigned from, const CfgEdge& e, State state) {
                  std::make_pair(e.target, std::move(state)));
 }
 
-void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
+namespace {
+
+/// The constant a loop test compares with: a literal, `sizeof`, or one over the other.
+std::optional<long long> limitOf(const ir::Node* n) {
+  n = strip(n);
+  if (!n)
+    return std::nullopt;
+  if (n->kind == K::IntegerLiteral && n->intValue)
+    return static_cast<long long>(*n->intValue);
+  if (n->kind == K::SizeOf && n->sizeValue)
+    return static_cast<long long>(*n->sizeValue);
+  if (n->kind == K::Binary && n->opSpelling == "/" && n->kids.size() == 2) {
+    const auto a = limitOf(n->kids[0]), b = limitOf(n->kids[1]);
+    if (a && b && *b > 0)
+      return *a / *b;
+  }
+  return std::nullopt;
+}
+
+/// The largest value `decl` can have where `test && ...` is evaluated, when it
+/// only steps by one and every step comes after the test: `j < 8` allows 8.
+std::optional<long long> stepsTo(const ir::Node* test, int decl) {
+  test = strip(test);
+  if (!test || test->kind != K::Binary || test->kids.size() != 2)
+    return std::nullopt;
+  if (test->opSpelling == "&&") {
+    const auto a = stepsTo(test->kids[0], decl);
+    return a ? a : stepsTo(test->kids[1], decl);
+  }
+  const bool below = test->opSpelling == "<" || test->opSpelling == "<=";
+  if (!below && test->opSpelling != ">" && test->opSpelling != ">=")
+    return std::nullopt;
+  const ir::Node* counter = strip(test->kids[below ? 0 : 1]);
+  if (!counter || counter->kind != K::DeclRef || counter->declId != decl)
+    return std::nullopt;
+  const auto limit = limitOf(test->kids[below ? 1 : 0]);
+  if (!limit || *limit < 0 || *limit >= LLONG_MAX / 2)
+    return std::nullopt;
+  return test->opSpelling.size() == 2 ? *limit + 1 : *limit;
+}
+
+bool isOneStep(const ir::Node& n) {
+  if (n.kids.empty())
+    return false;
+  if (n.kind == K::Unary)
+    return n.opSpelling == "++";
+  if (n.kind != K::Binary || n.opSpelling != "+=" || n.kids.size() != 2)
+    return false;
+  return limitOf(n.kids[1]) == 1;
+}
+
+} // namespace
+
+void Engine::widen(State& st, const std::vector<const ir::Node*>& code, const ir::Node* test,
+                   const std::vector<ir::Node*>& latch) {
   std::set<int> written;
+  std::map<int, int> writes; ///< declId → places in the loop that write it
+  std::set<int> stepped;     ///< stepped by one right before the back edge
+  for (const ir::Node* n : latch) {
+    walkNodes(*n, [&](const ir::Node& s) {
+      if (!isOneStep(s))
+        return;
+      const ir::Node* target = strip(s.kids.front());
+      if (target && target->kind == K::DeclRef && target->declId >= 0)
+        stepped.insert(target->declId);
+    });
+  }
   bool memory = false;
   std::map<int, int> direction; ///< declId → 1 only grows, -1 only shrinks, 0 either
   const auto step = [&](int decl, int way) {
@@ -616,6 +682,7 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
             way = n.opSpelling == "+=" ? 1 : -1;
         }
         step(target->declId, way);
+        ++writes[target->declId];
       } else {
         memory = true;
         const ir::Node* base = target && target->kind == K::ArraySubscript && !target->kids.empty()
@@ -661,7 +728,15 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
     const Value* v = st.store.find(region);
     const auto type = v ? intTypeOfValue(*v) : std::nullopt;
     const auto now = type ? knownRange(st, *v) : std::nullopt;
-    if (!now || !type->isSigned)
+    if (!now)
+      continue;
+    // A counter that steps by one after `j < N` is at most N at the loop head.
+    std::optional<long long> top;
+    if (way > 0 && writes[decl] == 1 && stepped.count(decl))
+      top = stepsTo(test, decl);
+    if (top && (now->hi > *top || now->lo < 0))
+      top.reset();
+    if (!type->isSigned && !top)
       continue;
     midend::IntRange range = midend::typeRange(*type);
     // Only -1, 0 and 1 are kept: the next round's `i + 1` has a range one
@@ -670,7 +745,7 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
     // `n > 0`): more would make `c < 1` after `c++` a condition that is always
     // false.
     if (!options_.program) {
-      if (way < 0 || now->lo < 0)
+      if (!top && (way < 0 || now->lo < 0))
         continue;
       range.lo = 0;
     } else if (way > 0 && now->lo >= -1) {
@@ -678,6 +753,8 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code) {
     } else if (way < 0 && now->hi <= 1) {
       range.hi = std::max<long long>(now->hi, -1);
     }
+    if (top)
+      range.hi = std::min(range.hi, *top);
     SymInfo info;
     info.op = "(counter)";
     info.type = *type;
@@ -906,7 +983,8 @@ class Describer {
     key.put(1 + static_cast<std::uint64_t>(f->nullness));
     key.put((f->range ? 1u : 0u) | (f->zeroAdmitted ? 2u : 0u) | (f->fromDeref ? 4u : 0u) |
             (f->openLow ? 8u : 0u) | (f->openHigh ? 16u : 0u) | (f->assumed ? 32u : 0u) |
-            (f->seen ? 64u : 0u) | (f->vouched ? 128u : 0u) | (f->handed ? 256u : 0u));
+            (f->seen ? 64u : 0u) | (f->vouched ? 128u : 0u) | (f->handed ? 256u : 0u) |
+            (f->wraps ? 512u : 0u));
     if (f->seen) {
       key.put(static_cast<std::uint64_t>(f->seen->lo));
       key.put(static_cast<std::uint64_t>(f->seen->hi));

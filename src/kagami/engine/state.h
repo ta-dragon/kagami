@@ -227,6 +227,13 @@ class Universe {
   }
   /// `sizeof` of the record a member region belongs to.
   void setRecordSize(RegionId field, long long bytes) { records_.emplace(field, bytes); }
+  /// Why the size of `block` is taken to be what it is, when the code here does
+  /// not allocate it (T-96); null otherwise.
+  void setSizeSource(RegionId block, std::string why) { sources_.emplace(block, std::move(why)); }
+  const std::string* sizeSource(RegionId block) const {
+    const auto it = sources_.find(block);
+    return it == sources_.end() ? nullptr : &it->second;
+  }
   long long recordSize(RegionId field) const {
     const auto it = records_.find(field);
     return it == records_.end() ? 0 : it->second;
@@ -245,6 +252,7 @@ class Universe {
   std::map<std::string, SymId> interned_;
   std::map<RegionId, Extent> extents_;
   std::map<RegionId, long long> strides_, records_;
+  std::map<RegionId, std::string> sources_;
   std::set<RegionId> overlapped_;
   std::map<RegionId, const ir::Node*> literals_;
   std::set<RegionId> shifted_;
@@ -271,6 +279,9 @@ struct Facts {
   bool assumed = false;
   /// An external predicate was true of it (`if (is_valid(p))`).
   bool vouched = false;
+  /// A signed value converted from an unsigned one that another function read:
+  /// the negative values are as real as the others.
+  bool wraps = false;
   /// An allocation result given to code that was not looked into, which may
   /// test it (and not return).
   bool handed = false;
