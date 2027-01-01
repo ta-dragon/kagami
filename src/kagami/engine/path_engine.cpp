@@ -150,6 +150,10 @@ void Engine::collectDeclarations(const ir::Node& fn) {
       if (target && target->kind == K::DeclRef)
         addressTaken_.insert(target->declId);
     }
+    if (n.kind == K::ForRange && n.kids.size() >= 2) {
+      for (size_t i = 0; i + 2 < n.kids.size(); ++i)
+        ranges_[n.kids[i]->declId] = n.kids[n.kids.size() - 2];
+    }
     if (n.kind == K::Var && n.declId >= 0 && measuresString(n))
       measured_.insert(n.declId);
     if (n.kind == K::Binary && n.opSpelling == "=" && n.kids.size() == 2 &&
@@ -330,9 +334,16 @@ void Engine::processBlock(Frame& f, unsigned block, State state) {
   if (!f.visited[block].insert(fingerprint(state)).second)
     return; // an equivalent state was explored from here
   // Iterations run through are bounded by their number, not by this.
-  const size_t allowed =
-      f.depth > 0 ? std::min(options_.limits.statesPerBlock, options_.limits.calleeStates)
-                  : options_.limits.statesPerBlock;
+  // A test of input text meets every character in several ways; given up, the
+  // call would lose the checks it makes.
+  f.readsInput =
+      f.readsInput ||
+      (f.depth > 0 && std::any_of(state.taint.values.begin(), state.taint.values.end(),
+                                  [](const auto& t) { return t.second.has(Taint::kCharacter); }));
+  const size_t allowed = f.depth > 0
+                             ? std::min(options_.limits.statesPerBlock,
+                                        options_.limits.calleeStates * (f.readsInput ? 4 : 1))
+                             : options_.limits.statesPerBlock;
   const bool through = std::any_of(state.loops.begin(), state.loops.end(), [](const auto& l) {
     return l.second.count > 2 && !l.second.widened;
   });
@@ -493,12 +504,17 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
     return;
   }
 
-  // A range-for over a non-empty array runs its body before it can leave.
+  // A range-for over a non-empty array runs its body before it can leave. So
+  // does one over text from outside: an empty text holds nothing to fear.
   bool first = false;
   if (b.branch && b.branch->kind == K::ForRange && !state.loops.find(block) &&
       b.branch->kids.size() >= 2) {
     const ir::Type* range = typeOf(b.branch->kids[b.branch->kids.size() - 2]);
     first = isArrayType(range) && range->arraySize && *range->arraySize > 0;
+    if (!first && !state.taint.text.empty()) {
+      const RegionId text = namedObject(state, b.branch->kids[b.branch->kids.size() - 2], 0);
+      first = text && regionTaint(state, text);
+    }
   }
   std::vector<const CfgEdge*> next;
   for (const CfgEdge& e : b.succs) {
@@ -765,7 +781,8 @@ void Engine::collect(State& st, const std::set<int>* live, const std::set<int>* 
     const RegionId root = u_.rootOf(region);
     const Region& r = u_.get(root);
     return roots.count(root) || r.kind == RegionKind::Global || r.kind == RegionKind::This ||
-           (r.kind == RegionKind::Local && (!live || live->count(r.key)));
+           // A callee keeps what is known of the caller's buffers.
+           (r.kind == RegionKind::Local && (!live || !own->count(r.key) || live->count(r.key)));
   };
   for (const auto& [region, text] : st.strings) {
     if (holdsText(region))

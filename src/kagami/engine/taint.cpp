@@ -508,9 +508,10 @@ const Taint* Engine::regionTaint(const State& st, RegionId region) const {
   return nullptr;
 }
 
-std::optional<Taint> Engine::textTaint(const State& st, const Value& v, int depth) const {
+std::optional<Taint> Engine::textTaint(const State& st, const Value& pointer, int depth) const {
   if (st.taint.text.empty() && st.taint.values.empty())
     return std::nullopt;
+  const Value v = unmoved(pointer);
   if (v.kind == Value::Kind::Addr || v.kind == Value::Kind::Aggregate) {
     if (const Taint* t = regionTaint(st, v.id))
       return *t;
@@ -540,8 +541,22 @@ std::optional<Taint> Engine::textTaint(const State& st, const Value& v, int dept
   return std::nullopt;
 }
 
+/// `p + n` points into what `p` points into. (Its region is an unknown element
+/// of the whole object, which is more than the array `p` walks.)
+Value Engine::unmoved(Value v) const {
+  for (int depth = 0; v.isSym() && depth < 4; ++depth) {
+    const SymInfo& info = u_.sym(v.id);
+    if (!info.pointer || (info.op != "+" && info.op != "-") || info.args.empty() ||
+        !isPointerValue(info.args[0]))
+      break;
+    v = info.args[0];
+  }
+  return v;
+}
+
 /// The object a pointer points into: what a callee given it may fill.
-RegionId Engine::textRegion(const Value& v) {
+RegionId Engine::textRegion(const Value& pointer) {
+  const Value v = unmoved(pointer);
   RegionId r = v.kind == Value::Kind::Aggregate ? v.id : isPointerValue(v) ? targetOf(v) : 0;
   while (r && u_.get(r).kind == RegionKind::Element)
     r = u_.get(r).parent;
@@ -768,6 +783,19 @@ void Engine::checkedText(State& st, const Value& x, const Value& other, bool equ
   const SymInfo info = u_.sym(x.id);
   const bool otherZero =
       other.kind == Value::Kind::Null || (other.kind == Value::Kind::Int && other.bits == 0);
+  // The answer to a question about the text (testOfInput).
+  if (info.op.size() == 2 && info.op[0] == '?' && info.op[1] != 'n') {
+    const char mode = info.op[1];
+    const bool shown = mode == '='   ? !equal && otherZero // it answered yes
+                       : mode == 'z' ? equal && otherZero  // it answered no
+                       : mode == 'f' ? equal               // a place in the text, or npos
+                                     : !equal;             // not the end of a container
+    if (shown) {
+      for (const Value& a : info.args)
+        markText(st, a, Taint::kText);
+    }
+    return;
+  }
   const ir::Node* call = info.source;
   if (call && call->kind == K::Call && !call->kids.empty() && !info.args.empty()) {
     const ir::Node* callee = strip(call->kids.front());
@@ -840,6 +868,224 @@ void Engine::checkedText(State& st, const Value& x, const Value& other, bool equ
   }
 }
 
+RegionId Engine::namedObject(const State& st, const ir::Node* expr, RegionId self) {
+  RegionId r = self;
+  expr = strip(expr);
+  while (expr && expr->kind == K::Cast && !expr->kids.empty())
+    expr = strip(expr->kids.back());
+  if (!r && expr && expr->kind == K::DeclRef && expr->declId >= 0 && !isPointerType(expr->type))
+    r = u_.region(locals_.count(expr->declId) ? RegionKind::Local : RegionKind::Global, 0,
+                  expr->declId);
+  // A reference stands for what it was bound to.
+  if (r) {
+    if (const Value* v = st.store.find(r); v && v->kind == Value::Kind::Addr)
+      r = v->id;
+  }
+  return r;
+}
+
+std::optional<Value> Engine::testOfInput(State& st, const ir::Node* call, const ir::Node* callee,
+                                         const std::string& name, const std::vector<Value>& args,
+                                         RegionId self) {
+  if (!callee || (st.taint.text.empty() && st.taint.values.empty()))
+    return std::nullopt;
+  const bool method = callee->kind == K::MemberRef && !callee->method.empty();
+  const std::string& f = method ? callee->method : name;
+  static const Names finds{"find",
+                           "rfind",
+                           "find_first_of",
+                           "find_last_of",
+                           "find_if",
+                           "find_first_not_of",
+                           "find_last_not_of"};
+  static const Names asks{"count",  "contains", "compare",     "starts_with", "ends_with", "all_of",
+                          "any_of", "none_of",  "regex_match", "size",        "length"};
+  if (!finds.count(f) && !asks.count(f))
+    return std::nullopt;
+  const auto tainted = [&](const Value& v) { return textTaint(st, v).has_value(); };
+  const size_t shift = 1; // the callee comes first
+  const auto argExpr = [&](size_t i) -> const ir::Node* {
+    return i + shift < call->kids.size() ? strip(call->kids[i + shift]) : nullptr;
+  };
+  // What `s.begin()` or `buf` runs over.
+  const auto ranged = [&](size_t i) -> Value {
+    const ir::Node* e = argExpr(i);
+    while (e && (e->kind == K::Cast || e->kind == K::Construct) && !e->kids.empty())
+      e = strip(e->kids.back());
+    if (e && e->kind == K::Call && !e->kids.empty()) {
+      const ir::Node* m = strip(e->kids.front());
+      if (m && m->kind == K::MemberRef && (m->method == "begin" || m->method == "cbegin") &&
+          !m->kids.empty()) {
+        if (const RegionId r = namedObject(st, m->kids.front(), 0))
+          return Value::address(r);
+      }
+    }
+    return i < args.size() ? args[i] : Value{};
+  };
+
+  char mode = 0;
+  std::vector<Value> about;
+  if (method) {
+    const RegionId r = callee->kids.empty() ? 0 : namedObject(st, callee->kids.front(), self);
+    const Value object = r ? Value::address(r) : Value{};
+    const bool own = r && tainted(object);
+    const bool given = !args.empty() && tainted(args[0]);
+    if (finds.count(f)) {
+      if (own) {
+        // Looking for the end of a line is how input is trimmed.
+        const auto s = literalText(argExpr(0));
+        const bool trims =
+            (!args.empty() && args[0].kind == Value::Kind::Int && isLineEnd(args[0].bits)) ||
+            (s && (*s == "\\n" || *s == "\\r" || *s == "\\r\\n"));
+        if (trims)
+          return std::nullopt;
+        mode = 'f';
+        about = {object};
+      } else if (given && f == "find") {
+        mode = 'F';
+        about = {args[0]};
+      }
+    } else if (f == "count" || f == "contains") {
+      if (given && !own) {
+        mode = '=';
+        about = {args[0]};
+      } else if (own && f == "contains") {
+        mode = 'z';
+        about = {object};
+      }
+    } else if (f == "compare" && (own || given)) {
+      mode = 'z';
+      if (own)
+        about.push_back(object);
+      if (given)
+        about.push_back(args[0]);
+    } else if ((f == "size" || f == "length") && own) {
+      mode = 'n'; // how long it is: emptied() reads it
+      about = {object};
+    } else if ((f == "starts_with" || f == "ends_with") && own) {
+      mode = '=';
+      about = {object};
+    }
+  } else if (!args.empty()) {
+    const Value range = ranged(0);
+    if (finds.count(f)) {
+      if (args.size() > 2 && tainted(args[2])) {
+        mode = 'F';
+        about = {args[2]};
+      } else if (args.size() > 2 && tainted(range)) {
+        mode = 'f';
+        about = {range};
+      }
+    } else if ((f == "all_of" || f == "none_of" || f == "regex_match") && tainted(range)) {
+      mode = '=';
+      about = {range};
+    } else if (f == "any_of" && tainted(range)) {
+      mode = 'z';
+      about = {range};
+    }
+  }
+  if (!mode)
+    return std::nullopt;
+  const Value answer = fresh(f, call->type);
+  SymInfo& info = u_.sym(answer.id);
+  info.op = std::string("?") + mode;
+  info.args = std::move(about);
+  return answer;
+}
+
+void Engine::testOfOperator(State& st, const std::string& name, const std::vector<Value>& values,
+                            const Value& result) {
+  if (name == "operator[]" && !values.empty()) { // `text[i]`: a character of it
+    characterOf(st, textRegion(values[0]), result);
+    return;
+  }
+  const bool eq = name == "operator==";
+  if ((!eq && name != "operator!=") || !result.isSym() ||
+      (st.taint.text.empty() && st.taint.values.empty()))
+    return;
+  std::string op;
+  std::vector<Value> about;
+  for (const Value& v : values) {
+    if (!v.isSym())
+      continue;
+    const SymInfo& found = u_.sym(v.id);
+    if (found.op == "?F" || found.op == "?f") { // compared with end()
+      op = eq == (found.op == "?F") ? "?z" : "?=";
+      about = found.args;
+      break;
+    }
+  }
+  if (op.empty()) {
+    for (const Value& v : values) {
+      if (textTaint(st, v))
+        about.push_back(v);
+    }
+    op = eq ? "?=" : "?z";
+  }
+  if (about.empty())
+    return;
+  SymInfo& info = u_.sym(result.id);
+  info.op = std::move(op);
+  info.args = std::move(about);
+}
+
+void Engine::characterOf(State& st, RegionId from, const Value& v) {
+  while (from && !st.taint.text.find(from))
+    from = u_.get(from).parent;
+  if (!from || !v.isSym())
+    return;
+  const auto type = intTypeOfValue(v);
+  if (!type || type->width != 8 || type->isBool)
+    return;
+  Taint t = *st.taint.text.find(from);
+  t.flags |= Taint::kCharacter;
+  t.from = from;
+  st.taint.values[v.id] = t;
+}
+
+void Engine::taintElement(State& st, const ir::Node* var) {
+  const auto it = ranges_.find(var->declId);
+  if (it == ranges_.end() || st.taint.text.empty())
+    return;
+  RegionId from = namedObject(st, it->second, 0);
+  while (from && !st.taint.text.find(from))
+    from = u_.get(from).parent;
+  if (!from)
+    return;
+  const bool reference = isPointerType(var->type) || isReferenceType(var->type);
+  const ir::Type* element = reference ? var->type->pointee : var->type;
+  if (!isCharacterType(element))
+    return;
+  Taint t = *st.taint.text.find(from);
+  t.flags |= Taint::kCharacter;
+  t.from = from;
+  const Value* held = st.store.find(u_.region(RegionKind::Local, 0, var->declId));
+  if (!held || !held->isSym())
+    return;
+  if (!reference) {
+    st.taint.values[held->id] = t;
+    return;
+  }
+  if (const RegionId to = targetOf(*held)) {
+    const Value c = fresh(var->name, element);
+    st.store[to] = c;
+    st.taint.values[c.id] = t;
+  }
+}
+
+void Engine::emptied(State& st, Value v) {
+  for (int depth = 0; v.isSym() && depth < 4; ++depth) {
+    const SymInfo info = u_.sym(v.id);
+    if (info.op.rfind("cast", 0) == 0 && info.args.size() == 1) {
+      v = info.args[0];
+      continue;
+    }
+    if ((info.op == "?n" || info.op == "strlen" || info.op == "wcslen") && !info.args.empty())
+      untaintText(st, info.args[0]);
+    return;
+  }
+}
+
 /// `y` when `v` is `constant / y`, through conversions.
 Value Engine::divisorOfConstant(Value v) const {
   for (int depth = 0; v.isSym() && depth < 4; ++depth) {
@@ -861,8 +1107,12 @@ void Engine::taintChecked(State& st, CmpOp op, const Value& a, const Value& b, b
     const Value& x = left ? a : b;
     const Value& other = left ? b : a;
     std::uint16_t flags = 0;
-    const bool zero =
+    bool zero =
         other.kind == Value::Kind::Null || (other.kind == Value::Kind::Int && other.bits == 0);
+    if (other.isSym()) { // the literal 0.0 (`area != 0.0`)
+      const ir::Node* literal = u_.sym(other.id).source;
+      zero = literal && literal->kind == K::FloatingLiteral && literal->floatValue == 0.0;
+    }
     if (op == CmpOp::Eq) {
       if (truth)
         flags |= Taint::kLow | Taint::kHigh;
@@ -890,6 +1140,10 @@ void Engine::taintChecked(State& st, CmpOp op, const Value& a, const Value& b, b
       }
     }
     checkedText(st, x, other, op == CmpOp::Eq && truth);
+    // `len <= 0`: a loop over the text which does not run has nothing to see.
+    if (zero && ((op == CmpOp::Lt && !left && !truth) || (op == CmpOp::Le && left && truth) ||
+                 (op == CmpOp::Eq && truth)))
+      emptied(st, x);
   }
 }
 

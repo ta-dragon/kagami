@@ -221,7 +221,7 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-97 | 欠陥のないプログラムへの誤報を減らす: 連結リストの不変条件、「null を返しうる」の文脈、余分な null 検査。再現コードは [svcomp](bench/svcomp.md)、実コードでの誤報の型は [realworld](bench/realworld.md)(ループで要素ごとに解放、末尾の 1 要素配列、添字と無関係な配列への OFF_BY_ONE など) | 同 t97、SV-COMP の clean 側 | T-88 | [ ] |
 | T-97a | T-97 のうちバッファ系(FORWARD/BACKWARD_BUFFER_OVERFLOW、OFF_BY_ONE)の実コードでの誤報。抜き取りは `tools/bench/sample_reports.py` | 同 t97、SecVulEval の調整用で抜き取り 40 件の正誤を記録 | T-90 | [x] |
 | T-97b | T-97 のうち経路解析系(FORWARD_NULL、NULL_ARITH、USE_AFTER_FREE、DOUBLE_FREE、LEAK、UNINIT_*、DIV_BY_ZERO)の実コードでの誤報 | tests/bench/t97b_test.cpp、SecVulEval の調整用で抜き取り 40 件の正誤を記録 | T-88 | [x] |
-| T-97c | T-97 のうちテイントと整数(TNT-*、INTEGER_OVERFLOW、TRUNCATED_CONVERSION、DIV_BY_ZERO のテイント分)の誤報。評価スイートを見ずに書いた「安全な書き方」のプログラム集で確かめる | tests/bench/t97c_test.cpp と安全なプログラム集(報告 0 件)、実コードで抜き取り 40 件の正誤を記録 | T-91 | [ ] |
+| T-97c | T-97 のうちテイントと整数(TNT-*、INTEGER_OVERFLOW、TRUNCATED_CONVERSION、DIV_BY_ZERO のテイント分)の誤報。評価スイートを見ずに書いた「安全な書き方」のプログラム集で確かめる | tests/bench/t97c_test.cpp と安全なプログラム集(報告 0 件)、実コードで抜き取り 40 件の正誤を記録 | T-91 | [x] |
 | T-98 | 全ベンチマークの測り直し(SATE6 SQLite は統合ソースで)と、次の見逃し分析 | [0004](0004-external-benchmarks.md) | T-88〜T-97 | [ ] |
 | T-99 | 深い式や入れ子で解析器が落ちない: 解析スレッドに大きなスタックを持たせ、それでも深すぎる関数は「解析できない」として扱う(1 万項の `x+x+…` で異常終了する) | 同 t99。Windows と Linux、`--jobs 1` と複数で、10 万項の式・深い `if`/`else if`・長い連結が正常終了 | - | [x] |
 | T-100 | 残った見逃しの系統的な解消: Juliet・CASTLE の調整用で見逃しを原因別に分け、一般的な規則で直せるものを直す(戻り値の無視、未初期化、C++ の確保と解放、別関数に渡したサイズ、Windows API の解析用ヘッダーなど) | 同 t100、原因別の表を docs/impl/bench/juliet.md に記録 | T-89,T-97b | [ ] |

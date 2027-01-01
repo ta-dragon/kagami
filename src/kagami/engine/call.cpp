@@ -30,7 +30,72 @@ Facts entryFacts(const Frame& f, SymId s) {
   return before ? *before : Facts{};
 }
 
+/// The state as far as what happens next depends on it, the checks of tainted
+/// data aside.
+State withoutChecks(State st) {
+  std::vector<SymId> syms;
+  for (const auto& [s, t] : st.taint.values)
+    syms.push_back(s);
+  for (const SymId s : syms)
+    st.taint.values[s].flags &= static_cast<std::uint16_t>(~Taint::kChecks);
+  std::vector<RegionId> regions;
+  for (const auto& [r, t] : st.taint.text)
+    regions.push_back(r);
+  for (const RegionId r : regions)
+    st.taint.text[r].flags &= static_cast<std::uint16_t>(~Taint::kChecks);
+  return st;
+}
+
+/// Two ways to return the same: checked is what was checked on both.
+void keepCommonChecks(State& st, const State& other) {
+  const auto common = [](Taint& t, const Taint* o) {
+    const std::uint16_t checks = o ? t.flags & o->flags & Taint::kChecks : 0;
+    t.flags = static_cast<std::uint16_t>((t.flags & ~Taint::kChecks) | checks);
+  };
+  std::vector<SymId> syms;
+  for (const auto& [s, t] : st.taint.values)
+    syms.push_back(s);
+  for (const SymId s : syms)
+    common(st.taint.values[s], other.taint.values.find(s));
+  std::vector<RegionId> regions;
+  for (const auto& [r, t] : st.taint.text)
+    regions.push_back(r);
+  for (const RegionId r : regions)
+    common(st.taint.text[r], other.taint.text.find(r));
+}
+
 } // namespace
+
+void Engine::forgetCharacters(State& st) const {
+  // A character read from a text is read again from it: what it was is not
+  // needed. (Not one which a write put where nothing had been written.)
+  st.store.eraseIf([&](const auto& item) {
+    const Taint* t = item.second.isSym() ? st.taint.values.find(item.second.id) : nullptr;
+    return t && t->has(Taint::kCharacter) && regionTaint(st, item.first) != nullptr &&
+           !unwritten(st, item.first);
+  });
+  std::vector<SymId> read;
+  for (const auto& [s, t] : st.taint.values) {
+    if (t.has(Taint::kCharacter))
+      read.push_back(s);
+  }
+  for (const SymId s : read) {
+    st.facts.erase(s);
+    // A character still in a variable is met again.
+    bool held = false;
+    for (const auto& [region, value] : st.store)
+      held = held || (value.isSym() && value.id == s);
+    if (!held)
+      st.taint.values.erase(s);
+  }
+  // An element's note of its own says what was shown of that character.
+  st.taint.text.eraseIf([&](const auto& item) {
+    if (!item.first || u_.get(item.first).kind != RegionKind::Element)
+      return false;
+    const Taint* whole = regionTaint(st, u_.get(item.first).parent);
+    return whole != nullptr;
+  });
+}
 
 const ir::Node* Engine::bodyOf(int declId, const std::string& name) const {
   if (options_.program)
@@ -440,12 +505,16 @@ void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
   }
   if (plain.relations.size() > f.entryRelations)
     plain.relations.resize(f.entryRelations);
-  std::string key = fingerprint(plain);
+  State alike = plain;
+  forgetCharacters(alike);
+  std::string key = fingerprint(withoutChecks(std::move(alike)));
   st.store.erase(slot);
   plain.store.erase(slot);
   for (size_t i = 0; i < f.returns.size(); ++i) {
     if (f.returnKeys[i] != key)
       continue;
+    keepCommonChecks(plain, f.returns[i].state);
+    forgetCharacters(plain);
     f.returns[i] = {std::move(plain), value};
     return;
   }

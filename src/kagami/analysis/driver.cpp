@@ -338,6 +338,31 @@ void mergeSameCause(std::vector<Defect>& defects) {
   std::erase_if(defects, [&](const Defect&) { return merged[i++]; });
 }
 
+/// `gets()` is one mistake, too: that it cannot be told the size is why the
+/// function is dangerous. The whole-unit checkers' defects are in by now.
+void mergeDangerousCall(std::vector<Defect>& defects) {
+  for (size_t i = 0; i < defects.size(); ++i) {
+    if (defects[i].checker.id != "KGM-SEC-001")
+      continue;
+    for (Defect& kept : defects) {
+      const Defect& gone = defects[i];
+      if (kept.checker.id != "KGM-BUF-006" || kept.location.line != gone.location.line ||
+          kept.location.column != gone.location.column || kept.location.file != gone.location.file)
+        continue;
+      for (const int cwe : gone.taxonomy.cwe) {
+        if (std::find(kept.taxonomy.cwe.begin(), kept.taxonomy.cwe.end(), cwe) ==
+            kept.taxonomy.cwe.end())
+          kept.taxonomy.cwe.push_back(cwe);
+      }
+      kept.notes.insert(kept.notes.end(), gone.notes.begin(), gone.notes.end());
+      kept.integrity = std::max(kept.integrity, gone.integrity);
+      kept.impact = std::max(kept.impact, gone.impact);
+      defects.erase(defects.begin() + i--);
+      break;
+    }
+  }
+}
+
 } // namespace
 
 namespace {
@@ -564,6 +589,7 @@ DriverResult analyzeHere(const ir::TranslationUnit& tu, const CheckerRegistry& r
     known.insert(known.end(), program->imported().begin(), program->imported().end());
   Anchorer anchorer(tu, known, options.projectRoot);
   for (AnalysisResult& result : out.results) {
+    mergeDangerousCall(result.defects);
     for (Defect& defect : result.defects)
       anchorer.anchor(defect);
   }

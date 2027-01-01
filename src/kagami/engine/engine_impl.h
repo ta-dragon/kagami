@@ -107,6 +107,7 @@ struct Frame {
   const std::set<int>* own = nullptr; ///< automatic variables and parameters
   size_t stepLimit = 0;               ///< bound of Engine::inlineSteps_
   bool failed = false;                ///< a limit cut this call short
+  bool readsInput = false;            ///< it has looked at characters from outside
   bool outOfSteps = false;            ///< the limit was stepLimit
   std::vector<std::unordered_set<std::string>> visited;
   std::vector<size_t> plain; ///< per block: states outside a loop run through
@@ -318,6 +319,8 @@ class Engine {
 
   bool isPrivate(const State& st, RegionId region) const;
   Value load(State& st, const Place& p, const ir::Node* at);
+  bool isByteOfWider(const Value& v, const ir::Type* type) const;
+  Value byteOf(State& st, const Value& whole, const Place& p);
   void store(State& st, const Place& p, Value v);
   void escape(State& st, const Value& v);
   void escapeRegion(State& st, RegionId region);
@@ -354,6 +357,7 @@ class Engine {
   std::optional<Taint> valueTaint(const State& st, const Value& v, int depth = 0) const;
   const Taint* regionTaint(const State& st, RegionId region) const;
   std::optional<Taint> textTaint(const State& st, const Value& pointer, int depth = 0) const;
+  Value unmoved(Value v) const;
   RegionId textRegion(const Value& pointer);
   std::uint32_t capacityOf(const Value& pointer);
   void taintText(State& st, const Value& pointer, const Taint& taint);
@@ -377,6 +381,28 @@ class Engine {
   TaintPlan taintBefore(const State& st, const ir::Node* call, const ir::Node* callee,
                         const std::string& name, const std::vector<Value>& args, RegionId self);
   void taintAfter(State& st, const TaintPlan& plan, const Value& result);
+  /// A library's question about text from outside ("is it listed", "does it
+  /// hold a slash"): the answer is a value of its own, and what a condition
+  /// later shows of it is told of the text (checkedText).
+  std::optional<Value> testOfInput(State& st, const ir::Node* call, const ir::Node* callee,
+                                   const std::string& name, const std::vector<Value>& args,
+                                   RegionId self);
+  /// The length `v` of a text is zero: nothing of it came from outside.
+  void emptied(State& st, Value v);
+  /// The same for `==` and `!=` of class types, `it != set.end()` included.
+  void testOfOperator(State& st, const std::string& name, const std::vector<Value>& values,
+                      const Value& result);
+  /// The object `name` or `name.method()` is about.
+  RegionId namedObject(const State& st, const ir::Node* expr, RegionId self);
+  /// Drop what tests showed of single characters of an input text. Inside a
+  /// callee, ways through a loop which differ only there are one: they would
+  /// spend the states it is allowed, and the call would be given up with the
+  /// checks it makes.
+  void forgetCharacters(State& st) const;
+  /// `v` is one of the characters of the text in `from`.
+  void characterOf(State& st, RegionId from, const Value& v);
+  /// `for (char c : text)`: a character of the text.
+  void taintElement(State& st, const ir::Node* var);
   void taintOperator(State& st, const ir::Node* n, const std::string& name,
                      const std::vector<const ir::Node*>& operands, const std::vector<Value>& values,
                      const Value& result);
@@ -479,9 +505,10 @@ class Engine {
   size_t parented_ = 0;                   ///< of explored_
 
   // Declarations of the explored functions; declIds are unique in the unit.
-  std::set<int> locals_;                 ///< automatic variables and parameters
-  std::map<int, std::string> names_;     ///< declId → name
-  std::map<int, const ir::Node*> decls_; ///< declId → Var / ParmVar
+  std::set<int> locals_;                  ///< automatic variables and parameters
+  std::map<int, const ir::Node*> ranges_; ///< range-for variable → its range
+  std::map<int, std::string> names_;      ///< declId → name
+  std::map<int, const ir::Node*> decls_;  ///< declId → Var / ParmVar
   std::set<int> addressTaken_;
   std::set<int> measured_;               ///< variables given the length of a string
   std::map<int, std::string> fields_;    ///< declId → member name
