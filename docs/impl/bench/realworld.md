@@ -390,6 +390,41 @@ parameter of a buffer (the tcpdump shape); globals overwritten by a new block;
 objects freed without the members their release function frees; `memset` of a new
 block not read back; `i + len <= MAX` with `j < len`.
 
+### Reads past what was checked (T-96, second part)
+
+New: a forward analysis of each function follows pointers by constant steps and
+notes what its checks cover (end pointers, captured-length macros by their
+expansion, byte counts paired with a byte pointer); a read beyond that is
+reported, unless some check of that pointer has an unknown extent. Member sizes
+now report only in a program read whole with no other writer of either member.
+
+Against e47ae21: SecVulEval tune 6 → 9 of 387 (gpac `diST_box_read`, as before;
+tcpdump `ikev2_ID_print` and `ikev2_ke_print`, CVE-2017-13690: the generic
+header is checked and the longer payload read), fixed versions with a report
+12 → 13. CASTLE unchanged, Juliet tune 74.3% → 74.4% (31 clean hits), cJSON 1,
+zlib 131 → 129, run time cJSON 1.02x, zlib 1.04x.
+
+Judged, one line per function (15 new, all right):
+
+| function | why it is right |
+|---|---|
+| FFmpeg `kempf_decode_tile` | `src_size >= 2` checked, then 3 more bytes copied after the first |
+| tcpdump `ikev2_ID_print`, `ikev2_ke_print`, `ikev2_auth_print` | 4-byte header checked, 8 bytes read |
+| tcpdump `isis_print_extd_ip_reach` | one byte checked, status and prefix length both read |
+| tcpdump `lldp_private_8023_print` | `tlv_len >= 4` checked, MTU case reads bytes 4 and 5 |
+| tcpdump `l2tp_result_code_print` | `length > 2` checked, a 2-byte error code read at 2 |
+| tcpdump `decode_multicast_vpn` | the route distinguisher checked, the AS number after it read |
+| file `do_bid_note`, gpac `diST_box_read`, five `pps_id`/`sps_id` | as in the table above |
+
+A first version was wrong four times in twelve: a `void*` context or a count of
+elements taken as a number of bytes, `p + 1 < end` taken to hold one byte, and a
+captured length computed from the end pointer not followed. All four are fixed
+and tested.
+
+Not done: a check that follows the read (`ikev1_attr_print`), a length parameter
+that guards only some reads (`isis_print_id`), extents that are not constant,
+and the values a member can hold (point 4, skipped).
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and
