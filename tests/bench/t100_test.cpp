@@ -20,7 +20,6 @@
   "struct Base { virtual void take(char* s) = 0; virtual ~Base() {} };\n"                          \
   "struct Short : Base { void take(char* s) override { char d[50]; strcpy(d, s); } };\n"           \
   "struct Wide : Base { void take(char* s) override { char d[200]; strcpy(d, s); } };\n"
-#define UNINIT "UNINIT_SCALAR|UNINIT_PTR|UNINIT_MEMBER"
 #define NUL "FORWARD_NULL|DEREF_AFTER_NULL|NULL_RETURNS"
 #define OVER "FORWARD_BUFFER_OVERFLOW|BACKWARD_BUFFER_OVERFLOW|ALLOC_SIZE_MISMATCH"
 
@@ -111,23 +110,6 @@ KAGAMI_REVIEW_CASES(
     Case{"unused_string", "cpp", "UNUSED_VARIABLE", true,
          STD "void f(){ std::basic_string<char> s; }"},
     Case{"unused_number", "cpp", "UNUSED_VARIABLE", true, "void f(){ int n = 3; }"},
-    // --- what `alloca` and `new` give is not written yet ---
-    Case{"alloca_read_unwritten", "c", UNINIT, true,
-         "void use(int); void f(void){ int *p = (int *)__builtin_alloca(40); use(p[3]); }"},
-    Case{"alloca_filled", "c", UNINIT, false,
-         "void use(int); void f(void){ int *p = (int *)__builtin_alloca(40);\n"
-         "  __builtin_memset(p, 0, 40); use(p[3]); }"},
-    Case{"new_array_read_unwritten", "cpp", UNINIT, true,
-         "void use(int); void f(){ int *p = new int[10]; use(p[3]); delete[] p; }"},
-    Case{"new_array_value_initialised", "cpp", UNINIT, false,
-         "void use(int); void f(){ int *p = new int[10](); use(p[3]); delete[] p; }"},
-    Case{"new_array_given_to_a_function", "cpp", UNINIT, false,
-         "void use(int); void fill(int *);\n"
-         "void f(){ int *p = new int[10]; fill(p); use(p[3]); delete[] p; }"},
-    Case{"new_number_read_unwritten", "cpp", UNINIT, true,
-         "void use(int); void f(){ int *p = new int; use(*p); delete p; }"},
-    Case{"new_number_given_a_value", "cpp", UNINIT, false,
-         "void use(int); void f(){ int *p = new int(3); use(*p); delete p; }"},
     // --- the address of an element of a freed block ---
     Case{"element_of_freed_block", "c", "USE_AFTER_FREE", true,
          "void *malloc(unsigned long long); void free(void *); void look(const int *);\n"
@@ -142,16 +124,6 @@ KAGAMI_REVIEW_CASES(
     Case{"wide_open_checked", "c", "NULL_RETURNS|FORWARD_NULL|RESOURCE_LEAK", false,
          "typedef struct F F; F *_wfopen(const int *, const int *); int fclose(F *);\n"
          "void f(void){ F *s = _wfopen(0, 0); if (s) fclose(s); }"},
-    // --- appending to what was never written ---
-    Case{"append_to_unwritten_array", "c", UNINIT, true,
-         "char *strcat(char *, const char *); void use(const char *);\n"
-         "void f(void){ char b[100]; char *p = b; strcat(p, \"x\"); use(p); }"},
-    Case{"append_after_terminator", "c", UNINIT, false,
-         "char *strcat(char *, const char *); void use(const char *);\n"
-         "void f(void){ char b[100]; b[0] = 0; strcat(b, \"x\"); use(b); }"},
-    Case{"append_to_filled_array", "c", UNINIT, false,
-         "char *strcat(char *, const char *); void fill(char *); void use(const char *);\n"
-         "void f(void){ char b[100]; fill(b); strcat(b, \"x\"); use(b); }"},
     // --- results that carry the failure ---
     Case{"wide_character_put_compared_with_zero", "c", "WRONG_RETURN_CHECK", true,
          "unsigned short putwc(unsigned short, void *); extern void *out; void use(int);\n"

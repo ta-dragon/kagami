@@ -1223,10 +1223,10 @@ Value Engine::allocate(State& st, const ir::Node* site, Family family, bool nonN
   o.family = family;
   o.allocNode = site;
   st.objects[region] = o;
-  if ((family == Family::Malloc && site->kind == ir::Node::Kind::Call) || family == Family::Stack) {
-    // malloc and alloca leave the block unwritten; calloc and strdup do not.
+  if (family == Family::Malloc && site->kind == ir::Node::Kind::Call) {
+    // malloc leaves the block unwritten; calloc and strdup do not.
     const ir::Node* callee = site->kids.empty() ? nullptr : strip(site->kids.front());
-    if (family == Family::Stack || (callee && callee->name == "malloc"))
+    if (callee && callee->name == "malloc")
       insertSorted(st.uninit, region);
   }
   SymInfo info;

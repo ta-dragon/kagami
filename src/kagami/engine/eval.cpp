@@ -1500,28 +1500,6 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
           deref(st, args[i], call, argExpr(i), true);
       }
     }
-    // Appending looks for the end of what is there: of nothing, in an array
-    // nobody has written.
-    if ((name == "strcat" || name == "strncat" || name == "wcscat" || name == "wcsncat") &&
-        !args.empty() && isPointerValue(args[0]) && nullness(st, args[0]) != Nullness::Null) {
-      const RegionId at = targetOf(args[0]);
-      const Region first = u_.get(at);
-      const RegionId whole = first.kind == RegionKind::Element ? first.parent : at;
-      if (at && contains(st.uninit, whole) && !st.strings.find(whole) && !st.store.find(at) &&
-          !st.store.find(whole)) {
-        // What is read is the characters, not the pointer to them.
-        const ir::Type* to = typeOf(argExpr(0));
-        const bool pointer = isPointerType(to);
-        emit(st, &Hooks::onUninitRead,
-             UninitEvent{call,
-                         (pointer ? "*" : "") + exprText(argExpr(0)),
-                         {},
-                         pointer ? to->pointee
-                         : to    ? to->elementType
-                                 : nullptr,
-                         whole});
-      }
-    }
     if (model->allocates != Family::None) {
       // fdopen takes the descriptor over.
       if ((name == "fdopen" || name == "_wfdopen") && !args.empty())
@@ -1708,11 +1686,6 @@ Outs Engine::evalNew(State st, const ir::Node* n) {
     const Value v = allocate(p.state, n, n->isArrayForm ? Family::NewArray : Family::New, !nothrow);
     if (!n->isArrayForm && n->type && v.isSym())
       noteCreated(u_.sym(v.id).region, n->type->pointee);
-    // `new int[n]`, with no initializer, leaves its numbers unwritten.
-    if (const ir::Type* element = n->type ? n->type->pointee : nullptr;
-        element && !isRecordType(element) && !isArrayType(element) && v.isSym() &&
-        p.values.size() == (n->isArrayForm ? 1U : 0U))
-      insertSorted(p.state.uninit, u_.sym(v.id).region);
     if (built.kind == Value::Kind::Aggregate)
       store(p.state, Place{u_.sym(v.id).region, n->type ? n->type->pointee : nullptr}, built);
     // new T[n]: the size expression is the first operand that is an integer.
