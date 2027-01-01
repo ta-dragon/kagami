@@ -108,6 +108,13 @@ bool namesLength(const std::string& name) {
   return false;
 }
 
+/// A count of bytes; `value_count` or `capacity` may well count elements.
+bool namesByteCount(const std::string& name) {
+  const std::string n = lower(name);
+  return namesLength(n) && n.find("count") == std::string::npos &&
+         (n.find("capacity") == std::string::npos);
+}
+
 /// `ep`, `end`, `snapend`, `limit`: where a buffer stops.
 bool namesEnd(const std::string& name) {
   const std::string n = lower(name);
@@ -402,6 +409,12 @@ class Analysis {
     if (n->kind != K::Binary || n->kids.size() != 2 ||
         (n->opSpelling != "-" && n->opSpelling != "+"))
       return std::nullopt;
+    // `caplen = snapend - p`: what is left from `p`.
+    if (n->opSpelling == "-" && isPointer(bare(n->kids[0])) && stepOf(bare(n->kids[0])) == 1 &&
+        namesEnd(nameOf(n->kids[0]))) {
+      if (const auto p = pointerOf(st, n->kids[1]))
+        return Length{p->region, p->off};
+    }
     auto len = lengthOf(st, n->kids[0]);
     const auto k = constant(n->kids[1]);
     if (!len || !k || std::llabs(*k) > kMaxStep || std::llabs(len->delta) > kMaxStep)
@@ -665,6 +678,20 @@ class Analysis {
     out.other = true;
   }
 
+  /// The element size `n` counts in: a pointer, or a difference of two; else 0.
+  static long long elementsOf(const ir::Node* n) {
+    while (n && (n->kind == K::ParenExpr || n->kind == K::Unexposed) && n->kids.size() == 1)
+      n = n->kids.front();
+    if (!n)
+      return 0;
+    if (isPointer(n))
+      return stepOf(n);
+    if (n->kind == K::Binary && n->opSpelling == "-" && n->kids.size() == 2 &&
+        isPointer(bare(n->kids[0])) && isPointer(bare(n->kids[1])))
+      return stepOf(bare(n->kids[0]));
+    return 0;
+  }
+
   static void cover(Region& r, long long bytes, unsigned line) {
     if (bytes > r.checked) {
       r.checked = bytes;
@@ -678,10 +705,13 @@ class Analysis {
     Sum s;
     const ir::Node* l = bare(low);
     const ir::Node* h = bare(high);
-    sum(st, h, 1, 1, s);
-    sum(st, l, -1, 1, s);
-    // Now `s >= 0`, or `s >= 1`.
-    const long long need = -s.constant + (strict ? 1 : 0);
+    // Pointers compare, and differ, in elements: `p + 1 < end` says that a
+    // whole element is there. Compared as integers they count bytes.
+    const long long unit = std::max(1LL, std::max(elementsOf(low), elementsOf(high)));
+    sum(st, h, 1, isPointer(bare(high)) || !elementsOf(low) ? 1 : unit, s);
+    sum(st, l, -1, isPointer(bare(low)) || !elementsOf(high) ? 1 : unit, s);
+    // Now `s >= 0`, or `s >= unit`.
+    const long long need = -s.constant + (strict ? unit : 0);
     const auto unknown = [&] {
       for (const auto& [p, sign] : s.pointers) {
         (void)sign;
@@ -825,9 +855,10 @@ State Analysis::entry() {
       st.pointers[{k->declId, -1}] = {region, 0};
       st.regions[region] = {};
       const ir::Type* to = k->type->pointee;
-      if (to && to->sizeBytes <= 1 && !namesEnd(k->name))
+      // Not `void*`: that is a context as often as it is bytes.
+      if (to && to->sizeBytes == 1 && !namesEnd(k->name))
         buffers.push_back(k);
-    } else if (namesLength(k->name) && k->type->sizeBytes >= 2) {
+    } else if (namesByteCount(k->name) && k->type->sizeBytes >= 2) {
       lengths.push_back(k);
     }
   }

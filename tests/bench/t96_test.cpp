@@ -237,6 +237,25 @@ KAGAMI_REVIEW_CASES(
     Case{"length_copied", "c", OVER, true,
          "void f(const unsigned char* p, unsigned length, int* out){ unsigned left=length-2;\n"
          "  if (left < 4) return; out[0]=p[6]; }"},
+    // One element of two bytes is there, not one byte.
+    Case{"whole_element", "c", OVER, false,
+         "struct E { int a, b; }; void f(const struct E* p, const struct E* end, int* out){\n"
+         "  if (p + 1 < end) out[0]=(p+1)->b; }"},
+    Case{"elements_left", "c", OVER, false,
+         "void f(const unsigned short* p, const unsigned short* end, int* out){\n"
+         "  if (end - p < 4) return; out[0]=p[3]; }"},
+    Case{
+        "captured_length", "c", OVER, false,
+        "void f(const unsigned char* p, const unsigned char* snapend, unsigned length, int* out){\n"
+        "  int caplen; if (length < 4) return; p+=4; caplen=snapend-p;\n"
+        "  if (caplen >= 1) out[0]=p[0]; }"},
+    Case{"count_of_elements", "c", OVER, false,
+         "void f(const unsigned char* raw, unsigned value_count, int* out){\n"
+         "  if (value_count == 2) out[0]=((const unsigned short*)raw)[1]; }"},
+    Case{"opaque_context", "c", OVER, false,
+         "struct C { char pad[32]; int id; };\n"
+         "void f(void* arg, int size, int* out){ struct C* c=arg; if (size != 16) return;\n"
+         "  out[0]=c->id; }"},
     Case{"length_counts_down", "c", OVER, false,
          "void f(const unsigned char* p, unsigned length, int* out){\n"
          "  while (length >= 2) { out[0]=p[0]; out[1]=p[1]; p+=2; length-=2; } }"},
