@@ -5,6 +5,7 @@
 
 #include "checkers/path_values.h"
 #include "engine/buffers.h"
+#include "engine/members.h"
 #include "ir/ir.h"
 
 #include <optional>
@@ -31,5 +32,16 @@ std::optional<std::string> unguardedLength(const engine::Context& context, const
                                            const engine::Value& length,
                                            const engine::Memory& target,
                                            const std::optional<engine::Memory>& source);
+
+/// T-103: a subscript of an array of fixed size whose index goes up to a
+/// member or global with nothing to stop it at the size, and what says so.
+struct OpenIndex {
+  const ir::Node* subscript = nullptr;
+  std::string index, detail;
+  bool write = false;
+};
+
+std::vector<OpenIndex> openIndexes(const ir::TranslationUnit& tu, const ir::Node& function,
+                                   const std::map<int, engine::IndexFact>& facts);
 
 } // namespace kagami::checkers

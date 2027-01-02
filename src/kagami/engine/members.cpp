@@ -175,7 +175,326 @@ std::string recordOf(const ir::Node* n) {
   return t->spelling.rfind("const ", 0) == 0 ? t->spelling.substr(6) : t->spelling;
 }
 
+/// The member or variable `n` names, or -1.
+int entityOf(const ir::Node* n) {
+  n = bare(n);
+  if (!n || (n->kind != K::MemberRef && n->kind != K::DeclRef))
+    return -1;
+  return n->declId;
+}
+
+std::string lowered(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
+}
+
+/// A function that hands out, or stores, data from outside the program.
+bool reads(const std::string& name) {
+  for (const char* other : {"thread", "spread", "ready", "already"}) {
+    if (name.find(other) != std::string::npos)
+      return false;
+  }
+  for (const char* part : {"read", "ntoh", "scanf", "get_bits", "getbits", "get_byte", "getbyte",
+                           "get_be", "get_le", "get_u8", "get_u16", "get_u32"}) {
+    if (name.find(part) != std::string::npos)
+      return true;
+  }
+  static const char* const exact[] = {"recv",   "recvfrom", "getc",    "fgetc",   "getw",
+                                      "get2",   "get4",     "atoi",    "atol",    "atoll",
+                                      "strtol", "strtoul",  "strtoll", "strtoull"};
+  return std::find(std::begin(exact), std::end(exact), name) != std::end(exact);
+}
+
+constexpr long long kAny = 1LL << 31;
+
+/// What the result of a reading call is at most: `get_bits(gb, 3)`,
+/// `read_u16(s)`. A plain `read`, `fread` or `recv` answers how much it read,
+/// which the request bounds.
+long long mostRead(const ir::Node& call) {
+  const std::string name = lowered(calleeOf(call));
+  if (!reads(name))
+    return -1;
+  const bool counted =
+      name.find("bit") != std::string::npos || name.find("read_int") != std::string::npos;
+  if (counted) {
+    for (size_t i = call.kids.size(); i-- > 1;) {
+      if (const auto n = constant(call.kids[i]); n && *n > 0 && *n <= 32)
+        return *n < 31 ? (1LL << *n) - 1 : kAny;
+    }
+  }
+  const bool value =
+      counted || name.find_first_of("123468") != std::string::npos ||
+      name.find("byte") != std::string::npos || name.find("ntoh") != std::string::npos ||
+      name.find("get") != std::string::npos || name.find("ato") == 0 || name.find("strto") == 0;
+  if (!value)
+    return -1;
+  const unsigned width = call.type ? call.type->bitWidth : 0;
+  if (name.find("u8") != std::string::npos || name.find("byte") != std::string::npos || width == 8)
+    return 255;
+  if (name.find("16") != std::string::npos || width == 16)
+    return 65535;
+  return kAny;
+}
+
+bool byteType(const ir::Type* t) { return t && t->bitWidth == 8 && !t->isSigned; }
+
+using Assigned = std::map<int, std::vector<const ir::Node*>>;
+
+/// The largest value `n` may have when it holds what was read from outside
+/// with no test since (`tested`); -1 when it is not such a value.
+long long reachOf(const ir::Node* n, const Assigned& locals, const std::set<int>& tested,
+                  int depth = 0) {
+  if (!n || depth > 5)
+    return -1;
+  if ((n->kind == K::ParenExpr || n->kind == K::Unexposed) && n->kids.size() == 1)
+    return reachOf(n->kids.front(), locals, tested, depth);
+  if (n->kind == K::Cast && !n->kids.empty()) {
+    const long long inner = reachOf(n->kids.back(), locals, tested, depth);
+    return byteType(n->type) ? std::min<long long>(inner, 255) : inner;
+  }
+  const auto of = [&](const ir::Node* k) { return reachOf(k, locals, tested, depth + 1); };
+  switch (n->kind) {
+  case K::Call:
+    return mostRead(*n);
+  case K::ArraySubscript: {
+    // `p[3]`, a byte of a buffer. `perm[i]` is rather a table.
+    if (n->kids.size() != 2 || !byteType(n->type) || !constant(n->kids[1]))
+      return -1;
+    const ir::Node* base = bare(n->kids.front());
+    return base && base->type && base->type->isPointer ? 255 : -1;
+  }
+  case K::Unary:
+    return n->opSpelling == "*" && byteType(n->type) ? 255 : -1;
+  case K::DeclRef: {
+    const auto it = locals.find(n->declId);
+    if (it == locals.end() || tested.count(n->declId))
+      return -1;
+    long long most = -1;
+    for (const ir::Node* value : it->second)
+      most = std::max(most, of(value));
+    return most;
+  }
+  case K::Conditional:
+    return n->kids.size() == 3 ? std::max(of(n->kids[1]), of(n->kids[2])) : -1;
+  case K::Binary: {
+    if (n->kids.size() != 2)
+      return -1;
+    const std::string& op = n->opSpelling;
+    if (op == "=")
+      return of(n->kids[1]);
+    const auto a = constant(n->kids[0]), b = constant(n->kids[1]);
+    const long long left = of(n->kids[0]), right = of(n->kids[1]);
+    const long long most = std::max(left, right);
+    if (most < 0)
+      return -1;
+    if (op == "&")
+      return a ? std::min(*a, most) : b ? std::min(*b, most) : most;
+    if (op == "%")
+      return b && *b > 0 ? std::min(*b - 1, most) : -1;
+    if (op == ">>")
+      return b && *b >= 0 && *b < 32 && left >= 0 ? left >> *b : -1;
+    if (op == "<<")
+      return b && *b >= 0 && *b < 31 && left >= 0 ? std::min(kAny, left << *b) : -1;
+    if (op == "|" || op == "^")
+      return most;
+    if (op == "+")
+      return std::min(kAny, std::max(left, 0LL) + std::max(right, 0LL));
+    if (op == "-")
+      return left;
+    return -1;
+  }
+  default:
+    return -1;
+  }
+}
+
+/// `n = ...` of the locals of `function` (parameters have no entry).
+Assigned assignments(const ir::Node& function) {
+  Assigned out;
+  each(function, [&](const ir::Node& n) {
+    if (n.kind == K::Var && n.declId >= 0) {
+      auto& values = out[n.declId];
+      if (!n.kids.empty())
+        values.push_back(n.kids.back());
+    }
+    if (n.kind == K::Binary && n.opSpelling == "=" && n.kids.size() == 2) {
+      const ir::Node* to = bare(n.kids[0]);
+      if (to && to->kind == K::DeclRef && out.count(to->declId))
+        out[to->declId].push_back(n.kids[1]);
+    }
+  });
+  return out;
+}
+
+/// The value of a constant: a literal, an enumerator, `sizeof a / sizeof *a`.
+std::optional<long long> valueOf(const ir::TranslationUnit& tu, const ir::Node* n) {
+  n = bare(n);
+  if (!n)
+    return std::nullopt;
+  if (n->kind == K::DeclRef && tu.arena && n->refId >= 0) {
+    const ir::Node* d = tu.arena->node(n->refId);
+    return d && d->kind == K::EnumConstant ? d->intValue : std::nullopt;
+  }
+  if (n->kind == K::Binary && n->opSpelling == "/" && n->kids.size() == 2) {
+    const auto a = constant(n->kids[0]), b = constant(n->kids[1]);
+    return a && b && *b ? std::optional<long long>(*a / *b) : std::nullopt;
+  }
+  return constant(n);
+}
+
+/// `loop` steps `decl`: `i++`, `i += k`.
+bool steps(const ir::Node& loop, int decl) {
+  bool found = false;
+  each(loop, [&](const ir::Node& n) {
+    const bool step = (n.kind == K::Unary && (n.opSpelling == "++" || n.opSpelling == "--")) ||
+                      (n.kind == K::Binary && (n.opSpelling == "+=" || n.opSpelling == "-="));
+    found = found || (step && !n.kids.empty() && entityOf(n.kids[0]) == decl);
+  });
+  return found;
+}
+
+/// The comparisons of loop conditions that only count: `i < n`, `i` stepped
+/// in the loop.
+std::set<const ir::Node*> countingTests(const ir::Node& function) {
+  std::set<const ir::Node*> out;
+  each(function, [&](const ir::Node& loop) {
+    const ir::Node* cond = nullptr;
+    if (loop.kind == K::While && loop.kids.size() == 2) {
+      cond = loop.kids[0];
+    } else if (loop.kind == K::DoWhile && loop.kids.size() == 2) {
+      cond = loop.kids[1];
+    } else if (loop.kind == K::For && loop.kids.size() > 1) {
+      const size_t parts = loop.kids.size() - 1;
+      const std::string roles = loop.stringValue.size() == parts ? loop.stringValue
+                                : parts == 3                     ? std::string("icn")
+                                                                 : std::string();
+      for (size_t i = 0; i < roles.size(); ++i) {
+        if (roles[i] == 'c')
+          cond = loop.kids[i];
+      }
+    }
+    if (!cond)
+      return;
+    each(*cond, [&](const ir::Node& n) {
+      if (n.kind != K::Binary || n.kids.size() != 2)
+        return;
+      for (int i = 0; i < 2; ++i) {
+        const ir::Node* counter = bare(n.kids[i]);
+        if (counter && counter->kind == K::DeclRef && steps(loop, counter->declId))
+          out.insert(&n);
+      }
+    });
+  });
+  return out;
+}
+
+bool ordered(const std::string& op) { return op == "<" || op == "<=" || op == ">" || op == ">="; }
+
+/// A function that a value is given to so as to have it checked or limited.
+bool checks(const std::string& name) {
+  const std::string low = lowered(name);
+  for (const char* part : {"assert", "check", "valid", "bound", "clip", "clamp", "limit", "min"}) {
+    if (low.find(part) != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
+/// The members and variables `function` compares in a way that may bound them:
+/// the count of a loop (`i < n`) does not.
+std::set<int> testedIn(const ir::TranslationUnit& tu, const ir::Node& function) {
+  std::set<int> out;
+  const std::set<const ir::Node*> counting = countingTests(function);
+  const auto mentioned = [&](const ir::Node& k) {
+    each(k, [&](const ir::Node& x) {
+      if ((x.kind == K::DeclRef || x.kind == K::MemberRef) && x.declId >= 0)
+        out.insert(x.declId);
+    });
+  };
+  each(function, [&](const ir::Node& n) {
+    if (n.kind == K::Binary && n.kids.size() == 2) {
+      const auto a = valueOf(tu, n.kids[0]), b = valueOf(tu, n.kids[1]);
+      // `n == 4` rules a value out as `n < 4` does; `n != 0` does not.
+      const bool equal =
+          (n.opSpelling == "==" || n.opSpelling == "!=") && ((a && *a > 0) || (b && *b > 0));
+      if (equal || (ordered(n.opSpelling) && !counting.count(&n))) {
+        mentioned(*n.kids[0]);
+        mentioned(*n.kids[1]);
+      }
+      return;
+    }
+    if (n.kind == K::Switch && !n.kids.empty())
+      mentioned(*n.kids[0]);
+    if (n.kind == K::Call && checks(calleeOf(n))) {
+      for (size_t i = 1; i < n.kids.size(); ++i)
+        mentioned(*n.kids[i]);
+    }
+  });
+  return out;
+}
+
 } // namespace
+
+std::map<int, IndexFact> indexFacts(const ir::TranslationUnit& tu,
+                                    const std::vector<ir::Node*>& functions) {
+  std::map<int, IndexFact> out;
+  for (const ir::Node* fn : functions) {
+    if (!fn || fn->isSystemHeader)
+      continue;
+    const Assigned locals = assignments(*fn);
+    const std::set<int> tested = testedIn(tu, *fn);
+    for (const int decl : tested)
+      out[decl].tested = true;
+    const auto set = [&](int decl, long long reach, unsigned line) {
+      if (decl < 0 || reach < 0)
+        return;
+      IndexFact& f = out[decl];
+      if (reach > f.read) {
+        f.read = reach;
+        f.readAt = line;
+      }
+    };
+    each(*fn, [&](const ir::Node& n) {
+      if (n.kind == K::Binary && n.kids.size() == 2 && n.opSpelling == "&&") {
+        // `i < n && i < K`
+        for (int i = 0; i < 2; ++i) {
+          const ir::Node* open = bare(n.kids[i]);
+          const ir::Node* fixed = bare(n.kids[1 - i]);
+          if (!open || !fixed || open->kind != K::Binary || fixed->kind != K::Binary ||
+              open->opSpelling != "<" || fixed->opSpelling != "<" || open->kids.size() != 2 ||
+              fixed->kids.size() != 2)
+            continue;
+          const int counter = entityOf(open->kids[0]);
+          const int bound = entityOf(open->kids[1]);
+          const auto k = valueOf(tu, fixed->kids[1]);
+          if (counter >= 0 && bound >= 0 && k && *k > 1 && entityOf(fixed->kids[0]) == counter)
+            out[bound].clamped.emplace(*k, n.loc.line);
+        }
+        return;
+      }
+      if (n.kind == K::Call) {
+        const std::string name = lowered(calleeOf(n));
+        if (!reads(name) && name.find("memcpy") == std::string::npos)
+          return;
+        for (size_t i = 1; i < n.kids.size(); ++i) {
+          const ir::Node* a = bare(n.kids[i]);
+          if (a && a->kind == K::Unary && a->opSpelling == "&" && !a->kids.empty())
+            set(entityOf(a->kids[0]), kAny, n.loc.line);
+        }
+        return;
+      }
+      if (n.kids.empty())
+        return;
+      const ir::Node* to = bare(n.kids[0]);
+      if (n.kind != K::Binary || n.opSpelling != "=" || n.kids.size() != 2 || !to ||
+          (to->kind != K::MemberRef && to->kind != K::DeclRef))
+        return;
+      set(to->declId, reachOf(n.kids[1], locals, tested), n.loc.line);
+    });
+  }
+  return out;
+}
 
 std::set<std::string> memberWrites(const std::vector<ir::Node*>& functions) {
   std::set<std::string> out;
