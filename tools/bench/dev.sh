@@ -4,7 +4,7 @@
 # The suites live in $KAGAMI_BENCH (default ~/kagami-bench); copies, builds and
 # results go to $KAGAMI_BENCH/dev/<name>. JOBS (default 4) bounds the parallelism
 # of build and test. Benchmarks of all checkouts run one after the other, each
-# with BENCH_JOBS (default 10), and results of the same sources are reused.
+# with BENCH_JOBS (default 12), and results of the same sources are reused.
 # SAMPLE: number of Juliet cases (default 4000, about a minute; 12000 for the record).
 set -euo pipefail
 { # read as a whole: bash reads a script while it runs, and it may be edited meanwhile
@@ -40,6 +40,30 @@ copy() { # tracked and new files only, unchanged ones keep their time stamp
     rsync -a --checksum --no-times --delete "$stage/$top/" "$tree/$top/"; done
   rm -rf "$stage"
 }
+score() { # <suite> <root> <kbench run arguments>: run unless the same sources were scored before
+  local suite=$1 root=$2 key cache; shift 2
+  key=$(cd "$tree" && { echo "$suite $*"; sha256sum < "$root/cases.jsonl"
+    find src cmake CMakeLists.txt tools/bench/kbench.py tools/bench/suites.py -type f -print0 | LC_ALL=C sort -z |
+      while IFS= read -r -d '' f; do echo "== $f"; tr -d '\r' < "$f"; done; } | sha256sum | cut -c1-16)
+  cache=$bench/dev/cache/$suite-$key.jsonl
+  mkdir -p "$dir/$suite" "$bench/dev/cache"
+  if [ ! -f "$cache" ]; then # a reused result needs no lock
+    exec 9> "$bench/dev/bench.lock"
+    flock -n 9 || { echo "$suite: waiting for another benchmark run"; flock 9; }
+  fi
+  if [ -f "$cache" ]; then
+    echo "$suite: same sources were scored before"
+    cp "$cache" "$dir/$suite/results.jsonl"
+  else
+    python3 "$tree/tools/bench/kbench.py" run --root "$root" --kagami "$build/bin/kagami" \
+      --out "$dir/$suite" --jobs "${BENCH_JOBS:-12}" "$@"
+    cp "$dir/$suite/results.jsonl" "$cache.$$" && mv "$cache.$$" "$cache"
+  fi
+  exec 9>&-
+  python3 "$tree/tools/bench/kbench.py" score --root "$root" --out "$dir/$suite" > "$dir/$suite.txt"
+  if [ "$suite" = sec ] || [ "$suite" = sv ]; then grep -E '^TOTAL' "$dir/$suite.txt" | head -1
+  else grep -E '^\[|^TOTAL' "$dir/$suite.txt"; fi
+}
 for step in "${steps[@]}"; do
   case $step in
     build)
@@ -51,32 +75,9 @@ for step in "${steps[@]}"; do
       TMPDIR=$dir/tmp ctest --test-dir "$build" -E sqlite -j "$jobs" --output-on-failure > "$dir/test.log" || true
       grep -E 'tests passed|\(Failed\)|\(Timeout\)|SEGFAULT' "$dir/test.log" ;;
     bench)
-      inc=$bench/sysroot/usr/include; sample=${SAMPLE:-4000}
-      key=$(cd "$tree" && { echo "$sample"; find src cmake CMakeLists.txt tools/bench/kbench.py tools/bench/suites.py \
-        -type f -print0 | LC_ALL=C sort -z |
-        while IFS= read -r -d '' f; do echo "== $f"; tr -d '\r' < "$f"; done; } | sha256sum | cut -c1-16)
-      cache=$bench/dev/cache/$key
-      exec 9> "$bench/dev/bench.lock"
-      flock -n 9 || { echo "waiting for another benchmark run"; flock 9; }
-      if [ -f "$cache/done" ]; then
-        echo "same sources were scored before: $cache"
-        for suite in castle juliet; do
-          mkdir -p "$dir/$suite"; cp "$cache/$suite.jsonl" "$dir/$suite/results.jsonl"; done
-      fi
-      for suite in castle juliet; do
-        extra=(); [ $suite = castle ] && extra=("--arg=-isystem" "--arg=$inc" "--arg=-isystem" "--arg=$inc/x86_64-linux-gnu")
-        [ $suite = juliet ] && extra=(--sample "$sample")
-        [ -f "$cache/done" ] || python3 "$tree/tools/bench/kbench.py" run --root "$bench/$suite" --kagami "$build/bin/kagami" \
-          --out "$dir/$suite" --jobs "${BENCH_JOBS:-10}" "${extra[@]}"
-        python3 "$tree/tools/bench/kbench.py" score --root "$bench/$suite" --out "$dir/$suite" > "$dir/$suite.txt"
-        grep -E '^\[|^TOTAL' "$dir/$suite.txt"
-      done
-      if [ ! -f "$cache/done" ]; then
-        mkdir -p "$cache"
-        for suite in castle juliet; do cp "$dir/$suite/results.jsonl" "$cache/$suite.jsonl"; done
-        touch "$cache/done"
-      fi
-      exec 9>&- ;;
+      inc=$bench/sysroot/usr/include
+      score castle "$bench/castle" "--arg=-isystem" "--arg=$inc" "--arg=-isystem" "--arg=$inc/x86_64-linux-gnu"
+      score juliet "$bench/juliet" --sample "${SAMPLE:-4000}" ;;
     real) # number of reports per checker on real code
       for p in cJSON zlib; do
         [ -d "$bench/real/$p" ] || { echo "no $bench/real/$p"; continue; }
@@ -84,17 +85,11 @@ for step in "${steps[@]}"; do
         echo "$p: $(grep -c '"fingerprint"' "$dir/$p.json" || true)"
         grep -oE '"name": "[A-Z_]+"' "$dir/$p.json" | sort | uniq -c | sort -nr
       done ;;
-    sec|sv) # tune half only: real vulnerabilities, or the SV-COMP sample
-      extra=(--jobs "${BENCH_JOBS:-10}" --batch 1 --split tune); root=$bench/t87/sec
-      if [ $step = sec ]; then extra+=(--timeout 60); else
-        root=$bench/svcomp26
-        extra+=(--timeout 30 --sample 2000 "--arg=-idirafter" "--arg=$bench/inc32" "--arg=-idirafter" "--arg=/usr/include/x86_64-linux-gnu"); fi
-      exec 9> "$bench/dev/bench.lock"
-      flock -n 9 || { echo "waiting for another benchmark run"; flock 9; }
-      python3 "$tree/tools/bench/kbench.py" run --root "$root" --kagami "$build/bin/kagami" --out "$dir/$step" "${extra[@]}"
-      python3 "$tree/tools/bench/kbench.py" score --root "$root" --out "$dir/$step" > "$dir/$step.txt"
-      grep -E '^TOTAL' "$dir/$step.txt" | head -1
-      exec 9>&- ;;
+    sec) # tune half only: real vulnerabilities
+      score sec "$bench/t87/sec" --batch 1 --split tune --timeout 60 ;;
+    sv) # tune half only: the SV-COMP sample
+      score sv "$bench/svcomp26" --batch 1 --split tune --timeout 20 --sample 2000 \
+        "--arg=-idirafter" "--arg=$bench/inc32" "--arg=-idirafter" "--arg=/usr/include/x86_64-linux-gnu" ;;
     *) echo "unknown step $step" >&2; exit 2 ;;
   esac
 done
