@@ -918,10 +918,20 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   }
   // Which element is read at an unknown index is not known either.
   if (u_.get(p.region).weak) {
-    const Value v = fresh(p.name, p.type);
+    // A number that counts a member block keeps its identity by what is written
+    // (`a[id].n`), so that a test of it still holds where the block is used.
+    const Region element = u_.get(p.region);
+    const bool counts = options_.members && element.kind == RegionKind::Field &&
+                        !isPointerType(p.type) && options_.members->counts(element.key);
+    const Value v =
+        counts
+            ? Value::sym(u_.intern(p.name, {Value::address(p.region)}, midend::intTypeOf(p.type)))
+            : fresh(p.name, p.type);
     taintRead(st, p.region, v, p.type);
     if (p.through)
       readThrough_[v.id] = p.through;
+    if (options_.members && isPointerType(p.type))
+      sizeMember(st, p.region, v);
     return v;
   }
   // A literal ends in NUL: `""[0]` ends the loop that stands on it.

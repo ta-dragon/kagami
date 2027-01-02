@@ -545,8 +545,6 @@ std::set<std::string> Members::paired(const std::vector<ir::Node*>& functions) {
 }
 
 Members::Members(const std::vector<ir::Node*>& functions, const LinkIndex* link, size_t unit) {
-  if (link && !link->closed())
-    return;
   std::map<int, Field> fields;
   /// Count member → the pointer members it may stand for.
   std::map<int, std::set<int>> counted;
@@ -715,6 +713,11 @@ Members::Members(const std::vector<ir::Node*>& functions, const LinkIndex* link,
   }
 }
 
+bool Members::counts(int member) const {
+  return std::any_of(sizes_.begin(), sizes_.end(),
+                     [&](const auto& s) { return s.second.count->declId == member; });
+}
+
 const Members::Size* Members::sizeOf(int pointer) const {
   const auto it = sizes_.find(pointer);
   return it == sizes_.end() ? nullptr : &it->second;
@@ -733,13 +736,26 @@ void Engine::sizeMember(State& st, RegionId field, const Value& pointer) {
   if (const Object* o = st.objects.find(block); o && o->size)
     return;
   const RegionId at = u_.region(RegionKind::Field, r.parent, size->count->declId);
-  if (!st.store.find(at) && unwritten(st, at))
-    return;
-  Place place;
-  place.region = at;
-  place.type = size->count->type;
-  place.name = size->count->name;
-  Value count = load(st, place, size->count);
+  Value count;
+  if (u_.get(at).weak) {
+    // `a[id].entries` of an unknown `id`: the number is the one read as the
+    // same text, `a[id].number` (Engine::load).
+    const std::string pointerName = u_.sym(pointer.id).op;
+    const size_t member = pointerName.find_last_of(".>");
+    if (member == std::string::npos)
+      return;
+    const std::string wanted = pointerName.substr(0, member + 1) + size->count->name;
+    count =
+        Value::sym(u_.intern(wanted, {Value::address(at)}, midend::intTypeOf(size->count->type)));
+  } else {
+    if (!st.store.find(at) && unwritten(st, at))
+      return;
+    Place place;
+    place.region = at;
+    place.type = size->count->type;
+    place.name = size->count->name;
+    count = load(st, place, size->count);
+  }
   if (size->extra)
     count =
         arithmetic(st, "+", count, Value::integer(size->extra, midend::IntType{32, true, false}),

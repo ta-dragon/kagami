@@ -33,10 +33,9 @@ std::map<int, IndexFact> indexFacts(const ir::TranslationUnit& tu,
 /// whole record is filled with bytes from elsewhere.
 std::set<std::string> memberWrites(const std::vector<ir::Node*>& functions);
 
-/// The pairings speak only for a program all of which was read: `link` is
-/// closed (or, without one, the unit has `main`), and no other unit writes
-/// either member. Otherwise the code may do what was not seen, and a size
-/// taken from a pairing would be a guess.
+/// The pairings of one unit. No other unit writes either member, as far as
+/// `link` shows; in a library, writes the code does not show are not seen, so
+/// what rests on a pairing is what the code means, not a proof.
 class Members {
  public:
   struct Size {
@@ -55,6 +54,8 @@ class Members {
   /// How large the block a pointer member (by its declId) points to is, or
   /// null when the code does not keep that with another member.
   const Size* sizeOf(int pointer) const;
+  /// The member holds the number of elements of some pointer member.
+  bool counts(int member) const;
 
  private:
   std::map<int, Size> sizes_;
