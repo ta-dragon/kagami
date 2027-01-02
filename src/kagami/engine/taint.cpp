@@ -1862,11 +1862,8 @@ void Engine::taintAfter(State& st, const TaintPlan& plan, const Value& result) {
       st.taint.text[0] = s.taint;
       break;
     case TaintStep::Op::Result:
-      if (result.isSym()) {
+      if (result.isSym())
         st.taint.values[result.id] = s.taint;
-        if (s.taint.bits)
-          st.facts[result.id].range = midend::IntRange{true, 0, (1LL << s.taint.bits) - 1};
-      }
       break;
     case TaintStep::Op::ResultText:
       if (isPointerValue(result))
