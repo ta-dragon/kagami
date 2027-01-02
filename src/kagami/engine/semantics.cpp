@@ -372,6 +372,7 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
         f->assumed = true;
     }
   }
+  taintAssembled(st, op, a, b, out);
   return out;
 }
 
@@ -920,6 +921,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   if (u_.get(p.region).weak) {
     const Value v = fresh(p.name, p.type);
     taintRead(st, p.region, v, p.type);
+    noteParsed(st, v, p.region, p.type, at);
     if (p.through)
       readThrough_[v.id] = p.through;
     return v;
@@ -943,6 +945,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
     if (frame_->depth > 0 && !(root.kind == RegionKind::Local && frame_->own->count(root.key)))
       inputs_[v.id] = frame_->depth;
     taintRead(st, p.region, v, p.type);
+    noteParsed(st, v, p.region, p.type, at);
     if (options_.members && isPointerType(p.type))
       sizeMember(st, p.region, v);
     return v;

@@ -130,6 +130,10 @@ Reach reach(const engine::Context& context, const Value& v, int depth) {
         from = Reach{0, std::max(-*a.lo, *a.hi)};
     }
   }
+  // A number put together from bytes of input: its limits are known, those of
+  // its parts are not.
+  if (from && !from->lo && !from->hi && known && context.taintOf(v))
+    from = Reach{known->lo, known->hi};
   // A test made inside a callee limits what arrives, as any other does.
   const std::optional<IntRange> tested = context.testedRange(v);
   Reach out;
