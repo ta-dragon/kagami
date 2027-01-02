@@ -3,6 +3,7 @@
 #include "engine/wrappers.h"
 
 #include "engine/engine_impl.h"
+#include "engine/external_models.h"
 #include "ir/ir_dump.h" // collectFunctions
 
 #include <algorithm>
@@ -488,10 +489,12 @@ std::set<int> WrapperFacts::nullableByUse() {
   return out;
 }
 
-bool WrapperFacts::neverTested(int declId) {
-  const Uses& u = uses();
-  const auto it = u.results.find(declId);
-  return it != u.results.end() && it->second.calls >= 3 && it->second.tested == 0;
+const FunctionModel* WrapperFacts::allocator(const std::string& name, const ir::Type* type,
+                                             int declId) {
+  const auto [slot, added] = allocators_.emplace(declId, nullptr);
+  if (added && tu_)
+    slot->second = allocatorByDeclaration(name, type, *tu_);
+  return slot->second;
 }
 
 bool WrapperFacts::optionalCallback(const ir::Node& fn, int field) {

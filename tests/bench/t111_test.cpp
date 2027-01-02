@@ -79,17 +79,6 @@ KAGAMI_REVIEW_CASES(
     Case{"program_allocator_released", "c", "LEAK", false,
          POOL "int f(void){ struct font* ft = gf_malloc(sizeof(*ft)); if (!ft) return -1;\n"
               "  if (seek(1)) { gf_free(ft); return -2; } add(ft); return 0; }"},
-    Case{"program_allocator_unchecked", "c", NUL, true,
-         POOL "void f(void){ struct font* ft = gf_malloc(sizeof(*ft)); ft->n = 1; add(ft); }"},
-    Case{"program_allocator_checked", "c", NUL, false,
-         POOL
-         "void f(void){ struct font* ft = gf_malloc(sizeof(*ft)); if (ft) ft->n = 1; add(ft); }"},
-    Case{"program_allocator_nobody_tests", "c", NUL, false,
-         POOL "void a(void){ struct font* ft = gf_malloc(8); ft->n = 1; add(ft); }\n"
-              "void b(void){ struct font* ft = gf_malloc(8); ft->n = 2; add(ft); }\n"
-              "void c(void){ struct font* ft = gf_malloc(8); ft->n = 3; add(ft); }"},
-    Case{"program_allocation_overrun", "c", "FORWARD_BUFFER_OVERFLOW|OVERRUN", true,
-         POOL "void f(void){ char* p = gf_malloc(4); if (!p) return; p[4] = 0; gf_free(p); }"},
     Case{"program_block_freed_twice", "c", "DOUBLE_FREE", true,
          POOL "void f(char* s){ char* p = gf_strdup(s); gf_free(p); gf_free(p); }"},
     // --- an allocation left with the caller, never tested ---

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "engine/models.h"
 #include "ir/ir.h"
 #include "midend/cfg.h"
 
@@ -13,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 
 namespace kagami::engine {
 
@@ -41,9 +43,9 @@ class WrapperFacts {
   /// null, and the calls that do not test are the exception.
   std::set<int> nullableByUse();
 
-  /// None of three or more calls of the function tests its result: the unit
-  /// takes it to never be null (an allocator that ends the program instead).
-  bool neverTested(int declId);
+  /// external_models.h allocatorByDeclaration for a function declared as
+  /// `type`, looked up once.
+  const FunctionModel* allocator(const std::string& name, const ir::Type* type, int declId);
 
   /// `p->close` is a function pointer that other code of the unit tests before
   /// it calls it, and `fn` does not: there it may well be null.
@@ -71,6 +73,7 @@ class WrapperFacts {
   };
   const Uses& uses();
   std::optional<Uses> uses_;
+  std::map<int, const FunctionModel*> allocators_; ///< by callee declId
 };
 
 } // namespace kagami::engine

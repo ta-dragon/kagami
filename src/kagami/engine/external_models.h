@@ -46,10 +46,10 @@ const FunctionModel* findExternalModel(const std::string& name, const UserModels
 const FunctionModel* releaseByDeclaration(const std::string& name, const ir::Type* type,
                                           const ir::TranslationUnit& unit);
 
-/// The counterpart: `void* P_malloc(size_t)`, `P_calloc`, `P_realloc`,
-/// `P_strdup`, ... next to a `P_free` that releaseByDeclaration takes. The
-/// block may be null unless `nonNull` (no caller of the unit tests for it).
+/// The counterpart: `P_malloc(size)`, `P_calloc`, `P_strdup`, ... next to a
+/// `P_free` that releaseByDeclaration takes. Only who owns the block is known:
+/// not its size, and not whether the function can fail.
 const FunctionModel* allocatorByDeclaration(const std::string& name, const ir::Type* type,
-                                            const ir::TranslationUnit& unit, bool nonNull);
+                                            const ir::TranslationUnit& unit);
 
 } // namespace kagami::engine

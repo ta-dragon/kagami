@@ -1506,11 +1506,8 @@ const FunctionModel* Engine::modelOf(const ir::Node* call, const ir::Node* calle
     model = findExternalModel(callee->name, options_.models);
     if (!model && options_.tu)
       model = releaseByDeclaration(callee->name, functionType(callee), *options_.tu);
-    if (!model && options_.tu) {
-      WrapperFacts* facts = wrapperFacts();
-      model = allocatorByDeclaration(callee->name, functionType(callee), *options_.tu,
-                                     facts && facts->neverTested(callee->declId));
-    }
+    if (!model && wrapperFacts())
+      model = wrapperFacts()->allocator(callee->name, functionType(callee), callee->declId);
   }
   // A function of the program that shares a name with a system call.
   if (model &&
