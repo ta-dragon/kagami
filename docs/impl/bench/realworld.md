@@ -587,6 +587,53 @@ check of the end at all (`isakmp_rfc3948_print`); a length the function changed
 before using it as the end (`olsr_print`); a length kept in a member beside the
 buffer (nDPI `payload_packet_len`).
 
+### Indexes and range checks (T-102)
+
+Reported (`checkers/index_checks.cpp`; conditions are read from the source
+order and nesting, not from paths, and one that may exclude the case keeps the
+rule quiet):
+
+| rule | checker | integrity |
+|---|---|---|
+| `s[strlen(s) - 1]`, also through `n = strlen(s)`: `s` read by `fgets`/`read`/`getline`, from `getenv` or an argument of `main` | `BACKWARD_BUFFER_OVERFLOW` | 3 |
+| the same of a parameter: the caller may pass `""` | `BACKWARD_BUFFER_OVERFLOW` | 2 |
+| `p[n - 1]` with `n` decoded from data (bytes shifted together, byte order calls, `atoi`, loads through a cast, one byte) and nothing excluding 0 | `BACKWARD_BUFFER_OVERFLOW` | 3 |
+| used, then tested: `p[s - 1] == c && s > 0`, `x = t[i]; if (i < 0) return;` | `BACKWARD_BUFFER_OVERFLOW` | 3 |
+| the same at the end: `b[i] && i < 8` of `char b[8]`, `a[i] != 7 && i < n` of an `int` array | `FORWARD_BUFFER_OVERFLOW` | 3 |
+| `if (off + n > len)`: an unsigned sum of the width of a value decoded from data, which nothing limits | `INTEGER_OVERFLOW` | 3 |
+| a range check that cannot reject (`i < 0 && i > 9`) of a value then used as index or copy size | `TAUTOLOGICAL_EXPR`, now also CWE-129 | 3 |
+
+Deliberately silent: a string that any condition looks into, that something may
+have written, or that is a member or the result of an unknown call; a string or
+a list of pointers read up to its terminator (`s[i] && i < max`).
+
+SecVulEval tune, against `7b0db2f`: fixes found 9 → 15 of 387 (tcpdump
+`get_next_file`, vim `yank_copy_line`, file `do_bid_note`, FFmpeg
+`sdp_parse_fmtp_config_h264`, libarchive `slurp_central_directory`, radare2
+`r_bin_ne_get_entrypoints`), fixed versions with a report 13 → 13. CASTLE and
+the Juliet sample keep recall and clean hits (Juliet has 7 more reports of
+another family; the four on the tune half are true: `buf[atoi(s) - 1]` with
+only an upper test), cJSON 1, zlib 128, LLM4Security tune 2 of 18 with no new
+report.
+
+SecVulEval holdout, totals only: 7 of 418 found and 5 fixed versions reported,
+the same as at `a3863ba` (T-98). The gain is on the half the rules were written
+against and has not shown on the other.
+
+Judged: the rules report little on this code, so there is no sample of 20. All
+distinct reports on SecVulEval tune functions and 241 source files beside them
+were read: 6 of 6 right (the five index finds above and the sum `cd_offset +
+cd_size` in libarchive `read_eocd`, which is not the case's function). Two more
+came up on the way and were wrong, and the rules were tightened: a sum of two
+16-bit fields (FreeRDP `update_read_icon_info`) and an index from a list of
+constants in the program (gpac `av1_set_frame_refs`).
+
+Not done: krb5 `krb5_pac_parse` (its file does not parse for lack of headers, so
+the sum rule is untested there and has found no case of the suite); an index
+from a member of a record read as a whole (radare2 `r_bin_ne_get_relocs`);
+pointer forms (`e = s + strlen(s) - 1; *e`); a length from the caller;
+`n - k` for `k` above 1.
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and

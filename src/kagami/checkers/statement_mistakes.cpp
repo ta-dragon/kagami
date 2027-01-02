@@ -215,6 +215,31 @@ bool startsLine(const std::string& source, const ir::Node& n) {
   return at == 0 || source[at - 1] == '\n';
 }
 
+/// `x` is used after `check` as an index or as the size of a copy (T-102): a
+/// range check of it that cannot reject anything leaves that access unguarded.
+bool usedAsIndexAfter(const flow::Function& fn, const ir::Node& x, const ir::Node& check) {
+  const std::string key = flow::exprKey(x);
+  const auto mentions = [&](const ir::Node* n) {
+    return n && flow::any(*n, [&](const ir::Node& k) {
+             return (k.kind == K::DeclRef || k.kind == K::MemberRef) && flow::exprKey(k) == key;
+           });
+  };
+  return flow::any(fn.node, [&](const ir::Node& n) {
+    if (n.loc.file != check.loc.file || n.loc.offset <= check.loc.offset)
+      return false;
+    if (n.kind == K::ArraySubscript && n.kids.size() == 2)
+      return mentions(n.kids[1]);
+    if (n.kind != K::Call || n.kids.size() < 4)
+      return false;
+    const ir::Node* callee = flow::stripCasts(n.kids[0]);
+    static const std::set<std::string> copies{"memcpy",  "memmove", "memset", "strncpy",
+                                              "strncat", "read",    "recv",   "fread"};
+    if (!callee || !copies.count(callee->name))
+      return false;
+    return mentions(n.kids[callee->name == "fread" ? 2 : 3]);
+  });
+}
+
 /// The comparisons that decide an `if`. DEAD_ERROR_CHECK follows the paths to
 /// them and reports those that never go one way.
 std::set<const ir::Node*> ifConditions(const flow::Function& fn) {
@@ -392,6 +417,13 @@ void TautologicalExprChecker::check(const flow::Function& fn, std::vector<analys
     out.push_back(defect(fn, n, value ? 571 : 570,
                          std::string("always ") + (value ? "true: " : "false: ") + why));
   };
+  /// A vacuous range check of a value that then indexes is a matter of bounds too.
+  const auto ranged = [&](const ir::Node& n, bool value, const std::string& why,
+                          const ir::Node& x) {
+    report(n, value, why);
+    if (usedAsIndexAfter(fn, x, n))
+      out.back().taxonomy.cwe.push_back(129);
+  };
   const auto literal = [&](const ir::Node* n) {
     n = flow::stripCasts(n);
     return n && (n->kind == K::IntegerLiteral || n->kind == K::CharacterLiteral);
@@ -433,9 +465,9 @@ void TautologicalExprChecker::check(const flow::Function& fn, std::vector<analys
           const long long from = low->c + (low->op == ">" ? 1 : 0);
           const long long to = high->c - (high->op == "<" ? 1 : 0);
           if (both && from > to)
-            report(n, false, "no value is inside both bounds");
+            ranged(n, false, "no value is inside both bounds", *low->x);
           else if (!both && from <= to + 1)
-            report(n, true, "every value is inside one of the bounds: was '&&' intended?");
+            ranged(n, true, "every value is inside one of the bounds: was '&&' intended?", *low->x);
         }
       }
       return;

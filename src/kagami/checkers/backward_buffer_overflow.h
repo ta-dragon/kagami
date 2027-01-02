@@ -16,6 +16,10 @@ class BackwardBufferOverflowChecker final : public PathChecker {
   void onIndex(engine::Context& context, const engine::IndexEvent& event) override;
   void onDeref(engine::Context& context, const engine::DerefEvent& event) override;
   void onCall(engine::Context& context, const engine::CallEvent& event) override;
+
+  /// T-102: index -1 of an empty string, and indexes tested too late (index_checks.h).
+  std::vector<analysis::AnalysisResult>
+  analyzeTranslationUnit(const ir::TranslationUnit& tu, analysis::AnalysisBudget& budget) override;
 };
 
 } // namespace kagami::checkers

@@ -4,6 +4,7 @@
 
 #include "checkers/buffer_access.h"
 #include "checkers/checked_bytes.h"
+#include "checkers/index_checks.h"
 #include "ir/ir_dump.h" // collectFunctions
 
 namespace kagami::checkers {
@@ -94,6 +95,9 @@ ForwardBufferOverflowChecker::analyzeTranslationUnit(const ir::TranslationUnit& 
     if (!result.defects.empty())
       out.push_back(std::move(result));
   }
+  // T-102: tested only after the access.
+  for (auto& r : indexMistakes(tu, IndexRule::After, defect(787)))
+    out.push_back(std::move(r));
   return out;
 }
 
