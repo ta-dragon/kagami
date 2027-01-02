@@ -557,7 +557,7 @@ second cause was `mutt_mem_free(void*)`, which is given a `T**` and releases
 
 SecVulEval tune, before (`d657258`) and after: fixes found 9 → 11 of 387 (gpac
 `gf_odf_vvc_cfg_read_bs`, mruby `mrb_class_real`; tcpdump `zep_print_ts` is
-reported too), fixed versions with a report 13 → 13, reports 7397 → 7404.
+reported too, but the suite files it as CWE-787, so it does not count), fixed versions with a report 13 → 13, reports 7397 → 7404.
 cJSON 1 and zlib 128, unchanged. CASTLE (65.6% / 55.8%, clean 0/43, 2/57), Juliet
 4,000 (86.7% / 81.8%, 26/1935, 47/2065) and SV-COMP (61/604, 64/1396) were
 unchanged with the first version and **were not measured again** after the
