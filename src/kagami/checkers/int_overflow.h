@@ -17,6 +17,10 @@ class IntOverflowChecker final : public PathChecker {
   IntOverflowChecker();
 
   void onOperator(engine::Context& context, const engine::OperatorEvent& event) override;
+
+  /// T-102: bounds checks whose own sum wraps (index_checks.h).
+  std::vector<analysis::AnalysisResult>
+  analyzeTranslationUnit(const ir::TranslationUnit& tu, analysis::AnalysisBudget& budget) override;
 };
 
 } // namespace kagami::checkers

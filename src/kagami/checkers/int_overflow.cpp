@@ -2,6 +2,8 @@
 
 #include "checkers/int_overflow.h"
 
+#include "checkers/index_checks.h"
+
 #include "checkers/path_values.h"
 #include "checkers/taint_values.h"
 #include "midend/int_type.h"
@@ -305,6 +307,12 @@ void IntOverflowChecker::onOperator(engine::Context& context, const engine::Oper
   r.value = result->toString();
   r.decls = declsOf(*n);
   context.report(std::move(r));
+}
+
+std::vector<analysis::AnalysisResult>
+IntOverflowChecker::analyzeTranslationUnit(const ir::TranslationUnit& tu,
+                                           analysis::AnalysisBudget&) {
+  return indexMistakes(tu, IndexRule::Wraps, defect(190));
 }
 
 } // namespace kagami::checkers

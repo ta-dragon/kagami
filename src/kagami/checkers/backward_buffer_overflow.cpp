@@ -2,6 +2,8 @@
 
 #include "checkers/backward_buffer_overflow.h"
 
+#include "checkers/index_checks.h"
+
 #include "checkers/buffer_access.h"
 
 namespace kagami::checkers {
@@ -34,6 +36,12 @@ void BackwardBufferOverflowChecker::onDeref(engine::Context& context,
 void BackwardBufferOverflowChecker::onCall(engine::Context& context,
                                            const engine::CallEvent& event) {
   reportOne(context, event, defect(787));
+}
+
+std::vector<analysis::AnalysisResult>
+BackwardBufferOverflowChecker::analyzeTranslationUnit(const ir::TranslationUnit& tu,
+                                                      analysis::AnalysisBudget&) {
+  return indexMistakes(tu, IndexRule::Before, defect(787));
 }
 
 } // namespace kagami::checkers
