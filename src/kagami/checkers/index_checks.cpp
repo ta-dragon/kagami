@@ -490,6 +490,40 @@ struct Origin {
   std::string how;
 };
 
+/// `""`.
+bool isEmptyLiteral(const ir::Node* n) {
+  n = stripCasts(n);
+  return n && n->kind == K::StringLiteral && n->stringValue.size() <= 2;
+}
+
+/// Somewhere the function asks whether the string has a first character.
+bool testedForEmpty(const Body& b, const Text& s) {
+  const auto first = [&](const ir::Node* n) {
+    n = stripCasts(n);
+    if (!n)
+      return false;
+    if (n->kind == K::Unary && n->opSpelling == "*" && !n->kids.empty())
+      return keyOf(n->kids[0]) == s.key;
+    if (n->kind == K::ArraySubscript && n->kids.size() == 2)
+      return keyOf(n->kids[0]) == s.key && literalOf(n->kids[1]) == 0;
+    return calleeOf(n) == "strlen" && argumentOf(*n, 0) && keyOf(argumentOf(*n, 0)) == s.key;
+  };
+  return std::any_of(b.conditions.begin(), b.conditions.end(), [&](const Condition& c) {
+    return flow::any(*c.expr, [&](const ir::Node& k) {
+      if (k.kind == K::Unary && k.opSpelling == "!" && !k.kids.empty())
+        return first(k.kids[0]);
+      if (k.kind != K::Binary || k.kids.size() != 2 ||
+          (k.opSpelling != "==" && k.opSpelling != "!="))
+        return false;
+      for (int i = 0; i < 2; ++i) {
+        if (first(k.kids[i]) && literalOf(k.kids[1 - i]) == 0)
+          return true;
+      }
+      return false;
+    });
+  });
+}
+
 /// Where the string comes from, or nothing when something may have put
 /// characters into it.
 std::optional<Origin> originOf(const Body& b, const Text& s, const ir::Node& use) {
@@ -513,7 +547,9 @@ std::optional<Origin> originOf(const Body& b, const Text& s, const ir::Node& use
       if (init && init->kind == K::StringLiteral && n->type && n->type->arraySize &&
           init->stringValue.size() > 2)
         return std::nullopt;
-      if (init && n->type && n->type->isPointer) {
+      if (init && n->type && (n->type->isPointer || n->type->arraySize) && isEmptyLiteral(init)) {
+        out = {3, "empty here"};
+      } else if (init && n->type && n->type->isPointer) {
         const std::string name = calleeOf(init);
         if (name == "getenv" || name == "secure_getenv")
           out = {3, "the value of an environment variable"};
@@ -528,7 +564,9 @@ std::optional<Origin> originOf(const Body& b, const Text& s, const ir::Node& use
         continue;
       if (keyOf(target) == s.key) {
         const std::string name = calleeOf(n->kids[1]);
-        if (name == "getenv" || name == "secure_getenv")
+        if (isEmptyLiteral(n->kids[1]))
+          out = {3, "empty here"};
+        else if (name == "getenv" || name == "secure_getenv")
           out = {3, "the value of an environment variable"};
         else
           out = {};
@@ -554,6 +592,8 @@ std::optional<Origin> originOf(const Body& b, const Text& s, const ir::Node& use
         return std::nullopt; // it may write the string
     }
   }
+  if (!out.integrity && testedForEmpty(b, s))
+    out = {2, "a string the function elsewhere finds may be empty"};
   if (!out.integrity)
     return std::nullopt;
   return out;
