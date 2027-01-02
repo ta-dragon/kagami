@@ -806,6 +806,9 @@ bool Engine::assume(State& st, const std::string& op, const Value& a, const Valu
     return *known == wanted;
   if (!assumeBase(st, base, x, y, wanted))
     return false;
+  if (base == CmpOp::Eq && !wanted && y.kind == Value::Kind::Int && y.bits == 0 &&
+      !notTerminator(st, x))
+    return false;
   taintChecked(st, base, x, y, wanted);
   return true;
 }
@@ -823,10 +826,39 @@ bool Engine::assumeTruth(State& st, const Value& v, bool truth) {
       return false;
     return truth ? setNonNull(st, v) : setNull(st, v);
   }
-  if (!(truth ? setNonNull(st, v) : setNull(st, v)))
+  if (!(truth ? setNonNull(st, v) : setNull(st, v)) || (truth && !notTerminator(st, v)))
     return false;
   taintChecked(st, CmpOp::Eq, v, zeroFor(v), !truth);
   return true;
+}
+
+/// A character that is not NUL does not stand where a NUL was written at the
+/// start of its object: after `s[0] = 0`, `*(s + n - 1) != 0` means n != 1.
+bool Engine::notTerminator(State& st, const Value& c) {
+  if (!c.isSym() || st.strings.empty())
+    return true;
+  const auto type = u_.sym(c.id).type;
+  if (!type || type->width != 8)
+    return true;
+  const auto through = readThrough_.find(c.id);
+  if (through == readThrough_.end())
+    return true;
+  const auto m = memoryAt(query(st), Value::sym(through->second), 1);
+  if (!m || !m->object || !m->at ||
+      (!m->at->isConstant() && m->at->scale != 1 && m->at->scale != -1))
+    return true;
+  const StringFact* f = st.strings.find(m->object);
+  if (!f || f->width != 1 || !f->end || *f->end != 0 || f->limit)
+    return true;
+  if (m->at->isConstant())
+    return m->at->add != 0;
+  // scale * sym + add != 0
+  const Value unknown = Value::sym(m->at->sym);
+  const long long only = -m->at->add * m->at->scale;
+  const auto now = knownRange(st, unknown);
+  if (now && now->lo == only && now->hi == only)
+    return false;
+  return exclude(st, unknown, only);
 }
 
 // ---------------------------------------------------------------------------
@@ -888,6 +920,8 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   if (u_.get(p.region).weak) {
     const Value v = fresh(p.name, p.type);
     taintRead(st, p.region, v, p.type);
+    if (p.through)
+      readThrough_[v.id] = p.through;
     return v;
   }
   // A literal ends in NUL: `""[0]` ends the loop that stands on it.

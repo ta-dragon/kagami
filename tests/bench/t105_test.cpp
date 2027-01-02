@@ -85,3 +85,17 @@ KAGAMI_REVIEW_CASES(
          DECLS
          "void f(int n){ if (n < 1) n = 1; if (n - 1 <= 0) { char *s = malloc(n);\n"
          "  if (!s) return; s[n - 1] = 'x'; int i = 0; while (s[i]) i++; use(i); free(s); } }"});
+
+#define SCAN                                                                                       \
+  "extern int get(void); extern void use(int);\n"                                                  \
+  "static int back(const char *s){ while (*s != '\\0') s--; return *s; }\n"
+
+KAGAMI_REVIEW_CASES(
+    T105Terminator,
+    // A character that is not NUL is not the one where the NUL was written.
+    Case{"backward_to_the_terminator", "c", "BACKWARD_BUFFER_OVERFLOW", false,
+         SCAN "void f(void){ int n = get(); if (n < 1) n = 1; char *s = __builtin_alloca(n);\n"
+              "  s[0] = '\\0'; use(back(s + n - 1)); }"},
+    Case{"backward_without_a_terminator", "c", "BACKWARD_BUFFER_OVERFLOW", true,
+         SCAN "void f(void){ int n = get(); if (n < 1) n = 1; char *s = __builtin_alloca(n);\n"
+              "  s[0] = 'x'; use(back(s + n - 1)); }"});

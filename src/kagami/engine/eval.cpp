@@ -601,6 +601,8 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
         declRefs(n, p.refs);
         if (nullness(o.state, o.value) != Nullness::Null)
           p.region = targetOf(o.value);
+        if (o.value.isSym() && isCharacter(p.type))
+          p.through = o.value.id;
         out.push_back({std::move(o.state), std::move(p)});
       }
       return out;
