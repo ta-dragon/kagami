@@ -77,7 +77,7 @@ for step in "${steps[@]}"; do
     bench)
       inc=$bench/sysroot/usr/include
       score castle "$bench/castle" "--arg=-isystem" "--arg=$inc" "--arg=-isystem" "--arg=$inc/x86_64-linux-gnu"
-      score juliet "$bench/juliet" --sample "${SAMPLE:-4000}" ;;
+      score juliet "$bench/juliet" --batch 8 --sample "${SAMPLE:-4000}" ;;
     real) # number of reports per checker on real code
       for p in cJSON zlib; do
         [ -d "$bench/real/$p" ] || { echo "no $bench/real/$p"; continue; }

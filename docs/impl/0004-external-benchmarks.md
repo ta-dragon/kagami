@@ -114,6 +114,32 @@ A sample of T-93's reports on SecVulEval tune code was mostly right (overlapping
 `strcpy`, `%d` for a `long`, `sscanf` results dropped). Ignored
 `pthread_mutex_lock` results made up a large part of it and are no longer reported.
 
+## All suites after the second round (T-101 to T-105, 2027-01-03, commit `ca7d036`)
+
+Against T-98. Same cases and sizes.
+
+| suite | tune recall | tune clean hit | holdout recall | holdout clean hit |
+|---|---|---|---|---|
+| CASTLE C250 | 65.6% (42/64), same | 0/43, same | 55.8% (48/86), same | 2/57, same |
+| Juliet, 12,000 cases | 87.1% (5088/5843), same | 92 -> 76/5843 | 83.4% (5137/6157), same | 157 -> 126/6157 |
+| SecVulEval | 9 -> 21/387 (5.4%) | 13 -> 15/387 | **7 -> 7/418** (1.7%) | 5 -> 6/418 |
+| LLM4Security | 2/18, same | 0 -> 1/18 | 1/11, same | 0/11, same |
+| SV-COMP 2026, 2,000 cases per half | 62 -> 61/604 | 81 -> 64/1396 | 108 -> 107/533 | 102 -> 91/1467 |
+| SATE6 Wireshark | 10/42, same | 0/42, same | 1/33, same | 0/33, same |
+| SATE6 SQLite | 1/13, same | no fixed tree | 3/17, same | no fixed tree |
+
+- **The gain on real vulnerabilities did not generalise.** Twelve more finds on the
+  half the rules were written from, none on the other. T-101 to T-104 each started
+  from a few missed cases, and their rules describe those cases. They are kept,
+  because they add few wrong reports, but the tune value of SecVulEval is no longer
+  an estimate of anything.
+- The fewer wrong reports of T-105 did carry over to the holdout halves.
+
+Consequence for the next round (T-106): split the tune half again by project. Rules
+are written from one part and count only if they also find cases in the other.
+Causes are counted by what the engine did in the function (not reached, step limit,
+size unknown, value unknown), not by reading a few cases.
+
 ## All suites after the first round (T-98, 2027-01-02, commit `a3863ba`)
 
 Same sizes as the baseline. Juliet uses the new case list (T-100), in which cases
