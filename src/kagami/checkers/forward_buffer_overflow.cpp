@@ -4,6 +4,7 @@
 
 #include "checkers/buffer_access.h"
 #include "checkers/checked_bytes.h"
+#include "checkers/data_bounds.h"
 #include "checkers/index_checks.h"
 #include "ir/ir_dump.h" // collectFunctions
 
@@ -51,6 +52,7 @@ ForwardBufferOverflowChecker::analyzeTranslationUnit(const ir::TranslationUnit& 
   }
   const std::vector<ir::Node*> functions = ir::collectFunctions(tu);
   const ReadSizes helpers = readSizes(functions);
+  const std::map<int, engine::IndexFact> indexes = engine::indexFacts(tu, functions);
   for (const ir::Node* fn : functions) {
     if (!fn || fn->isSystemHeader)
       continue;
@@ -88,6 +90,21 @@ ForwardBufferOverflowChecker::analyzeTranslationUnit(const ir::TranslationUnit& 
       analysis::DefectEvent e;
       e.kind = "flow";
       e.symbol = s.pointer;
+      e.loc = d.location;
+      d.events.push_back(std::move(e));
+      result.defects.push_back(std::move(d));
+    }
+    for (const OpenIndex& open : openIndexes(tu, *fn, indexes)) {
+      analysis::Defect d = defect(open.write ? 787 : 125);
+      d.taxonomy.cwe.push_back(129);
+      d.integrity = 2;
+      const ir::SourceLocation& at = open.subscript->loc;
+      d.location = {at.file, static_cast<int>(at.line), static_cast<int>(at.col)};
+      d.function = fn->name;
+      d.notes.push_back(open.detail);
+      analysis::DefectEvent e;
+      e.kind = "sink";
+      e.symbol = open.index;
       e.loc = d.location;
       d.events.push_back(std::move(e));
       result.defects.push_back(std::move(d));

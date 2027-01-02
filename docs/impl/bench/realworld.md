@@ -634,6 +634,53 @@ from a member of a record read as a whole (radare2 `r_bin_ne_get_relocs`);
 pointer forms (`e = s + strlen(s) - 1; *e`); a length from the caller;
 `n - k` for `k` above 1.
 
+### Fixed arrays indexed up to a member (T-103)
+
+A pass over the syntax tree (`data_bounds.cpp`, facts from `members.cpp`), so it
+also reaches functions the path engine stops in. It reports a subscript of a
+fixed array whose index is a member or global, or a counter running up to one,
+when the function does not limit it and the file gives one of two reasons:
+
+1. another loop bounded by the same member also stops at the array's size
+   (`i < colors && i < 4`), and no `if` or loop here limits the member;
+2. the member is set from a read that can give more than the array holds (a
+   buffer byte, `get_bits(gb, n)`, `read_u16`, `&m` handed to a reader) and
+   nothing in the file tests it.
+
+Integrity 2, CWE-129 with 787 or 125, one report per function and member.
+
+SecVulEval tune, before and after: fixes found 9 → 10 of 387 (LibRaw
+`identify_process_dng_fields`, CVE-2020-24870), fixed versions with a report
+13 → 14, no report lost, 7397 → 7417 reports. CASTLE, cJSON (1) and zlib (128):
+unchanged. Juliet (4,000) was unchanged too, but measured before a last small
+cleanup (a loop guard is searched through the whole condition) and not again.
+Not measured: SV-COMP and the holdout half of SecVulEval. All new reports (5,
+fewer than 20) were judged:
+
+| project, function | report | verdict and reason |
+|---|---|---|
+| LibRaw `identify_process_dng_fields` | `cc[i]`, `i < colors` | right: the fix of the CVE adds `i < 4` |
+| gpac `gf_hevc_read_sps_bs_internal` | `rep_formats[rep_format_idx]`, 16 | right: 8 bits read, never tested |
+| gpac `hevc_parse_vps_extension` | 4 elements, `num_output_layer_sets` | right: an exp-golomb number added in |
+| gpac `gf_odf_get_text_config` | `compatible_formats[20]` | right: count of 8 bits |
+| radare2 `r_bin_dwarf_dump_attr_value` | `dwarf_langs[data]`, 36 | right: a number of the file, unchecked |
+
+Five reports are too few to say how precise the rules are. What was tried on
+the tune half and left out, because it did not pay off:
+
+| evidence | reports (unique) | why left out |
+|---|---:|---|
+| the member is tested against the size somewhere in the file | about 100 | found nothing; the count is tested where it grows |
+| read in this function and used without a test | 16 to 38 | mostly wrong: tests in macros, IDs validated by the reader, values that fit |
+| a member counter that grows and is never tested | 1 | wrong (bounded by its loop); no find |
+| a member with no evidence at all | 108 | as expected, no evidence |
+| the whole array's size given to a write that starts inside it | 0 | no find; the radare2 file with it does not parse |
+
+Not done: FreeRDP `update_prepare_order_info` (the value is the caller's
+choice), htmldoc `pspdf_prepare_outpages` (a heap array and its global count),
+tables indexed by a parameter, indices computed from a member
+(`n - 1`, `col + i`), and evidence from other files.
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and

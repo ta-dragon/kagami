@@ -15,6 +15,20 @@ namespace kagami::engine {
 
 class LinkIndex;
 
+/// What the unit says of a member or variable that an array of fixed size may
+/// be indexed up to (T-103).
+struct IndexFact {
+  long long read = -1; ///< largest value a read may set it to; -1: none seen
+  unsigned readAt = 0; ///< line of that read
+  bool tested = false; ///< compared with something that may bound it
+  /// `i < n && i < K`: the sizes `K` loops bounded by it stop at, and where.
+  std::map<long long, unsigned> clamped;
+};
+
+/// By declId of the member or variable (locals included).
+std::map<int, IndexFact> indexFacts(const ir::TranslationUnit& tu,
+                                    const std::vector<ir::Node*>& functions);
+
 /// What `functions` write of records: member names, and "*record" where a
 /// whole record is filled with bytes from elsewhere.
 std::set<std::string> memberWrites(const std::vector<ir::Node*>& functions);
