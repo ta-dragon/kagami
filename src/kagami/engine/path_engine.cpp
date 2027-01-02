@@ -307,6 +307,7 @@ bool Engine::step() {
   if (frame_->depth > 0) { // callees have a budget of their own
     if (inlineSteps_ >= frame_->stepLimit) {
       frame_->outOfSteps = true;
+      frame_->failedBySteps = frame_->failedBySteps || !frame_->failed;
       truncate();
       return false;
     }
@@ -329,7 +330,7 @@ void Engine::explore(Frame& f, std::vector<State> initial) {
   f.plain.assign(f.cfg->blocks.size(), 0);
   for (State& st : initial)
     f.work[{f.shape->order[0], f.sequence++}] = {0, std::move(st)};
-  while (!f.work.empty() && !stopped_ && !(f.depth > 0 && f.failed)) {
+  while (!f.work.empty() && !stopped_ && !f.outOfSteps) {
     auto node = f.work.extract(f.work.begin());
     processBlock(f, node.mapped().first, std::move(node.mapped().second));
   }
@@ -379,8 +380,6 @@ void Engine::processBlock(Frame& f, unsigned block, State state) {
     }
   }
   for (State& st : states) {
-    if (f.depth > 0 && f.failed)
-      return;
     leaveBlock(f, block, std::move(st));
   }
 }

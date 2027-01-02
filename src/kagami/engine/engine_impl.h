@@ -112,6 +112,8 @@ struct Frame {
   bool failed = false;                ///< a limit cut this call short
   bool readsInput = false;            ///< it has looked at characters from outside
   bool outOfSteps = false;            ///< the limit was stepLimit
+  size_t failedAt = 0;                ///< Engine::inlineSteps_ when it first failed
+  bool failedBySteps = false;         ///< the first limit it met was stepLimit
   std::vector<std::unordered_set<std::string>> visited;
   std::vector<size_t> plain; ///< per block: states outside a loop run through
   std::map<std::pair<int, std::uint64_t>, std::pair<unsigned, State>> work;
@@ -185,12 +187,17 @@ class Engine {
   /// Leaks of objects nothing refers to any more, on a path that traps.
   void lostObjects(const State& st, const ir::Node* at);
   bool step();
-  /// A limit cut the current activation short.
+  /// A limit cut the current activation short. A call is still explored as
+  /// far as the limits go, for what is found on the way (T-110); only its
+  /// result is not used.
   void truncate() {
-    if (frame_ && frame_->depth > 0)
-      frame_->failed = true;
-    else
+    if (!frame_ || frame_->depth <= 0) {
       truncated_ = true;
+      return;
+    }
+    if (!frame_->failed)
+      frame_->failedAt = inlineSteps_;
+    frame_->failed = true;
   }
 
   // --- calls (call.cpp) -----------------------------------------------------
