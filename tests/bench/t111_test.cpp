@@ -4,7 +4,7 @@
 #include "review/support.h"
 
 #define LIB                                                                                        \
-  "typedef unsigned long size_t;\n"                                                                \
+  "typedef __SIZE_TYPE__ size_t;\n"                                                                \
   "void* memcpy(void*, const void*, size_t); void* memset(void*, int, size_t);\n"                  \
   "int memcmp(const void*, const void*, size_t); size_t strlen(const char*);\n"                    \
   "char* strcpy(char*, const char*); char* strncpy(char*, const char*, size_t);\n"                 \
@@ -28,7 +28,7 @@
   "struct C { struct O* ops; int n; }; void log_it(void);\n"                                       \
   "void shut(struct C* c){ if (c->ops->close) c->ops->close(c); }\n"
 #define POOL                                                                                       \
-  "typedef unsigned long size_t;\n"                                                                \
+  "typedef __SIZE_TYPE__ size_t;\n"                                                                \
   "void* gf_malloc(size_t); void* gf_realloc(void*, size_t); char* gf_strdup(const char*);\n"      \
   "void gf_free(void*); int seek(int); void add(void*); void* memset(void*, int, size_t);\n"       \
   "struct font { int n; int m; };\n"

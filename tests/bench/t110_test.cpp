@@ -5,7 +5,7 @@
 #include "review/support.h"
 
 #define HEAD                                                                                       \
-  "typedef unsigned long size_t; extern void* malloc(size_t); extern void* realloc(void*, "        \
+  "typedef __SIZE_TYPE__ size_t; extern void* malloc(size_t); extern void* realloc(void*, "        \
   "size_t);\nextern void free(void*); extern void use(int); extern void usep(void*); extern int "  \
   "next(int);\n"
 // Each test doubles the states of the callee: far more than it may keep.
