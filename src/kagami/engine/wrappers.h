@@ -16,6 +16,10 @@
 
 namespace kagami::engine {
 
+/// The member whose element is accessed: `s->buf[i]`, `*(s->buf + i)`,
+/// `*s->next++`; -1 when it is none.
+int memberOfElement(const ir::Node* access);
+
 /// Facts about the functions of one unit, each computed once.
 class WrapperFacts {
  public:
@@ -45,6 +49,10 @@ class WrapperFacts {
   /// tests first, and `fn` does not: there it may well be null.
   bool optionalCallback(const ir::Node& fn, int field);
 
+  /// The unit writes single elements of the buffer in this member
+  /// (`s->queue[i] = c`).
+  bool fillsBuffer(int field);
+
  private:
   bool mostCallersTest(int declId);
   void countCallers();
@@ -65,6 +73,7 @@ class WrapperFacts {
     std::set<int> defined;                                 ///< functions with a body
     std::map<int, std::set<const ir::Node*>> tests, calls; ///< by field: functions
     std::map<int, std::set<const ir::Node*>> callers;      ///< by callee declId: functions
+    std::set<int> filled;                                  ///< fields: `x->f[i] = ..`
   };
   const Uses& uses();
   std::optional<Uses> uses_;

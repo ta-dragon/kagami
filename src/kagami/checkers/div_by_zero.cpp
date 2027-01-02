@@ -14,12 +14,24 @@ DivByZeroChecker::DivByZeroChecker()
 
 namespace {
 
+/// `1 << level`, `128 << shift`: a constant moved up is not zero, unless the
+/// shift itself is already undefined.
+bool shiftedConstant(const engine::Context& context, const engine::Value& v, int depth = 0) {
+  if (v.kind == engine::Value::Kind::Int)
+    return depth > 0 && v.bits != 0;
+  if (!v.isSym() || depth > 4)
+    return false;
+  const auto& info = context.universe().sym(v.id);
+  const bool through = info.op == "<<" || info.op.rfind("cast", 0) == 0;
+  return through && !info.args.empty() && shiftedConstant(context, info.args[0], depth + 1);
+}
+
 /// A divisor from outside that no condition keeps away from zero, or the
 /// literal 0.0.
 bool fromInput(engine::Context& context, const engine::DivideEvent& event,
                const analysis::Defect& base) {
   const engine::Value& d = event.divisor;
-  if (context.incomplete())
+  if (context.incomplete() || shiftedConstant(context, d))
     return false;
   const auto taint = context.taintOf(d);
   bool zero = false;

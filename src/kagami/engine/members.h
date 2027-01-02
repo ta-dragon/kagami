@@ -15,6 +15,10 @@ namespace kagami::engine {
 
 class LinkIndex;
 
+/// The bits of one value the name of a reading function says it reads
+/// (`read_u16`, `rb32`); 0 when it says none (taint.cpp).
+int readerWidth(const std::string& name);
+
 /// What the unit says of a member or variable that an array of fixed size may
 /// be indexed up to (T-103).
 struct IndexFact {

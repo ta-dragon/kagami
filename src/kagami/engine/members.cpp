@@ -212,21 +212,34 @@ bool reads(const std::string& name) {
 
 constexpr long long kAny = 1LL << 31;
 
+/// `get_bits(gb, 3)`, `read_int_log(bs, 4, "n")`: the most so many bits hold;
+/// -1 when the call does not say.
+long long countedBits(const ir::Node& call) {
+  const std::string name = lowered(calleeOf(call));
+  if (name.find("bit") == std::string::npos && name.find("read_int") == std::string::npos &&
+      name.find("read_log") == std::string::npos)
+    return -1;
+  for (size_t i = call.kids.size(); i-- > 1;) {
+    if (const auto n = constant(call.kids[i]); n && *n > 0 && *n <= 32)
+      return *n < 31 ? (1LL << *n) - 1 : kAny;
+  }
+  return -1;
+}
+
 /// What the result of a reading call is at most: `get_bits(gb, 3)`,
 /// `read_u16(s)`. A plain `read`, `fread` or `recv` answers how much it read,
 /// which the request bounds.
 long long mostRead(const ir::Node& call) {
   const std::string name = lowered(calleeOf(call));
-  if (!reads(name))
-    return -1;
+  if (!reads(name)) {
+    // `rb32(s)`, `rl16(p)`: the order of the bytes and how many.
+    const int width = readerWidth(calleeOf(call));
+    return width < 16 ? -1 : width < 31 ? (1LL << width) - 1 : kAny;
+  }
   const bool counted =
       name.find("bit") != std::string::npos || name.find("read_int") != std::string::npos;
-  if (counted) {
-    for (size_t i = call.kids.size(); i-- > 1;) {
-      if (const auto n = constant(call.kids[i]); n && *n > 0 && *n <= 32)
-        return *n < 31 ? (1LL << *n) - 1 : kAny;
-    }
-  }
+  if (const long long most = countedBits(call); most >= 0)
+    return most;
   const bool value =
       counted || name.find_first_of("123468") != std::string::npos ||
       name.find("byte") != std::string::npos || name.find("ntoh") != std::string::npos ||
@@ -245,22 +258,38 @@ bool byteType(const ir::Type* t) { return t && t->bitWidth == 8 && !t->isSigned;
 
 using Assigned = std::map<int, std::vector<const ir::Node*>>;
 
+/// Functions of the unit whose result, or what they store through a pointer
+/// parameter, is a number read from outside: by name, the largest it may be.
+struct Readers {
+  std::map<std::string, long long> results;
+  std::set<std::string> stores;
+};
+
 /// The largest value `n` may have when it holds what was read from outside
 /// with no test since (`tested`); -1 when it is not such a value.
 long long reachOf(const ir::Node* n, const Assigned& locals, const std::set<int>& tested,
-                  int depth = 0) {
+                  const Readers& readers, int depth = 0) {
   if (!n || depth > 5)
     return -1;
   if ((n->kind == K::ParenExpr || n->kind == K::Unexposed) && n->kids.size() == 1)
-    return reachOf(n->kids.front(), locals, tested, depth);
+    return reachOf(n->kids.front(), locals, tested, readers, depth);
   if (n->kind == K::Cast && !n->kids.empty()) {
-    const long long inner = reachOf(n->kids.back(), locals, tested, depth);
+    const long long inner = reachOf(n->kids.back(), locals, tested, readers, depth);
     return byteType(n->type) ? std::min<long long>(inner, 255) : inner;
   }
-  const auto of = [&](const ir::Node* k) { return reachOf(k, locals, tested, depth + 1); };
+  const auto of = [&](const ir::Node* k) { return reachOf(k, locals, tested, readers, depth + 1); };
   switch (n->kind) {
-  case K::Call:
-    return mostRead(*n);
+  case K::Call: {
+    const auto own = readers.results.find(calleeOf(*n));
+    if (own == readers.results.end())
+      return mostRead(*n);
+    // A reader of so many bits is told how many where it is called.
+    for (size_t i = n->kids.size(); i-- > 1;) {
+      if (const auto bits = constant(n->kids[i]); bits && *bits > 0 && *bits < 31)
+        return std::min(own->second, (1LL << *bits) - 1);
+    }
+    return own->second;
+  }
   case K::ArraySubscript: {
     // `p[3]`, a byte of a buffer. `perm[i]` is rather a table.
     if (n->kids.size() != 2 || !byteType(n->type) || !constant(n->kids[1]))
@@ -440,9 +469,54 @@ std::set<int> testedIn(const ir::TranslationUnit& tu, const ir::Node& function) 
 
 } // namespace
 
+namespace {
+
+/// What the bodies say: `return p[0] << 8 | p[1];`, `*out = read_u16(s);`.
+/// Values of more than a byte only; a byte is an index often enough.
+Readers readersOf(const ir::TranslationUnit& tu, const std::vector<ir::Node*>& functions) {
+  Readers out;
+  // A reader of readers needs a second look.
+  for (int level = 0; level < 3; ++level) {
+    const size_t before = out.results.size() + out.stores.size();
+    for (const ir::Node* fn : functions) {
+      if (!fn || fn->isSystemHeader)
+        continue;
+      std::set<int> parameters;
+      for (const ir::Node* k : fn->kids) {
+        if (k && k->kind == K::ParmVar)
+          parameters.insert(k->declId);
+      }
+      const Assigned locals = assignments(*fn);
+      const std::set<int> tested = testedIn(tu, *fn);
+      each(*fn, [&](const ir::Node& n) {
+        if (n.kind == K::Return && n.kids.size() == 1 && n.kids.front()) {
+          const long long most = reachOf(n.kids.front(), locals, tested, out);
+          if (most > 255 && !(n.kids.front()->type && n.kids.front()->type->isPointer))
+            out.results[fn->name] = std::max(out.results[fn->name], most);
+        }
+        if (n.kind == K::Binary && n.opSpelling == "=" && n.kids.size() == 2) {
+          const ir::Node* to = bare(n.kids[0]);
+          if (to && to->kind == K::Unary && to->opSpelling == "*" && !to->kids.empty()) {
+            const ir::Node* base = bare(to->kids.front());
+            if (base && base->kind == K::DeclRef && parameters.count(base->declId) &&
+                reachOf(n.kids[1], locals, tested, out) > 255)
+              out.stores.insert(fn->name);
+          }
+        }
+      });
+    }
+    if (out.results.size() + out.stores.size() == before)
+      break;
+  }
+  return out;
+}
+
+} // namespace
+
 std::map<int, IndexFact> indexFacts(const ir::TranslationUnit& tu,
                                     const std::vector<ir::Node*>& functions) {
   std::map<int, IndexFact> out;
+  const Readers readers = readersOf(tu, functions);
   for (const ir::Node* fn : functions) {
     if (!fn || fn->isSystemHeader)
       continue;
@@ -479,7 +553,8 @@ std::map<int, IndexFact> indexFacts(const ir::TranslationUnit& tu,
       }
       if (n.kind == K::Call) {
         const std::string name = lowered(calleeOf(n));
-        if (!reads(name) && name.find("memcpy") == std::string::npos)
+        if (!reads(name) && name.find("memcpy") == std::string::npos &&
+            !readers.stores.count(calleeOf(n)))
           return;
         for (size_t i = 1; i < n.kids.size(); ++i) {
           const ir::Node* a = bare(n.kids[i]);
@@ -494,7 +569,7 @@ std::map<int, IndexFact> indexFacts(const ir::TranslationUnit& tu,
       if (n.kind != K::Binary || n.opSpelling != "=" || n.kids.size() != 2 || !to ||
           (to->kind != K::MemberRef && to->kind != K::DeclRef))
         return;
-      set(to->declId, reachOf(n.kids[1], locals, tested), n.loc.line);
+      set(to->declId, reachOf(n.kids[1], locals, tested, readers), n.loc.line);
     });
   }
   return out;

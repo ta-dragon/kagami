@@ -130,6 +130,10 @@ Reach reach(const engine::Context& context, const Value& v, int depth) {
         from = Reach{0, std::max(-*a.lo, *a.hi)};
     }
   }
+  // A number put together from bytes of input: its limits are known, those of
+  // its parts are not.
+  if (from && !from->lo && !from->hi && known && context.taintOf(v))
+    from = Reach{known->lo, known->hi};
   // A test made inside a callee limits what arrives, as any other does.
   const std::optional<IntRange> tested = context.testedRange(v);
   Reach out;
@@ -137,6 +141,8 @@ Reach reach(const engine::Context& context, const Value& v, int depth) {
     out = *from;
   } else if (const auto taint = context.taintOf(v); taint && info.type) {
     IntRange r = midend::typeRange(*info.type);
+    if (taint->bits && taint->bits < 63)
+      r = midend::meetRange(r, IntRange{true, 0, (1LL << taint->bits) - 1});
     if (taint->has(Taint::kByte))
       r = midend::meetRange(r, IntRange{true, -1, 255});
     if (!taint->external() && taint->has(Taint::kRandom))
@@ -258,6 +264,9 @@ std::string sourceName(const Taint& taint) {
     return "outside the program";
   if (n->kind == ir::Node::Kind::ParmVar)
     return n->name;
+  if (n->kind == ir::Node::Kind::ArraySubscript || n->kind == ir::Node::Kind::Unary ||
+      n->kind == ir::Node::Kind::Cast || n->kind == ir::Node::Kind::DeclRef)
+    return "the bytes of a buffer";
   if (n->kind == ir::Node::Kind::Call && !n->kids.empty()) {
     // The name is that of the reference; wrappers around it have other ones.
     const ir::Node* callee = n->kids.front();

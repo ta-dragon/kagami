@@ -110,6 +110,7 @@ Juliet: a sample of 4,000 cases, not the 12,000 of the baseline.
 | + T-102 | 65.6% / 55.8% | 0/43, 2/57 | 86.7% / 81.8% | 1.3% / 2.3% | 4.7% (18/387) | 3.6% (14/387) |
 | + T-103, T-104 | 65.6% / 55.8% | 0/43, 2/57 | 86.7% / 81.8% | 1.3% / 2.3% | 5.4% (21/387) | 3.9% (15/387) |
 | + T-108, T-109, T-110, T-111 (see below) | 65.6% / 55.8% | 0/43, 1/57 | 86.7% / 82.0% | 1.3% / 2.3% | 7.2% (28/387) | 4.9% (19/387) |
+| + T-107 | 65.6% / 55.8% | 0/43, 1/57 | 86.7% / 82.0% | 1.3% / 2.3% | 7.8% (30/387) | 5.2% (20/387) |
 
 A sample of T-93's reports on SecVulEval tune code was mostly right (overlapping
 `strcpy`, `%d` for a `long`, `sscanf` results dropped). Ignored
@@ -182,12 +183,17 @@ was only counted.
 |---|---|---|---|---|
 | after T-106 | 13/208 | 8/179 | 13 / 2 | 7447 |
 | + T-108, T-109, T-110, T-111 | 19/208 | 9/179 | 16 / 3 | 7758 |
+| + T-107 | 21/208 | 9/179 | 17 / 3 | 7975 |
 
 Most of the gain is in "make", so it is mostly not general. Taken out at the
 merges, each without a find: `s[strlen(s) - 1]` of a string tested elsewhere (it
 reported correct code) and leaks of blocks from allocators known by name only
 (four of ten wrong). Fixed at the merges: stale values of `a[id].n`, and a
-callback reported although the caller of the function tests it.
+callback reported although the caller of the function tests it. T-107 took bytes
+the program had put into its own buffer for input, and `*(unsigned char *)&word`
+for the whole number (two false reports on zlib).
+
+The share of wrong reports in "make" rose from 53.3% to 61.0% with T-107.
 
 ## All suites after the first round (T-98, 2027-01-02, commit `a3863ba`)
 

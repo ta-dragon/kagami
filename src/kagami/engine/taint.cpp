@@ -3,8 +3,14 @@
 // say about it. The checkers decide what tainted data must not reach.
 
 #include "engine/engine_impl.h"
+#include "engine/external_models.h"
+#include "engine/members.h"
 #include "engine/models.h"
+#include "engine/wrappers.h"
 
+#include <algorithm>
+#include <cctype>
+#include <regex>
 #include <string_view>
 
 namespace kagami::engine {
@@ -351,6 +357,59 @@ const Names kKeeps{"strlen",
                    "gethostbyname",
                    "getaddrinfo"};
 
+// ---------------------------------------------------------------------------
+// Readers without a body
+// ---------------------------------------------------------------------------
+
+// What a function does whose body is not there is told by its declaration and
+// by the words its name is made of, as C code commonly writes them:
+// `read_u16(s)`, `rb32(s)`, `get_bits(g, 3)`, `stream_read(s, buf, n)`.
+
+struct ReaderName {
+  bool reads = false;   ///< "read" or "recv"
+  int width = 0;        ///< bits of one value (0: the name says none)
+  bool plain = false;   ///< the value is unsigned
+  bool counted = false; ///< an argument says how many bits
+};
+
+ReaderName readerName(const std::string& name) {
+  std::string low(name.size(), ' ');
+  std::transform(name.begin(), name.end(), low.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  for (const char* other :
+       {"thread", "spread", "ready", "already", "readonly", "readable", "atomic", "write", "set"}) {
+    if (low.find(other) != std::string::npos)
+      return {};
+  }
+  ReaderName out;
+  out.reads = low.find("read") != std::string::npos || low.find("recv") != std::string::npos;
+  // `read_u16`, `get_be32`, `rl16`, `ReadUInt32`: a verb or an order of bytes,
+  // then the width.
+  static const std::regex value(
+      "(?:(?:read|get|load|fetch|peek)_?(?:unaligned_?)?(u|s|i|uint|int)?_?(?:be|le|b|l)?|"
+      "(?:^|_)r(?:b|l|be|le)?|(?:^|_)(?:be|le))_?(8|16|24|32|64)(?:_?(?:be|le))?(?:_t)?(?![0-9a-z]"
+      ")");
+  static const std::regex bytes("(?:read|get)_?(?:u|s)?_?byte(?![a-z0-9])");
+  static const std::regex bits("(?:read|get)_?(?:s|u)?bits|read_?u?int(?![a-z0-9])");
+  static const std::regex golomb("(?:ue|se|te)_golomb|golomb_(?:ue|se)");
+  std::smatch m;
+  if (std::regex_search(low, m, value)) {
+    out.width = std::stoi(m[2].str());
+    out.plain = m[1].str() != "s" && m[1].str() != "i" && m[1].str() != "int";
+  } else if (std::regex_search(low, bytes)) {
+    out.width = 8;
+    out.plain = true;
+  } else if (std::regex_search(low, bits)) {
+    out.width = 32;
+    out.counted = true;
+    out.plain = low.find("sbits") == std::string::npos;
+  } else if (std::regex_search(low, golomb)) {
+    out.width = 32;
+    out.plain = false;
+  }
+  return out;
+}
+
 bool isCharacterType(const ir::Type* t) {
   if (!t)
     return false;
@@ -449,6 +508,8 @@ bool isLineEnd(long long c) { return c == 0 || c == '\n' || c == '\r'; }
 
 } // namespace
 
+int readerWidth(const std::string& name) { return readerName(name).width; }
+
 bool isClassTable(const ir::Node* n) {
   n = strip(n);
   if (!n || n->kind != K::Unary || n->kids.empty())
@@ -497,6 +558,9 @@ std::optional<Taint> Engine::valueTaint(const State& st, const Value& v, int dep
     if (const auto t = valueTaint(st, a, depth + 1))
       out = out ? mergeTaint(*out, *t) : *t;
   }
+  // `x + 5` and `1 << x` are not as narrow as `x`.
+  if (out && info.op.rfind("cast", 0) != 0)
+    out->bits = 0;
   return out;
 }
 
@@ -743,6 +807,174 @@ std::vector<std::pair<std::vector<RegionId>, Taint>> Engine::memberTaint(const S
 }
 
 // ---------------------------------------------------------------------------
+// Numbers put together from the bytes of a buffer
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// Under parentheses and conversions, the one written included.
+const ir::Node* underCasts(const ir::Node* n) {
+  n = strip(n);
+  while (n && n->kind == K::Cast && !n->kids.empty())
+    n = strip(n->kids.back());
+  return n;
+}
+
+bool byteElement(const ir::Type* t) {
+  return t && t->pointee &&
+         (t->pointee->sizeBytes == 1 || t->pointee->canonicalKind == ir::Type::Kind::Void);
+}
+
+/// `*(const uint32_t*)(p + 4)` with `p` a pointer to bytes.
+bool wideThroughCast(const ir::Node* at) {
+  const ir::Node* n = strip(at);
+  if (!n || n->kids.empty() ||
+      !((n->kind == K::Unary && n->opSpelling == "*") || n->kind == K::ArraySubscript))
+    return false;
+  n = strip(n->kids.front());
+  if (!n || n->kind != K::Cast || n->kids.empty() || byteElement(n->type))
+    return false;
+  for (n = strip(n->kids.back()); n; n = strip(n->kids.back())) {
+    if (byteElement(n->type))
+      return true;
+    if (n->kind != K::Cast || n->kids.empty())
+      return false;
+  }
+  return false;
+}
+
+} // namespace
+
+void Engine::noteParsed(State& st, const Value& v, RegionId region, const ir::Type* type,
+                        const ir::Node* at) {
+  if (!v.isSym() || !at || !region)
+    return;
+  // Memory the function was given, or a buffer of its own which holds input.
+  if (u_.rootKind(region) != RegionKind::Pointee) {
+    const Taint* filled = regionTaint(st, region);
+    if (!filled || !filled->external())
+      return;
+  }
+  const auto t = midend::intTypeOf(type);
+  if (!t || t->isBool)
+    return;
+  // What the unit puts into a buffer byte by byte is its own data.
+  if (WrapperFacts* facts = wrapperFacts(); facts && facts->fillsBuffer(memberOfElement(at)))
+    return;
+  if (t->width == 8) {
+    parsed_.emplace(v.id, at);
+    return;
+  }
+  if (t->width >= 16 && !st.taint.values.find(v.id) && wideThroughCast(at)) {
+    Taint taint;
+    taint.source = at;
+    taint.flags = Taint::kExternal | Taint::kGuessed;
+    st.taint.values[v.id] = taint;
+    assembled_[v.id] = {static_cast<int>(t->width), at};
+  }
+}
+
+const ir::Node* Engine::numberFromBytes(const ir::Node* call, const std::vector<Value>& args,
+                                        int dst, int src) {
+  if (args.size() < 3 || static_cast<size_t>(dst) + 1 >= call->kids.size() ||
+      static_cast<size_t>(src) + 1 >= call->kids.size())
+    return nullptr;
+  const ir::Node* to = underCasts(call->kids[dst + 1]);
+  if (!to || to->kind != K::Unary || to->opSpelling != "&" || to->kids.empty())
+    return nullptr;
+  const ir::Node* number = strip(to->kids.front());
+  const auto type = midend::intTypeOf(number ? number->type : nullptr);
+  const Value& length = args.back();
+  if (!type || type->width < 16 || length.kind != Value::Kind::Int ||
+      length.bits * 8 != static_cast<long long>(type->width))
+    return nullptr;
+  const ir::Node* from = underCasts(call->kids[src + 1]);
+  if (!from || !(byteElement(from->type) || (from->type && from->type->elementType &&
+                                             from->type->elementType->sizeBytes == 1)))
+    return nullptr;
+  const RegionId r = targetOf(args[src]);
+  return r && u_.rootKind(r) == RegionKind::Pointee ? from : nullptr;
+}
+
+void Engine::taintAssembled(State& st, const std::string& op, const Value& a, const Value& b,
+                            const Value& out) {
+  const bool shift = op == "<<", times = op == "*", join = op == "|" || op == "+";
+  if (!out.isSym() || !(shift || times || join) || (parsed_.empty() && assembled_.empty()))
+    return;
+  /// How many bits of the buffer `v` holds (0: none), and where they are from.
+  const auto part = [&](Value v) -> Assembly {
+    bool unsignedByte = false;
+    for (int depth = 0; v.isSym() && depth < 4; ++depth) {
+      if (const auto it = assembled_.find(v.id); it != assembled_.end())
+        return it->second;
+      const SymInfo& info = u_.sym(v.id);
+      if (const auto it = parsed_.find(v.id); it != parsed_.end()) {
+        // A signed byte shifted up keeps its sign: not a plain number.
+        if (unsignedByte || (info.type && !info.type->isSigned))
+          return {8, it->second};
+        return {};
+      }
+      if (info.op.rfind("cast", 0) == 0 && info.args.size() == 1) {
+        unsignedByte = unsignedByte || info.op == "cast8u";
+        v = info.args[0];
+      } else if (info.op == "&" && info.args.size() == 2 && info.args[1].kind == Value::Kind::Int &&
+                 info.args[1].bits == 0xFF) {
+        unsignedByte = true;
+        v = info.args[0];
+      } else {
+        break;
+      }
+    }
+    return {};
+  };
+  const Assembly x = part(a), y = part(b);
+  Assembly made;
+  if (shift || times) {
+    const Value& factor = shift || x.bits ? b : a;
+    const Assembly& bytes = shift || x.bits ? x : y;
+    if (!bytes.bits || factor.kind != Value::Kind::Int)
+      return;
+    int up = 0;
+    if (shift)
+      up = factor.bits > 0 && factor.bits % 8 == 0 && factor.bits < 64
+               ? static_cast<int>(factor.bits)
+               : 0;
+    else
+      up = factor.bits == 0x100       ? 8
+           : factor.bits == 0x10000   ? 16
+           : factor.bits == 0x1000000 ? 24
+                                      : 0;
+    if (!up)
+      return;
+    made = {bytes.bits + up, bytes.at};
+  } else {
+    // Both sides are bytes of the buffer and one has been moved up: `a + b`
+    // of two bytes is a sum, not a number written in two bytes, and `n + 3`
+    // is what arithmetic makes of one, with the checks it was given.
+    const Assembly& wide = x.bits >= y.bits ? x : y;
+    if (wide.bits <= 8 || !x.bits || !y.bits)
+      return;
+    made = {wide.bits + (op == "+" && x.bits == y.bits), wide.at};
+  }
+  made.bits = std::min(made.bits, 64);
+  assembled_[out.id] = made;
+  Taint taint;
+  taint.source = made.at;
+  taint.flags = Taint::kExternal | Taint::kGuessed;
+  const auto type = u_.sym(out.id).type;
+  if (type && made.bits < static_cast<int>(type->width) && made.bits < 63)
+    taint.bits = static_cast<std::uint8_t>(made.bits);
+  if (!st.taint.values.find(out.id))
+    st.taint.values[out.id] = taint;
+  if (taint.bits) {
+    const midend::IntRange r{true, 0, (1LL << made.bits) - 1};
+    std::optional<midend::IntRange>& have = st.facts[out.id].range;
+    if (!have || have->lo < r.lo || have->hi > r.hi)
+      have = r;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Conditions
 // ---------------------------------------------------------------------------
 
@@ -763,6 +995,12 @@ void Engine::markValue(State& st, const Value& v, std::uint16_t flags, int depth
     return;
   }
   const SymInfo info = u_.sym(v.id);
+  // `if (t + off > end)`: a test of where a pointer got to limits how far.
+  if (info.pointer && (info.op == "+" || info.op == "-") && info.args.size() == 2) {
+    markValue(st, info.args[1], flags, depth + 1);
+    markValue(st, info.args[0], flags, depth + 1);
+    return;
+  }
   if (!info.interned)
     return;
   const std::string& op = info.op;
@@ -1126,7 +1364,8 @@ void Engine::taintChecked(State& st, CmpOp op, const Value& a, const Value& b, b
     // both factors. Otherwise a limit that is unchecked input limits nothing.
     if (const Value factor = divisorOfConstant(other); factor.isSym()) {
       markValue(st, factor, flags, 0);
-    } else if (const auto limit = valueTaint(st, other); limit && limit->external()) {
+    } else if (const auto limit = valueTaint(st, other);
+               limit && limit->external() && !limit->has(Taint::kGuessed)) {
       const std::uint16_t sides = static_cast<std::uint16_t>(Taint::kLow | Taint::kHigh);
       flags &= static_cast<std::uint16_t>(~sides | (limit->flags & sides));
     }
@@ -1369,6 +1608,13 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
   if (const auto copy = copyOf(name);
       copy && static_cast<size_t>(std::max(copy->dst, copy->src)) < args.size() &&
       isPointerValue(args[copy->dst])) {
+    // `memcpy(&n, p + 4, sizeof n)`: a number read out of given bytes.
+    if (const auto at = numberFromBytes(call, args, copy->dst, copy->src)) {
+      Taint t = entering(Taint::kExternal | Taint::kGuessed);
+      t.source = at;
+      step(TaintStep::Op::Set, args[copy->dst], t).toDecls = declsOf(copy->dst);
+      return plan;
+    }
     if (!anything)
       return plan;
     std::optional<Taint> in = textOfArg(copy->src);
@@ -1474,6 +1720,9 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
     return plan;
   }
 
+  if (readerBefore(plan, call, callee, name, args))
+    return plan;
+
   // --- unknown code ----------------------------------------------------------
   if (!anything || findModel(name) || findTransfer(name) || kKeeps.count(name))
     return plan;
@@ -1492,6 +1741,109 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
       step(TaintStep::Op::Clear, args[i], {});
   }
   return plan;
+}
+
+bool Engine::readerBefore(TaintPlan& plan, const ir::Node* call, const ir::Node* callee,
+                          const std::string& name, const std::vector<Value>& args) {
+  const ir::Type* type = callee->type;
+  if (!type || type->kind != ir::Type::Kind::Function || args.empty() ||
+      args.size() > type->paramTypes.size() || findModel(name) || findTransfer(name) ||
+      kKeeps.count(name) || bodyOf(callee->declId, name))
+    return false;
+  const ReaderName reader = readerName(name);
+  if (!reader.reads && !reader.width)
+    return false;
+  if (findExternalModel(name, options_.models))
+    return false;
+
+  /// What a parameter points to: null when it is no pointer.
+  const auto pointee = [&](size_t i) -> const ir::Type* {
+    const ir::Type* p = type->paramTypes[i];
+    return p && p->canonicalKind == ir::Type::Kind::Pointer ? p->pointee : nullptr;
+  };
+  const auto constant = [&](size_t i) {
+    const ir::Type* p = type->paramTypes[i];
+    const std::string& s = p->spelling;
+    const size_t mark = s.find_last_of('*');
+    return mark != std::string::npos && s.rfind("const ", 0) == 0 && s.find('*') == mark;
+  };
+  const auto bytes = [](const ir::Type* t) {
+    if (!t)
+      return false;
+    if (t->canonicalKind == ir::Type::Kind::Void)
+      return true;
+    const auto i = midend::intTypeOf(t);
+    return i && i->width == 8 && !i->isBool;
+  };
+  const auto integer = [&](size_t i) -> bool {
+    return midend::intTypeOf(type->paramTypes[i]).has_value();
+  };
+  const auto result = midend::intTypeOf(type->returnType);
+  const bool status =
+      type->returnType && (result || type->returnType->canonicalKind == ir::Type::Kind::Void);
+  Taint t;
+  t.source = call;
+  t.flags = Taint::kExternal | Taint::kGuessed;
+  bool found = false;
+
+  // The value: `read_u16(stream)`, `get_bits(gb, 3)`, `load_le32(p)`.
+  if (reader.width && result && !result->isBool && args.size() <= 3 && pointee(0) &&
+      !midend::intTypeOf(type->returnType).value().isBool &&
+      (bytes(pointee(0)) ||
+       (pointee(0)->canonicalKind == ir::Type::Kind::Record && !constant(0)))) {
+    bool numbers = true;
+    for (size_t i = 1; i < args.size(); ++i)
+      numbers = numbers && integer(i);
+    int width = reader.width;
+    if (numbers && reader.counted) {
+      for (size_t i = args.size(); i-- > 1;) {
+        if (args[i].kind == Value::Kind::Int && args[i].bits > 0 && args[i].bits <= 32) {
+          width = static_cast<int>(args[i].bits);
+          break;
+        }
+      }
+    }
+    // The result must be able to hold what the name says is read.
+    if (numbers && static_cast<int>(result->width) >= std::min(width, 32)) {
+      if ((reader.plain || reader.counted) && width < static_cast<int>(result->width) && width < 63)
+        t.bits = static_cast<std::uint8_t>(width);
+      plan.steps.push_back({TaintStep::Op::Result, Value{}, t, {}, {}});
+      return true;
+    }
+  }
+  if (!status)
+    return false;
+
+  // Through a pointer: `get_u32(stream, &n)`, `stream_read(s, buf, len)`.
+  for (size_t i = 0; i < args.size(); ++i) {
+    const ir::Type* to = pointee(i);
+    if (!to || constant(i) || !isPointerValue(args[i]) || args.size() < 2)
+      continue;
+    const auto number = midend::intTypeOf(to);
+    const bool value = reader.width >= 16 && number && number->width >= 16 &&
+                       static_cast<int>(number->width) == reader.width;
+    bool buffer = false;
+    if (reader.reads && bytes(to) && args.size() >= 3) {
+      for (size_t j = i + 1; j < args.size() && !buffer; ++j)
+        buffer = integer(j);
+    }
+    if (!value && !buffer)
+      continue;
+    Taint in = t;
+    if (buffer) {
+      for (size_t j = i + 1; j < args.size(); ++j) {
+        if (integer(j) && args[j].kind == Value::Kind::Int && args[j].bits > 0 &&
+            args[j].bits < (1LL << 30)) {
+          in.maxLength = static_cast<std::uint32_t>(args[j].bits);
+          break;
+        }
+      }
+    }
+    plan.steps.push_back({TaintStep::Op::Set, args[i], in, {}, {}});
+    declRefs(i + 1 < call->kids.size() ? call->kids[i + 1] : nullptr, plan.steps.back().toDecls);
+    found = true;
+  }
+  return found;
 }
 
 void Engine::taintAfter(State& st, const TaintPlan& plan, const Value& result) {

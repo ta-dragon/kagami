@@ -396,6 +396,32 @@ void WrapperFacts::countCallers() {
   }
 }
 
+int memberOfElement(const ir::Node* access) {
+  const ir::Node* n = bare(access);
+  if (!n || n->kids.empty() ||
+      !(n->kind == K::ArraySubscript || (n->kind == K::Unary && n->opSpelling == "*")))
+    return -1;
+  n = n->kids.front();
+  for (int depth = 0; n && depth < 8; ++depth) {
+    n = bare(n);
+    if (!n)
+      return -1;
+    if (n->kind == K::MemberRef)
+      return n->declId;
+    if (n->kids.empty())
+      return -1;
+    const bool sum = n->kind == K::Binary && (n->opSpelling == "+" || n->opSpelling == "-");
+    const bool step = n->kind == K::Unary && (n->opSpelling == "++" || n->opSpelling == "--");
+    if (n->kind == K::Cast)
+      n = n->kids.back();
+    else if (sum || step)
+      n = n->kids.front();
+    else
+      return -1;
+  }
+  return -1;
+}
+
 const WrapperFacts::Uses& WrapperFacts::uses() {
   if (uses_)
     return *uses_;
@@ -464,6 +490,8 @@ const WrapperFacts::Uses& WrapperFacts::uses() {
         } else if (n.opSpelling == "=") {
           const ir::Node* to = bare(n.kids[0]);
           const ir::Node* from = bare(n.kids[1]);
+          if (const int field = memberOfElement(to); field >= 0)
+            u.filled.insert(field);
           if (to && from && from->kind == K::Call)
             holds[exprText(to)].push_back(from);
           else if (to)
@@ -485,6 +513,8 @@ const WrapperFacts::Uses& WrapperFacts::uses() {
   }
   return u;
 }
+
+bool WrapperFacts::fillsBuffer(int field) { return field >= 0 && uses().filled.count(field) != 0; }
 
 std::set<int> WrapperFacts::nullableByUse() {
   const Uses& u = uses();

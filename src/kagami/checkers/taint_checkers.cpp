@@ -646,6 +646,50 @@ void UntrustedCopyChecker::onIndex(engine::Context& context, const engine::Index
   context.report(std::move(report));
 }
 
+/// `*(t + o)`, `q += o; *q`, `memcpy(d, t + o, n)`: an offset from outside
+/// moved a pointer which is then used.
+void UntrustedCopyChecker::onDeref(engine::Context& context, const engine::DerefEvent& event) {
+  if (context.incomplete() || !event.node)
+    return;
+  Value pointer = event.pointer;
+  for (int depth = 0; pointer.isSym() && depth < 4; ++depth) {
+    const engine::SymInfo& info = context.universe().sym(pointer.id);
+    if (!info.pointer || info.op != "+" || info.args.size() != 2 || info.step <= 0)
+      return;
+    const Value base = info.args[0], offset = info.args[1];
+    const long long step = info.step;
+    // Where input that is only guessed moves a pointer says too little: the
+    // tests of it are too often not seen.
+    const auto taint = externalValue(context, offset);
+    if (!taint || taint->has(Taint::kByte | Taint::kCharacter | Taint::kGuessed)) {
+      pointer = base;
+      continue;
+    }
+    const auto capacity = room(context, base, step, false);
+    const Reach r = reachOf(context, offset);
+    const bool over =
+        !taint->has(Taint::kHigh) && r.hi && (capacity ? *r.hi >= *capacity : *r.hi > kSmall);
+    const bool under =
+        !taint->has(Taint::kLow) && r.lo && *r.lo < 0 && (capacity || taint->has(Taint::kHigh));
+    if (!over && !under)
+      return;
+    engine::Context::Report report;
+    report.defect = defect(129, "ARR30-C");
+    report.defect.taxonomy.cwe.push_back(over ? 787 : 124);
+    report.sink = event.node;
+    report.cause = event.node;
+    report.eventKind = "sink";
+    report.symbol = event.name;
+    report.value = r.str();
+    report.decls = event.decls;
+    describeSource(report, *taint,
+                   "moves the pointer '" + event.name + "' without " +
+                       (over ? "an upper" : "a lower") + " bound check");
+    context.report(std::move(report));
+    return;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Allocation and work
 // ---------------------------------------------------------------------------
@@ -678,7 +722,8 @@ std::optional<Taint> unlimited(const engine::Context& context, const Value& v) {
 void allocation(engine::Context& context, analysis::Defect d, const ir::Node* node,
                 const ir::Node* expr, const Value& size) {
   const auto taint = unlimited(context, size);
-  if (!taint || context.incomplete())
+  // A size read from something like input is how formats are decoded.
+  if (!taint || taint->has(Taint::kGuessed) || context.incomplete())
     return;
   const bool product = multiplied(context, size);
   d.taxonomy.cwe = {789, product ? 680 : 770};
@@ -832,7 +877,9 @@ void UnboundedWorkChecker::onOperator(engine::Context& context,
   if (!below && n->opSpelling != ">" && n->opSpelling != ">=")
     return;
   const auto taint = unlimited(context, below ? event.rhs : event.lhs);
-  if (!taint || endsByItself(*event.loop, *n))
+  // How often a loop runs is little to say of a number that only looks like
+  // input; what the loop does with it has checks of its own.
+  if (!taint || taint->has(Taint::kGuessed) || endsByItself(*event.loop, *n))
     return;
   const ir::Node* bound = n->kids[below ? 1 : 0];
   engine::Context::Report r;

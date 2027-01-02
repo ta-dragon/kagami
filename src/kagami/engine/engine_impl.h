@@ -398,6 +398,18 @@ class Engine {
   bool isByteOfWider(const Value& v, const ir::Type* type) const;
   void noteOptional(const Place& p, const Value& v, const ir::Node& at);
   Value byteOf(State& st, const Value& whole, const Place& p);
+  bool fitsByte(const State& st, const Value& v, const Place& p, const ir::Node* at) const;
+  // --- input put together from bytes (taint.cpp) ---------------------------
+  /// `v` was just read at `at` from `region`.
+  void noteParsed(State& st, const Value& v, RegionId region, const ir::Type* type,
+                  const ir::Node* at);
+  /// The bytes a call copies into one number are bytes of a buffer the function
+  /// was given: where they are named, else null.
+  const ir::Node* numberFromBytes(const ir::Node* call, const std::vector<Value>& args, int dst,
+                                  int src);
+  /// `out` is `a op b`: a wider number made of the bytes of a buffer is input.
+  void taintAssembled(State& st, const std::string& op, const Value& a, const Value& b,
+                      const Value& out);
   void store(State& st, const Place& p, Value v);
   void escape(State& st, const Value& v);
   void escapeRegion(State& st, RegionId region);
@@ -461,6 +473,9 @@ class Engine {
   /// `self`: the object of a member function call, when known.
   TaintPlan taintBefore(const State& st, const ir::Node* call, const ir::Node* callee,
                         const std::string& name, const std::vector<Value>& args, RegionId self);
+  /// A function without a body which reads: what its call brings in.
+  bool readerBefore(TaintPlan& plan, const ir::Node* call, const ir::Node* callee,
+                    const std::string& name, const std::vector<Value>& args);
   void taintAfter(State& st, const TaintPlan& plan, const Value& result);
   /// A library's question about text from outside ("is it listed", "does it
   /// hold a slash"): the answer is a value of its own, and what a condition
@@ -587,6 +602,14 @@ class Engine {
   std::unordered_map<SymId, int> inputs_;
   /// Characters of unknown position that were read: symbol → the pointer's.
   std::unordered_map<SymId, SymId> readThrough_;
+  /// Bytes read from memory the function was given: symbol → where.
+  std::unordered_map<SymId, const ir::Node*> parsed_;
+  /// Numbers put together from such bytes: how wide, and where.
+  struct Assembly {
+    int bits = 0;
+    const ir::Node* at = nullptr;
+  };
+  std::unordered_map<SymId, Assembly> assembled_;
   std::vector<const ir::Node*> explored_; ///< functions whose parents_ may be needed
   size_t parented_ = 0;                   ///< of explored_
 

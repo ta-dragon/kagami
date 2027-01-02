@@ -228,9 +228,16 @@ Value Engine::convert(State& st, Value v, const ir::Type* type) {
                                              (t->isSigned ? "s" : "u") + (t->isBool ? "b" : ""),
                                          {v}, *t));
   // `int id = read_u32();` is negative for half of what can be read.
+  // So is one read from input, however it got here.
   if (t->isSigned && !from->isSigned && from->width == t->width && t->width >= 16 &&
-      !from->isBool && fromCall(v, 0))
-    st.facts[out.id].wraps = true;
+      !from->isBool) {
+    const auto input = st.taint.values.empty() ? std::nullopt : valueTaint(st, v);
+    // Unless the reader said how few bits it returns: those all stay positive.
+    const Taint* own = st.taint.values.empty() ? nullptr : st.taint.values.find(v.id);
+    const bool narrow = own && own->bits && own->bits < t->width;
+    if (!narrow && (fromCall(v, 0) || (input && input->external() && !input->has(Taint::kHigh))))
+      st.facts[out.id].wraps = true;
+  }
   return out;
 }
 
@@ -373,6 +380,7 @@ Value Engine::arithmetic(State& st, const std::string& op, const Value& a, const
         f->assumed = true;
     }
   }
+  taintAssembled(st, op, a, b, out);
   return out;
 }
 
@@ -924,6 +932,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
                         !isPointerType(p.type) && options_.members->counts(element.key);
     const Value v = counts ? countAt(st, p.region, p.name, p.refs, p.type) : fresh(p.name, p.type);
     taintRead(st, p.region, v, p.type);
+    noteParsed(st, v, p.region, p.type, at);
     if (p.through)
       readThrough_[v.id] = p.through;
     if (options_.members && isPointerType(p.type))
@@ -940,7 +949,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   }
   if (const Value* v = st.store.find(p.region)) {
     if (v->kind != Value::Kind::Uninit)
-      return isByteOfWider(*v, p.type) ? byteOf(st, *v, p) : *v;
+      return isByteOfWider(*v, p.type) && !fitsByte(st, *v, p, at) ? byteOf(st, *v, p) : *v;
   } else if (!unwritten(st, p.region)) {
     const Value v = fresh(p.name, p.type);
     st.store[p.region] = v;
@@ -949,6 +958,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
     if (frame_->depth > 0 && !(root.kind == RegionKind::Local && frame_->own->count(root.key)))
       inputs_[v.id] = frame_->depth;
     taintRead(st, p.region, v, p.type);
+    noteParsed(st, v, p.region, p.type, at);
     if (options_.members && isPointerType(p.type))
       sizeMember(st, p, v);
     if (at && isPointerType(p.type))
@@ -1001,6 +1011,18 @@ bool Engine::isByteOfWider(const Value& v, const ir::Type* type) const {
   const auto read = midend::intTypeOf(type);
   const auto held = read && read->width == 8 && !read->isBool ? intTypeOfValue(v) : std::nullopt;
   return held && held->width > 8;
+}
+
+/// A member or variable declared as a byte which was given a number known to
+/// fit: it holds that number, not a part of it.
+bool Engine::fitsByte(const State& st, const Value& v, const Place& p, const ir::Node* at) const {
+  // Named itself: `*(unsigned char*)&word` is one byte of a wider number.
+  const ir::Node* n = strip(at);
+  if (!n || (n->kind != ir::Node::Kind::DeclRef && n->kind != ir::Node::Kind::MemberRef))
+    return false;
+  const auto r = range(st, v);
+  const auto t = midend::intTypeOf(p.type);
+  return r && t && midend::fitsType(*r, *t);
 }
 
 /// One of its bytes: a number of its own, from the same place.

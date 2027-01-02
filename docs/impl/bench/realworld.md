@@ -813,6 +813,29 @@ already followed. An unchecked `scanf` is already reported where it is.
 Known gap: an allocation stored in a member is forgotten at the next call to
 unknown code, so `vp3_decode_frame` (the analysed case) stays silent.
 
+### Readers of the program and offsets from input (T-107)
+
+Input used to arrive only through a fixed list of library readers: the same
+program with `fread` was reported and with its own reader was silent.
+
+- **Readers without a body** are told by declaration and name: a verb or a
+  byte order with a width (`read_u16(s)`, `rb32(s)`, `get_bits(g, 3)`), a
+  value returned through a pointer, and `read`/`recv` with a byte buffer and
+  a count. A width narrower than the result type stays with the value.
+- **Numbers put together from bytes** of a buffer the function was given (or
+  one holding input): `p[0] << 8 | p[1]`, `*(uint32_t *)(p + 4)`,
+  `memcpy(&n, p, 4)`.
+- Input of these two kinds is *guessed*: it does not feed the overflow,
+  truncation, loop-bound, allocation-size or moved-pointer reports, and a
+  guessed limit still limits.
+- **Offsets** from a known source are followed through `t + o`, `q += o`,
+  `&t[o]` and a copy's source; a test of the moved pointer limits the offset.
+- An unsigned number from input is negative once signed, however it arrived;
+  the program's own readers feed the member facts of T-103.
+- Tried and left out: an input length compared with nothing as the source
+  length of a copy (no report on the tuning cases), or beside a buffer in a
+  call of a function without a body (21 reports, no finds).
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and
