@@ -130,7 +130,6 @@ struct CallEvent {
   const ir::Node* node = nullptr;
   std::string name;
   std::vector<Value> args;
-  bool defined = false; ///< the function has a body that is known
 };
 
 /// Arguments of a scanf-family call that take a text of any length ("%s").

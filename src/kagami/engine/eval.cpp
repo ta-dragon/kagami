@@ -1450,7 +1450,7 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   const FunctionModel* model = modelOf(call, callee, args, target);
   const bool stops = (model && model->noReturn) || (callee && callee->isNoReturn);
   if (!stops && isFunctionName(callee) && !name.empty())
-    emit(st, &Hooks::onCall, CallEvent{call, name, args, target != nullptr});
+    emit(st, &Hooks::onCall, CallEvent{call, name, args});
 
   // A function of the program says itself what happens to taint: its body is
   // followed. What is in a system header keeps what is known of its name too.

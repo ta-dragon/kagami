@@ -758,14 +758,15 @@ program with `fread` was reported and with its own reader was silent.
   one holding input): `p[0] << 8 | p[1]`, `*(uint32_t *)(p + 4)`,
   `memcpy(&n, p, 4)`.
 - Input of these two kinds is *guessed*: it does not feed the overflow,
-  truncation or loop-bound reports, and a guessed limit still limits.
-- **Offsets** from outside are followed through `t + o`, `q += o`, `&t[o]` and
-  a copy's source; a test of the moved pointer limits the offset.
+  truncation, loop-bound, allocation-size or moved-pointer reports, and a
+  guessed limit still limits.
+- **Offsets** from a known source are followed through `t + o`, `q += o`,
+  `&t[o]` and a copy's source; a test of the moved pointer limits the offset.
 - An unsigned number from input is negative once signed, however it arrived;
   the program's own readers feed the member facts of T-103.
-- A length read from input and compared with nothing is reported where it is
-  the source length of a copy from a given buffer, or stands beside such a
-  buffer in a call of a function without a body.
+- Tried and left out: an input length compared with nothing as the source
+  length of a copy (no report on the tuning cases), or beside a buffer in a
+  call of a function without a body (21 reports, no finds).
 
 ## The subset
 

@@ -95,9 +95,9 @@ KAGAMI_REVIEW_CASES(
          DECLS "void f(const u8 *p, const u8 *end){\n"
                "  u32 o = p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24;\n"
                "  if (o >= end - p) return; use(*(p + o)); }"},
-    Case{"offset_never_compared", "c", TAINT, true,
-         DECLS "void f(const u8 *p){\n"
-               "  u32 o = p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; use(*(p + o)); }"});
+    Case{"offset_never_compared_of_known_input", "c", TAINT, true,
+         DECLS "void f(FILE *s, const u8 *p){ u32 o; if (fread(&o, 4, 1, s) != 1) return;\n"
+               "  use(*(p + o)); }"});
 
 KAGAMI_REVIEW_CASES(
     T107Widths,
@@ -145,26 +145,6 @@ KAGAMI_REVIEW_CASES(
                "void head(struct h *h, const u8 *p){ h->n = word(p); if (h->n > 64) h->n = 64; }\n"
                "void all(struct h *h){ for (u32 i = 0; i < h->n; i++) table[i] = 0; }"});
 
-#define COPY                                                                                       \
-  DECLS "extern void *malloc(size_t); extern void free(void *);\n"                                 \
-        "extern void send_out(void *c, const u8 *p, u32 n);\n"
-
-KAGAMI_REVIEW_CASES(
-    T107Lengths,
-    // A length read from input and compared with nothing, used on a buffer
-    // whose own length is not known.
-    Case{"source_of_a_copy_by_input", "c", TAINT, true,
-         COPY "void f(const u8 *p){ u32 n = p[1] << 8 | p[2]; u8 *b = malloc(n); if (!b) return;\n"
-              "  memcpy(b, p + 3, n); free(b); }"},
-    Case{"source_of_a_copy_checked", "c", TAINT, false,
-         COPY "void f(const u8 *p, u32 len){ u32 n = p[1] << 8 | p[2]; if (3 + n > len) return;\n"
-              "  u8 *b = malloc(n); if (!b) return; memcpy(b, p + 3, n); free(b); }"},
-    Case{"beside_a_buffer", "c", TAINT, true,
-         COPY "void f(void *c, const u8 *p){ u32 n = p[1] << 8 | p[2]; send_out(c, p + 3, n); }"},
-    Case{"beside_a_buffer_checked", "c", TAINT, false,
-         COPY "void f(void *c, const u8 *p, u32 len){ u32 n = p[1] << 8 | p[2];\n"
-              "  if (n > len) return; send_out(c, p + 3, n); }"});
-
 KAGAMI_REVIEW_CASES(
     T107Guessed,
     // What only looks like input is evidence of where a number goes, not of how
@@ -175,13 +155,13 @@ KAGAMI_REVIEW_CASES(
     Case{"loop_by_input", "c", "UNTRUSTED_LOOP_BOUND", true,
          DECLS "void f(FILE *s){ u32 n; if (fread(&n, 4, 1, s) != 1) return;\n"
                "  for (u32 i = 0; i < n; i++) use(i); }"},
-    Case{"offset_below_a_guessed_limit", "c", TAINT, false,
+    Case{"index_below_a_guessed_limit", "c", TAINT, false,
          DECLS "extern u32 read_u32(Stream *s);\n"
-               "void f(Stream *s, const u8 *base){ u32 size = read_u32(s), at = read_u32(s);\n"
-               "  if (at >= size) return; use(*(base + at)); }"},
-    Case{"offset_below_no_limit", "c", TAINT, true,
+               "void f(Stream *s){ u32 size = read_u32(s), at = read_u32(s);\n"
+               "  if (at >= size) return; table[at] = 0; }"},
+    Case{"index_below_no_limit", "c", TAINT, true,
          DECLS "extern u32 read_u32(Stream *s);\n"
-               "void f(Stream *s, const u8 *base){ u32 at = read_u32(s); use(*(base + at)); }"});
+               "void f(Stream *s){ u32 at = read_u32(s); table[at] = 0; }"});
 
 KAGAMI_REVIEW_CASES(T107Counted,
                     // The number of bits given to a reader of the program bounds the member.
