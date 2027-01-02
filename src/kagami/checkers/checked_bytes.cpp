@@ -51,8 +51,6 @@ struct Region {
   /// `checked` comes from the condition of a loop: one byte of it may well
   /// stand for the whole stride.
   bool looped = false;
-  /// A test asked for a number of bytes not known here.
-  bool varied = false;
   /// A read of bytes [earlyAt, early) made before any check of the buffer;
   /// negative: not looked for. Carried along, but no reason to go round again:
   /// that would use up the budget of a large function.
@@ -64,7 +62,7 @@ struct Region {
   std::string name{};
   bool operator==(const Region& o) const {
     return checked == o.checked && assumed == o.assumed && unknown == o.unknown && line == o.line &&
-           sized == o.sized && tested == o.tested && looped == o.looped && varied == o.varied;
+           sized == o.sized && tested == o.tested && looped == o.looped;
   }
 };
 
@@ -477,7 +475,7 @@ class Analysis {
       r.name = name;
     }
     if (!reporting_ || r.unknown || (r.sized && !r.tested) || r.checked < 1 ||
-        (r.checked < 2 && (r.looped || r.varied)) || end <= r.checked || end <= r.assumed)
+        (r.checked < 2 && r.looped) || end <= r.checked || end <= r.assumed)
       return;
     report(ShortCheck::Why::PastCheck, where->region, at.loc, r.line, name, r.checked, end);
   }
@@ -984,16 +982,6 @@ class Analysis {
     // `p + len <= end`: `len` counts the bytes from `p`.
     if (sizeFrom(st, s, need))
       return;
-    // `k > end - p`: a test for a number of bytes the function does not name.
-    // It leaves standing what constant tests say.
-    if (const auto p = s.lengths.empty() ? leftFrom(s) : std::nullopt) {
-      Region& r = st.regions[p->region];
-      r.varied = true;
-      // The number has a least value when a constant test gives one.
-      if (const auto least = leastOf(low))
-        r.assumed = std::max(r.assumed, p->off + *least);
-      return;
-    }
     // A length of an unknown buffer may be of any of them.
     if (s.pointers.empty() && s.ends == 0 && s.lengths.empty() && s.unpaired == 1 && !s.other) {
       for (const auto& [key, p] : st.pointers) {
@@ -1004,34 +992,6 @@ class Analysis {
       return;
     }
     unknown();
-  }
-
-  /// The position of `end - p` in the sum, when that is all of its pointers.
-  static std::optional<Ptr> leftFrom(const Sum& s) {
-    if (s.pointers.size() == 1 && s.pointers[0].second == -1 && s.ends == 1 &&
-        std::any_of(s.names.begin(), s.names.end(),
-                    [](const auto& n) { return n.second == 1 && namesEnd(n.first); }))
-      return s.pointers[0].first;
-    // An end that is a pointer of the function like any other.
-    if (s.pointers.size() == 2 && s.ends == 0 && s.names.size() == 2) {
-      for (int i = 0; i < 2; ++i) {
-        if (s.pointers[i].second == -1 && s.pointers[1 - i].second == 1 &&
-            namesEnd(s.names[1 - i].first) && !namesEnd(s.names[i].first))
-          return s.pointers[i].first;
-      }
-    }
-    return std::nullopt;
-  }
-
-  /// The largest constant the function compares the variable with.
-  std::optional<long long> leastOf(const ir::Node* n) const {
-    n = bare(n);
-    if (!n || (n->kind != K::DeclRef && n->kind != K::MemberRef) || n->declId < 0)
-      return std::nullopt;
-    const auto it = compared_.find(n->declId);
-    if (it == compared_.end())
-      return std::nullopt;
-    return it->second;
   }
 
   bool sizeFrom(State& st, const Sum& s, long long need) const {
@@ -1064,6 +1024,12 @@ class Analysis {
     return true;
   }
 
+  /// The count of bytes is not 0, so one is there.
+  void some(State& st, const Key& key, unsigned line) {
+    const Length len = st.lengths.at(key);
+    cover(st, len.region, len.delta, len.delta + 1, line);
+  }
+
   void refine(State& st, const ir::Node* cond, bool holds) {
     cond = bare(cond);
     if (!cond)
@@ -1080,6 +1046,12 @@ class Analysis {
         if (const auto p = pointerOf(st, cond->kids[i]))
           st.regions[p->region].unknown = true;
       }
+      return;
+    }
+    // `if (!len) return;`: there is a first byte.
+    if (const auto key = keyOf(cond); key && st.lengths.count(*key)) {
+      if (holds)
+        some(st, *key, cond->loc.line);
       return;
     }
     if (cond->kind != K::Binary || cond->kids.size() != 2)
@@ -1112,6 +1084,14 @@ class Analysis {
       guarding_ = guarding;
       return;
     }
+    // `len != 0`.
+    for (int i = 0; i < 2 && (op == "==" || op == "!="); ++i) {
+      const auto key = keyOf(cond->kids[i]);
+      if (key && st.lengths.count(*key) && constant(cond->kids[1 - i]) == 0) {
+        some(st, *key, line);
+        return;
+      }
+    }
     // `check(p) != 0`
     for (const ir::Node* side : {a, b}) {
       const ir::Node* c = bare(side);
@@ -1127,8 +1107,6 @@ class Analysis {
   const ir::Node& function_;
   const ReadSizes& helpers_;
   std::set<int> locals_; ///< parameters and local variables
-  /// Variable or member → the largest constant it is compared with.
-  std::map<int, long long> compared_;
   std::map<std::tuple<int, int, int>, int> regionIds_;
   int next_ = 1;
   bool reporting_ = false;
@@ -1181,7 +1159,6 @@ bool Analysis::join(State& into, const State& from, unsigned block) {
     r.sized = a.sized || b.sized;
     r.tested = a.tested && b.tested;
     r.looped = a.checked <= b.checked ? a.looped : b.looped;
-    r.varied = a.varied || b.varied;
     const Region& early = a.early ? a : b;
     r.early = early.early;
     r.earlyAt = early.earlyAt;
@@ -1260,18 +1237,6 @@ std::vector<ShortCheck> Analysis::run() {
   std::function<void(const ir::Node&)> declared = [&](const ir::Node& n) {
     if (n.kind == K::Var && n.declId >= 0 && !n.hasStaticStorage)
       locals_.insert(n.declId);
-    if (n.kind == K::Binary && n.kids.size() == 2 &&
-        (n.opSpelling == "<" || n.opSpelling == "<=" || n.opSpelling == ">" ||
-         n.opSpelling == ">=")) {
-      for (int i = 0; i < 2; ++i) {
-        const ir::Node* of = bare(n.kids[i]);
-        const auto k = constant(n.kids[1 - i]);
-        if (of && of->declId >= 0 && k && *k > 0 && *k < kMaxStep) {
-          long long& most = compared_[of->declId];
-          most = std::max(most, *k);
-        }
-      }
-    }
     for (const ir::Node* k : n.kids) {
       if (k)
         declared(*k);
@@ -1666,7 +1631,6 @@ Seen firstUse(const ir::Node* n, const Cursor& c, const ir::Node*& read) {
   if (const auto e = elementOf(*n); e && e->first.pointer == c.pointer) {
     if (e->first.index != c.index || e->second != 0)
       return Seen::Nothing;
-    // (what stands behind the cursor was passed by the loop)
     read = n;
     return Seen::Read;
   }
@@ -1815,6 +1779,230 @@ void readsAfterLoops(const ir::Node& n, std::vector<ShortCheck>& out) {
   }
 }
 
+// --- scans that only the content stops ---------------------------------------
+// `while (!*p) p++;` or `*p && isprint(*p)` over bytes whose end the function
+// knows: nothing keeps the cursor inside.
+
+enum class Goes {
+  No,     ///< not a scan of this kind
+  ToByte, ///< until a certain byte comes
+  ToZero, ///< until the terminator at the latest
+};
+
+bool isBytes(const ir::Node* n) {
+  return isPointer(n) && n->type->pointee &&
+         (n->type->pointee->canonicalKind == ir::Type::Kind::UChar ||
+          n->type->pointee->canonicalKind == ir::Type::Kind::SChar ||
+          n->type->pointee->canonicalKind == ir::Type::Kind::Char);
+}
+
+/// `*p`, `p[0]`: the byte at the cursor.
+int byteAt(const ir::Node* n) {
+  n = bare(n);
+  if (!n)
+    return -1;
+  const ir::Node* of = nullptr;
+  if (n->kind == K::Unary && n->opSpelling == "*" && !n->kids.empty()) {
+    of = bare(n->kids[0]);
+  } else if (n->kind == K::ArraySubscript && n->kids.size() == 2) {
+    const ir::Node* k = bare(n->kids[1]);
+    if (k && k->kind == K::IntegerLiteral && k->intValue == 0)
+      of = bare(n->kids[0]);
+  }
+  return of && of->kind == K::DeclRef && isBytes(of) ? of->declId : -1;
+}
+
+/// What a part of a loop condition lets the cursor pass.
+Goes passes(const ir::Node* part, int& pointer) {
+  part = bare(part);
+  if (!part)
+    return Goes::No;
+  if (const int p = byteAt(part); p >= 0) {
+    pointer = p;
+    return Goes::ToZero;
+  }
+  if (part->kind == K::Unary && part->opSpelling == "!" && !part->kids.empty()) {
+    const int p = byteAt(part->kids[0]);
+    if (p < 0)
+      return Goes::No;
+    pointer = p;
+    return Goes::ToByte;
+  }
+  if (part->kind != K::Binary || part->kids.size() != 2 ||
+      (part->opSpelling != "!=" && part->opSpelling != "=="))
+    return Goes::No;
+  for (int side = 0; side < 2; ++side) {
+    const int p = byteAt(part->kids[side]);
+    const ir::Node* value = bare(part->kids[1 - side]);
+    if (p < 0 || !value || !value->intValue)
+      continue;
+    pointer = p;
+    const bool zero = *value->intValue == 0;
+    if (part->opSpelling == "!=")
+      return zero ? Goes::ToZero : Goes::ToByte;
+    return zero ? Goes::ToByte : Goes::No;
+  }
+  return Goes::No;
+}
+
+/// Whether some comparison under `n` involves the variable.
+bool comparesWith(const ir::Node* n, int declId, bool pointerOnly) {
+  if (!n)
+    return false;
+  if (n->kind == K::Binary && n->kids.size() == 2 &&
+      (n->opSpelling == "<" || n->opSpelling == "<=" || n->opSpelling == ">" ||
+       n->opSpelling == ">=" || n->opSpelling == "==" || n->opSpelling == "!=")) {
+    for (int side = 0; side < 2; ++side) {
+      const ir::Node* mine = bare(n->kids[side]);
+      const ir::Node* other = bare(n->kids[1 - side]);
+      if (!mine || !mentions(mine, declId))
+        continue;
+      // `*p != x` compares what is there, not where the cursor is.
+      if (pointerOnly ? isPointer(mine) && isPointer(other) : !isPointer(mine))
+        return true;
+    }
+  }
+  return std::any_of(n->kids.begin(), n->kids.end(),
+                     [&](const ir::Node* k) { return comparesWith(k, declId, pointerOnly); });
+}
+
+/// The variables the cursor is set from: `cp = buf + off`.
+void sources(const ir::Node& n, int pointer, std::set<int>& out) {
+  const ir::Node* value = nullptr;
+  if (n.kind == K::Var && n.declId == pointer && !n.kids.empty())
+    value = n.kids.back();
+  if (n.kind == K::Binary && n.opSpelling == "=" && n.kids.size() == 2 &&
+      variableOf(n.kids[0]) == pointer)
+    value = n.kids[1];
+  // Only the same bytes: what is read out of `s->data` is not `s`.
+  while (value) {
+    value = bare(value);
+    if (!value)
+      break;
+    if (value->kind == K::DeclRef) {
+      if (isPointer(value))
+        out.insert(value->declId);
+    } else if (value->kind == K::Binary && value->kids.size() == 2 &&
+               (value->opSpelling == "+" || value->opSpelling == "-")) {
+      value = value->kids[isPointer(bare(value->kids[0])) ? 0 : 1];
+      continue;
+    } else if (value->kind == K::Unary && value->opSpelling == "&" && !value->kids.empty()) {
+      const ir::Node* of = bare(value->kids[0]);
+      if (of && of->kind == K::ArraySubscript && of->kids.size() == 2) {
+        value = of->kids[0];
+        continue;
+      }
+    }
+    break;
+  }
+  for (const ir::Node* k : n.kids)
+    if (k)
+      sources(*k, pointer, out);
+}
+
+/// The loop is left from inside: what leaves it may be the bound.
+bool leavesInside(const ir::Node* n) {
+  if (!n)
+    return false;
+  if (n->kind == K::Break || n->kind == K::Return || n->kind == K::Goto)
+    return true;
+  return std::any_of(n->kids.begin(), n->kids.end(), leavesInside);
+}
+
+void unboundedScans(const ir::Node& function, const ir::Node& n, std::vector<ShortCheck>& out) {
+  if (n.kind == K::While || n.kind == K::For) {
+    const ir::Node* condition = conditionOf(n);
+    std::vector<const ir::Node*> parts;
+    conjuncts(condition, parts);
+    int pointer = -1;
+    Goes goes = Goes::No;
+    const ir::Node* first = nullptr;
+    bool bounded = false;
+    for (const ir::Node* part : parts) {
+      int p = -1;
+      const Goes g = passes(part, p);
+      if (g != Goes::No) {
+        // Of two tests of one byte the one that stops earlier counts.
+        goes = goes == Goes::ToZero ? goes : g;
+        pointer = p;
+        first = first ? first : part;
+      }
+    }
+    // Every other part must be about the byte too: a count, an end or a flag
+    // may be what keeps the loop inside.
+    std::set<int> variables;
+    const std::function<void(const ir::Node&)> collect = [&](const ir::Node& k) {
+      if ((k.kind == K::Var || k.kind == K::ParmVar) && k.declId >= 0)
+        variables.insert(k.declId);
+      for (const ir::Node* kid : k.kids)
+        if (kid)
+          collect(*kid);
+    };
+    if (pointer >= 0)
+      collect(function);
+    for (const ir::Node* part : parts)
+      bounded = bounded || std::any_of(variables.begin(), variables.end(),
+                                       [&](int v) { return v != pointer && mentions(part, v); });
+    const bool advances = pointer >= 0 && steps(&n, pointer, "++");
+    if (first && advances && !bounded && !leavesInside(&n)) {
+      // What the cursor is set from, and that from: `cp = name`,
+      // `name = &buf[i]`.
+      std::set<int> from{pointer};
+      for (int step = 0; step < 3; ++step) {
+        const std::set<int> known = from;
+        for (const int v : known)
+          sources(function, v, from);
+      }
+      std::set<int> lengths;
+      bool given = false; // the bytes came in as a parameter
+      for (const ir::Node* k : function.kids) {
+        if (!k || k->kind != K::ParmVar || k->declId < 0)
+          continue;
+        given = given || (from.count(k->declId) && isBytes(k));
+        if (!isPointer(k) && namesByteCount(k->name))
+          lengths.insert(k->declId);
+      }
+      // The end is known: the cursor, or what it is set from, is compared
+      // with a pointer, or the length given with the buffer is tested.
+      const bool counted = given && std::any_of(lengths.begin(), lengths.end(), [&](int v) {
+                             return !mentions(&n, v) && comparesWith(&function, v, false);
+                           });
+      const bool ended = !comparesWith(&n, pointer, true) &&
+                         (counted || std::any_of(from.begin(), from.end(), [&](int v) {
+                            return comparesWith(&function, v, true);
+                          }));
+      const std::function<const ir::Node*(const ir::Node&)> use =
+          [&](const ir::Node& k) -> const ir::Node* {
+        if (k.kind == K::DeclRef && k.declId == pointer)
+          return &k;
+        for (const ir::Node* kid : k.kids)
+          if (kid)
+            if (const ir::Node* found = use(*kid))
+              return found;
+        return nullptr;
+      };
+      const ir::Node* read = use(*first);
+      // A string stops at its terminator, and walking one is how it is meant to
+      // be used. Only bytes that came in with a length need not have one, and a
+      // scan for nothing but the terminator says that there is one.
+      if (ended && read &&
+          (goes == Goes::ToByte || (counted && parts.size() > 1 &&
+                                    read->type->pointee->canonicalKind == ir::Type::Kind::UChar))) {
+        ShortCheck found;
+        found.why = ShortCheck::Why::UnboundedScan;
+        found.read = first->loc;
+        found.check = condition->loc;
+        found.pointer = read->name;
+        out.push_back(std::move(found));
+      }
+    }
+  }
+  for (const ir::Node* k : n.kids) {
+    if (k)
+      unboundedScans(function, *k, out);
+  }
+}
+
 } // namespace
 
 ReadSizes readSizes(const std::vector<ir::Node*>& functions) {
@@ -1830,6 +2018,7 @@ std::vector<ShortCheck> readsPastChecks(const ir::Node& function, const ReadSize
   std::vector<ShortCheck> out = Analysis(function, helpers).run();
   readsAfterLoops(function, out);
   boundsAfterReads(function, out);
+  unboundedScans(function, function, out);
   return out;
 }
 
