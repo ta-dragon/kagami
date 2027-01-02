@@ -267,9 +267,7 @@ long long reachOf(const ir::Node* n, const Assigned& locals, const std::set<int>
     const long long inner = reachOf(n->kids.back(), locals, tested, readers, depth);
     return byteType(n->type) ? std::min<long long>(inner, 255) : inner;
   }
-  const auto of = [&](const ir::Node* k) {
-    return reachOf(k, locals, tested, readers, depth + 1);
-  };
+  const auto of = [&](const ir::Node* k) { return reachOf(k, locals, tested, readers, depth + 1); };
   switch (n->kind) {
   case K::Call: {
     const auto own = readers.results.find(calleeOf(*n));

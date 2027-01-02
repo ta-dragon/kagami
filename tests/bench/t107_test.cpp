@@ -98,3 +98,69 @@ KAGAMI_REVIEW_CASES(
     Case{"offset_never_compared", "c", TAINT, true,
          DECLS "void f(const u8 *p){\n"
                "  u32 o = p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; use(*(p + o)); }"});
+
+KAGAMI_REVIEW_CASES(
+    T107Widths,
+    // The limits of a narrow reader's value stay with it in memory.
+    Case{"bits_kept_in_an_array", "c", TAINT, false,
+         DECLS "extern u32 get_bits(Stream *s, int n);\n"
+               "void f(Stream *s){ int at[3]; for (int i = 0; i < 3; i++) at[i] = get_bits(s, 3);\n"
+               "  for (int i = 0; i < 3; i++) table[at[i]] = 0; }"},
+    Case{"byte_member_checked", "c", TAINT, false,
+         DECLS "extern u32 get_bits(Stream *s, int n);\n"
+               "struct h { u8 kind; };\n"
+               "void f(struct h *h, Stream *s){ h->kind = get_bits(s, 8);\n"
+               "  if (h->kind < 64) table[h->kind] = 0; }"},
+    Case{"byte_member_unchecked", "c", TAINT, true,
+         DECLS "extern u32 get_bits(Stream *s, int n);\n"
+               "struct h { u8 kind; };\n"
+               "void f(struct h *h, Stream *s){ h->kind = get_bits(s, 8); table[h->kind] = 0; }"});
+
+#define BACK "BACKWARD_BUFFER_OVERFLOW"
+#define FRONT "FORWARD_BUFFER_OVERFLOW"
+
+KAGAMI_REVIEW_CASES(
+    T107Signs,
+    // An unsigned number from input may be negative once it is signed.
+    Case{"read_then_signed", "c", BACK, true,
+         DECLS "int f(FILE *s){ u32 v; if (fread(&v, 4, 1, s) != 1) return 0;\n"
+               "  int id = v; if (id >= 64) return 0; return table[id]; }"},
+    Case{"read_then_signed_checked", "c", BACK, false,
+         DECLS "int f(FILE *s){ u32 v; if (fread(&v, 4, 1, s) != 1) return 0;\n"
+               "  int id = v; if (id < 0 || id >= 64) return 0; return table[id]; }"},
+    Case{"from_a_reader_with_a_body", "c", BACK, true,
+         DECLS
+         "static u32 word(const u8 *p){ return p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }\n"
+         "int f(const u8 *p){ int id = word(p); if (id >= 64) return 0; return table[id]; }"},
+    // A member filled by a reader of the program bounds a loop of another
+    // function.
+    Case{"member_from_own_reader", "c", FRONT, true,
+         DECLS "struct h { u32 n; };\n"
+               "static u32 word(const u8 *p){ return p[0] | p[1] << 8; }\n"
+               "void head(struct h *h, const u8 *p){ h->n = word(p); }\n"
+               "void all(struct h *h){ for (u32 i = 0; i < h->n; i++) table[i] = 0; }"},
+    Case{"member_from_own_reader_checked", "c", FRONT, false,
+         DECLS "struct h { u32 n; };\n"
+               "static u32 word(const u8 *p){ return p[0] | p[1] << 8; }\n"
+               "void head(struct h *h, const u8 *p){ h->n = word(p); if (h->n > 64) h->n = 64; }\n"
+               "void all(struct h *h){ for (u32 i = 0; i < h->n; i++) table[i] = 0; }"});
+
+#define COPY                                                                                       \
+  DECLS "extern void *malloc(size_t); extern void free(void *);\n"                                 \
+        "extern void send_out(void *c, const u8 *p, u32 n);\n"
+
+KAGAMI_REVIEW_CASES(
+    T107Lengths,
+    // A length read from input and compared with nothing, used on a buffer
+    // whose own length is not known.
+    Case{"source_of_a_copy_by_input", "c", TAINT, true,
+         COPY "void f(const u8 *p){ u32 n = p[1] << 8 | p[2]; u8 *b = malloc(n); if (!b) return;\n"
+              "  memcpy(b, p + 3, n); free(b); }"},
+    Case{"source_of_a_copy_checked", "c", TAINT, false,
+         COPY "void f(const u8 *p, u32 len){ u32 n = p[1] << 8 | p[2]; if (3 + n > len) return;\n"
+              "  u8 *b = malloc(n); if (!b) return; memcpy(b, p + 3, n); free(b); }"},
+    Case{"beside_a_buffer", "c", TAINT, true,
+         COPY "void f(void *c, const u8 *p){ u32 n = p[1] << 8 | p[2]; send_out(c, p + 3, n); }"},
+    Case{"beside_a_buffer_checked", "c", TAINT, false,
+         COPY "void f(void *c, const u8 *p, u32 len){ u32 n = p[1] << 8 | p[2];\n"
+              "  if (n > len) return; send_out(c, p + 3, n); }"});

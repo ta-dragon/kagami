@@ -228,7 +228,8 @@ Value Engine::convert(State& st, Value v, const ir::Type* type) {
                                          {v}, *t));
   // `int id = read_u32();` is negative for half of what can be read.
   // So is one read from input, however it got here.
-  if (t->isSigned && !from->isSigned && from->width == t->width && t->width >= 16 && !from->isBool) {
+  if (t->isSigned && !from->isSigned && from->width == t->width && t->width >= 16 &&
+      !from->isBool) {
     const auto input = st.taint.values.empty() ? std::nullopt : valueTaint(st, v);
     if (fromCall(v, 0) || (input && input->external() && !input->has(Taint::kHigh)))
       st.facts[out.id].wraps = true;

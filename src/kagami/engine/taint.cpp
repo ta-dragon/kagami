@@ -365,9 +365,9 @@ const Names kKeeps{"strlen",
 // `read_u16(s)`, `rb32(s)`, `get_bits(g, 3)`, `stream_read(s, buf, n)`.
 
 struct ReaderName {
-  bool reads = false;  ///< "read" or "recv"
-  int width = 0;       ///< bits of one value (0: the name says none)
-  bool plain = false;  ///< the value is unsigned
+  bool reads = false;   ///< "read" or "recv"
+  int width = 0;        ///< bits of one value (0: the name says none)
+  bool plain = false;   ///< the value is unsigned
   bool counted = false; ///< an argument says how many bits
 };
 
@@ -375,8 +375,8 @@ ReaderName readerName(const std::string& name) {
   std::string low(name.size(), ' ');
   std::transform(name.begin(), name.end(), low.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  for (const char* other : {"thread", "spread", "ready", "already", "readonly", "readable", "atomic",
-                            "write", "set"}) {
+  for (const char* other :
+       {"thread", "spread", "ready", "already", "readonly", "readable", "atomic", "write", "set"}) {
     if (low.find(other) != std::string::npos)
       return {};
   }
@@ -386,7 +386,8 @@ ReaderName readerName(const std::string& name) {
   // then the width.
   static const std::regex value(
       "(?:(?:read|get|load|fetch|peek)_?(?:unaligned_?)?(u|s|i|uint|int)?_?(?:be|le|b|l)?|"
-      "(?:^|_)r(?:b|l|be|le)?|(?:^|_)(?:be|le))_?(8|16|24|32|64)(?:_?(?:be|le))?(?:_t)?(?![0-9a-z])");
+      "(?:^|_)r(?:b|l|be|le)?|(?:^|_)(?:be|le))_?(8|16|24|32|64)(?:_?(?:be|le))?(?:_t)?(?![0-9a-z]"
+      ")");
   static const std::regex bytes("(?:read|get)_?(?:u|s)?_?byte(?![a-z0-9])");
   static const std::regex bits("(?:read|get)_?(?:s|u)?bits|read_?u?int(?![a-z0-9])");
   static const std::regex golomb("(?:ue|se|te)_golomb|golomb_(?:ue|se)");
@@ -940,16 +941,13 @@ void Engine::taintAssembled(State& st, const std::string& op, const Value& a, co
       return;
     made = {bytes.bits + up, bytes.at};
   } else {
-    // At least one side is already wider than a byte: `a + b` of two bytes
-    // is a sum, not a number written in two bytes.
+    // Both sides are bytes of the buffer and one has been moved up: `a + b`
+    // of two bytes is a sum, not a number written in two bytes, and `n + 3`
+    // is what arithmetic makes of one, with the checks it was given.
     const Assembly& wide = x.bits >= y.bits ? x : y;
-    if (wide.bits <= 8)
+    if (wide.bits <= 8 || !x.bits || !y.bits)
       return;
-    made = {std::max(x.bits, y.bits) + (op == "+" && x.bits == y.bits), wide.at};
-    // The other side is part of the same number, or nothing of it is known.
-    const Value& other = x.bits >= y.bits ? b : a;
-    if (!std::min(x.bits, y.bits) && other.kind != Value::Kind::Int)
-      return;
+    made = {wide.bits + (op == "+" && x.bits == y.bits), wide.at};
   }
   made.bits = std::min(made.bits, 64);
   assembled_[out.id] = made;

@@ -504,6 +504,26 @@ bool copiesAll(const std::string& name) {
                t->op == engine::Transfer::Format);
 }
 
+/// A buffer the function was given: how long it is, only its caller knows.
+bool givenBytes(const engine::Context& context, const engine::CallEvent& event, size_t i) {
+  if (!isPointerArg(event, i) || pointeeSize(argumentOf(event, i)) != 1)
+    return false;
+  const auto m = engine::memoryAt(context, event.args[i], 1);
+  return m && !m->sized && m->object &&
+         context.universe().get(context.universe().rootOf(m->object)).kind ==
+             engine::RegionKind::Pointee;
+}
+
+/// A length read from input that the path has not compared with anything, and
+/// which may be more than a byte counts.
+std::optional<Taint> neverCompared(const engine::Context& context, const Value& v) {
+  const auto t = externalValue(context, v);
+  if (!t || t->has(Taint::kLow | Taint::kHigh | Taint::kZero | Taint::kByte | Taint::kCharacter))
+    return std::nullopt;
+  const Reach r = reachOf(context, v);
+  return r.hi && *r.hi > 0xFF ? t : std::nullopt;
+}
+
 /// Data whose length nothing limits, or limits to more than `capacity`.
 bool mayNotFit(const Taint& t, long long capacity) {
   return !t.has(Taint::kLength) && (!t.maxLength || t.maxLength >= capacity);
@@ -545,6 +565,16 @@ void UntrustedCopyChecker::onCall(engine::Context& context, const engine::CallEv
             sizedFrom(context, event.args[p], *length))
           over = false;
       }
+      // `memcpy(out, in, n)` with `in` given and `n` never looked at: whatever
+      // `out` holds, `in` may be shorter.
+      if (!over && t.from >= 0 && static_cast<size_t>(t.from) < args &&
+          givenBytes(context, event, t.from) && neverCompared(context, size)) {
+        analysis::Defect d = defect(787);
+        d.taxonomy.cwe = {125, 126};
+        reportAt(context, std::move(d), *taint, event, at,
+                 {125, "is how much " + name + "() reads, and was compared with nothing"});
+        return;
+      }
       if (!over)
         continue;
       analysis::Defect d = defect(787);
@@ -584,6 +614,24 @@ void UntrustedCopyChecker::onCall(engine::Context& context, const engine::CallEv
       return;
     }
     return;
+  }
+
+  // `send(ctx, data, length)`: a buffer and how far it reaches, to code that
+  // is not there to check it.
+  if (!event.defined && !engine::findTransfer(name)) {
+    for (size_t i = 0; i + 1 < args; ++i) {
+      if (!givenBytes(context, event, i))
+        continue;
+      const auto taint = neverCompared(context, event.args[i + 1]);
+      if (!taint)
+        continue;
+      analysis::Defect d = defect(787);
+      d.taxonomy.cwe = {125, 126};
+      reportAt(context, std::move(d), *taint, event, i + 1,
+               {125, "is the length given to " + name +
+                         "() beside a buffer, and was compared with nothing"});
+      return;
+    }
   }
 
   // "%s" without a width.
