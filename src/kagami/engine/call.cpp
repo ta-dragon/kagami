@@ -243,6 +243,7 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
   }
   for (; i < args.size(); ++i)
     escape(in, args[i]); // variadic: what va_arg reads is unknown
+  declareSkippable(in, fn);
 
   f.entryFacts = in.facts;
   f.entryRelations = in.relations.size();

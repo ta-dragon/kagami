@@ -133,8 +133,17 @@ void Engine::collectDeclarations(const ir::Node& fn) {
     return;
   std::set<int>& own = own_[&fn];
   explored_.push_back(&fn);
+  std::vector<const ir::Node*> declared;
+  bool jumps = false;
   // Allocation sites are numbered in the order the functions are explored.
   walkNodes(fn, [&](const ir::Node& n) {
+    jumps = jumps || n.kind == K::Goto || n.kind == K::Switch;
+    if (n.kind == K::DeclStmt) {
+      for (const ir::Node* k : n.kids) {
+        if (k && k->kind == K::Var && k->declId >= 0 && !k->hasStaticStorage && !k->isImplicit)
+          declared.push_back(k);
+      }
+    }
     if (n.declId >= 0 && (n.kind == K::Var || n.kind == K::ParmVar)) {
       names_[n.declId] = n.name;
       decls_[n.declId] = &n;
@@ -195,6 +204,8 @@ void Engine::collectDeclarations(const ir::Node& fn) {
             (file ? "res" : "heap") + std::to_string(sites_[&n]);
     }
   });
+  if (jumps)
+    skippable_[&fn] = std::move(declared);
   watchConditions(fn);
 }
 
@@ -1375,6 +1386,7 @@ RunResult Engine::run() {
   frame_ = &f;
   State entry;
   taintEntry(entry);
+  declareSkippable(entry, fn_);
   explore(f, {std::move(entry)});
   inCondition_ = true;
   finishConditions();

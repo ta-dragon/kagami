@@ -219,6 +219,9 @@ class Engine {
   // --- statements and expressions (eval.cpp) --------------------------------
   std::vector<State> exec(Frame& f, State st, const ir::Node* s);
   void declare(State st, const ir::Node* var, std::vector<State>& out);
+  /// The state a function with `goto` or `switch` starts with: a local whose
+  /// declaration is jumped over is there, and was never written.
+  void declareSkippable(State& st, const ir::Node& fn);
   Outs eval(State st, const ir::Node* n);
   /// `access`: false when only the address is taken (no dereference).
   Places place(State st, const ir::Node* n, bool access);
@@ -550,11 +553,12 @@ class Engine {
   Frame* frame_ = nullptr;
   size_t inlineSteps_ = 0; ///< steps taken in callees
   std::map<const midend::Cfg*, std::unique_ptr<Shape>> shapes_;
-  std::map<const ir::Node*, std::unique_ptr<midend::Cfg>> cfgs_;   ///< without a Program
-  std::map<const ir::Node*, std::set<int>> own_;                   ///< per explored function
-  std::set<const ir::Node*> gaveUp_;                               ///< too costly to explore
-  std::unordered_map<RegionId, std::string> created_;              ///< object → its class
-  std::map<const ir::Node*, std::vector<const ir::Node*>> scoped_; ///< see scopedObjects()
+  std::map<const ir::Node*, std::unique_ptr<midend::Cfg>> cfgs_;      ///< without a Program
+  std::map<const ir::Node*, std::set<int>> own_;                      ///< per explored function
+  std::map<const ir::Node*, std::vector<const ir::Node*>> skippable_; ///< see declareSkippable()
+  std::set<const ir::Node*> gaveUp_;                                  ///< too costly to explore
+  std::unordered_map<RegionId, std::string> created_;                 ///< object → its class
+  std::map<const ir::Node*, std::vector<const ir::Node*>> scoped_;    ///< see scopedObjects()
   /// Symbols a callee read from memory it did not write: the depth it was at.
   std::unordered_map<SymId, int> inputs_;
   /// Characters of unknown position that were read: symbol → the pointer's.
