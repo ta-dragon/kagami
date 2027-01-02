@@ -945,6 +945,7 @@ Tried and left out:
 
 - One pass over callees larger than `calleeBlocks` (120), keeping its findings:
   no case found in either part, one new (right) leak report.
-- Functions whose defect line is never reached (`--engine-log`): 8 missed cases
-  of "make", of which the root step limit stops most. Raising it is known not to
-  pay, so there is nothing general to change.
+- Functions whose defect lines the engine notes nothing at or after
+  (`--engine-log`): 8 missed cases of "make", 4 in functions cut by a limit, 2
+  that did not parse completely, 2 with nothing to note. Raising the limits is
+  known not to pay, so there is nothing general to change.
