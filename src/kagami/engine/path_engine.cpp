@@ -1159,6 +1159,8 @@ void Engine::exitPath(State st, ExitKind kind, const ir::Node* node, const Value
       leaveCallee(std::move(st), value, node);
     return;
   }
+  if (kind == ExitKind::Return)
+    uncheckedStores(st, node, value);
   const std::vector<RegionId> reported = lostByRealloc(st, kind, node);
   for (const auto& [region, object] : st.objects) {
     if (u_.get(region).kind == RegionKind::Heap && object.status == Object::Status::Allocated &&
@@ -1167,6 +1169,78 @@ void Engine::exitPath(State st, ExitKind kind, const ir::Node* node, const Value
   }
   if (options_.keepExitStates)
     result_.exits.push_back(std::move(st));
+}
+
+namespace {
+
+/// Some `return` of the function says something else than `success`: it has a
+/// way to tell its caller that it failed.
+bool canSayFailed(const ir::Node& n, bool pointer, bool negative = false) {
+  if (n.kind == ir::Node::Kind::Return && !n.kids.empty() && n.kids.front()) {
+    const ir::Node& v = *n.kids.front();
+    const ir::Node* s = strip(&v);
+    const bool zero = ir::isNullConstant(&v) ||
+                      (s && s->kind == ir::Node::Kind::IntegerLiteral && s->intValue == 0);
+    if (negative) // an error code: `-1`, `-ENOMEM`
+      return s && s->kind == ir::Node::Kind::Unary && s->opSpelling == "-";
+    return pointer ? zero : !zero;
+  }
+  for (const ir::Node* k : n.kids) {
+    if (k && canSayFailed(*k, pointer, negative))
+      return true;
+  }
+  return false;
+}
+
+} // namespace
+
+void Engine::uncheckedStores(const State& st, const ir::Node* node, const Value& value) {
+  const ir::Type* type = fn_.type ? fn_.type->returnType : nullptr;
+  if (!type)
+    return;
+  const bool pointer = isPointerType(type);
+  // Success: a pointer that is not null, or 0 of a status. Where errors are
+  // negative, also a count (`return size;`) that no function call gave.
+  if (type->canonicalKind == ir::Type::Kind::Bool)
+    return;
+  bool success = false;
+  if (pointer) {
+    success = nullness(st, value) == Nullness::NonNull;
+  } else if (const auto t = midend::intTypeOf(type)) {
+    if (value.kind == Value::Kind::Int) {
+      success = value.bits == 0;
+    } else if (t->isSigned && value.isSym() && !fromCall(value, 0) &&
+               canSayFailed(fn_, false, true)) {
+      const auto r = knownRange(st, value);
+      success = !r || r->lo >= 0;
+    }
+  }
+  if (!success)
+    return;
+  std::optional<bool> fails;
+  for (const auto& [region, v] : st.store) {
+    if (!v.isSym())
+      continue;
+    const SymInfo& info = u_.sym(v.id);
+    if (info.op != "alloc" || info.origin != v.id || !info.mayBeNull || !info.source ||
+        nullness(st, v) != Nullness::Unknown)
+      continue;
+    const RegionKind root = u_.rootKind(region);
+    const Region& at = u_.get(region);
+    const bool callers = root == RegionKind::Pointee || root == RegionKind::This;
+    if (!callers || (at.kind != RegionKind::Field && at.kind != RegionKind::Pointee))
+      continue;
+    const Facts* f = st.facts.find(v.id);
+    if (f && (f->handed || f->vouched))
+      continue;
+    if (!fails)
+      fails = canSayFailed(fn_, pointer);
+    if (!*fails)
+      return;
+    const auto name = at.kind == RegionKind::Field ? fields_.find(at.key) : fields_.end();
+    emit(st, &Hooks::onUncheckedStore,
+         UncheckedStoreEvent{node, info.source, name == fields_.end() ? "" : name->second});
+  }
 }
 
 std::vector<RegionId> Engine::lostByRealloc(const State& st, ExitKind kind, const ir::Node* node) {

@@ -768,6 +768,51 @@ both cannot tell an append at index `n` from the mistake. The size rule first al
 took `size > 0` as "can be small"; all the reports this added on real code were
 wrong, so it needs the added constant or input.
 
+### Null arguments, unit evidence and owners (T-111)
+
+- A null pointer given to a `mem*`/`str*` function is reported, also through a
+  parameter, unless a count argument may be 0.
+- A function without a body whose result the unit tests at two of three calls or
+  more may return null (`NULL_RETURNS`).
+- A function pointer member that most callers test before calling it may be null
+  where a caller does not.
+- A function that can report failure, and reports success with an untested
+  allocation left in a member or `*out`, is reported.
+
+SecVulEval, tune half, before -> after:
+
+| part | found | near | clean hit | FDR |
+|---|---|---|---|---|
+| make (208) | 13 -> 14 | 2 -> 3 | 13 -> 15 | 60.0% -> 60.5% |
+| check (179) | 8 -> 8 | 1 -> 1 | 2 -> 2 | 42.9% -> 42.9% |
+
+cJSON 1 and zlib 128 reports, unchanged. The find is the untested
+`gf_filter_pid_get_property` result; the near find is the untested
+`codec->close`. Both new clean hits are untested results that are also in the
+fixed version. Nothing was found in "check", so this shows no gain on unseen
+code.
+
+Judged samples of the new reports (part make, by reading the code): results the
+unit usually tests, about 11 of 14 right; untested allocations left with the
+caller, 4 of 4; callbacks, 1 of 2 distinct sites; leaks of paired allocators,
+about 6 of 10. New null arguments were too few on this code to judge.
+
+Taken out at the merge: leaks of blocks from an allocator known only by its name
+next to an `x_free` (`x_malloc`, `x_strdup`, ...). About 77 more reports, four of
+ten wrong, and no find.
+
+Tried and dropped: taking size and null from the paired allocator, and modelling
+`x_realloc`, added over 1,000 reports on the tune half (524 of them buffer
+reports in one project) and clean hits, but no find. Marking the block never null
+instead made every ordinary `if (!p)` a dead check.
+
+Not built: `free` of a pointer owned on one path and borrowed on another (one
+analysed case). A callee that frees on one path and says so by its result was
+already followed. An unchecked `scanf` is already reported where it is.
+
+Known gap: an allocation stored in a member is forgotten at the next call to
+unknown code, so `vp3_decode_frame` (the analysed case) stays silent.
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and

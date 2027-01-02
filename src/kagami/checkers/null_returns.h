@@ -19,6 +19,7 @@ namespace kagami::checkers {
 class NullReturnsChecker final : public PathChecker {
  public:
   NullReturnsChecker();
+  void onUncheckedStore(engine::Context&, const engine::UncheckedStoreEvent&) override;
   void onDeref(engine::Context& context, const engine::DerefEvent& event) override;
 
   /// Treat calls of `name` as possibly returning null (single-function runs,

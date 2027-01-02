@@ -254,6 +254,17 @@ unsigned requiredPointers(const std::string& name) {
   return it == required.end() ? 0 : it->second;
 }
 
+int boundingArgument(const std::string& name) {
+  static const std::map<std::string, int> bounds = {
+      {"memcpy", 2},  {"memmove", 2},  {"memset", 2},  {"memcmp", 2},  {"memchr", 2},
+      {"wmemcpy", 2}, {"wmemmove", 2}, {"wmemset", 2}, {"wmemcmp", 2}, {"wmemchr", 2},
+      {"strncpy", 2}, {"stpncpy", 2},  {"strncmp", 2}, {"strncat", 2}, {"wcsncpy", 2},
+      {"wcsncmp", 2}, {"wcsncat", 2},  {"strlcpy", 2}, {"strlcat", 2}, {"bcopy", 2},
+      {"bzero", 1},   {"strnlen", 1},  {"wcsnlen", 1}, {"strndup", 1}};
+  const auto it = bounds.find(name);
+  return it == bounds.end() ? -1 : it->second;
+}
+
 const FunctionModel* findModel(const std::string& name) {
   static const std::map<std::string, FunctionModel> models = buildModels();
   const auto it = models.find(name);

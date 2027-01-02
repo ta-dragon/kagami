@@ -3,6 +3,7 @@
 #include "engine/bounds.h"
 #include "engine/buffers.h"
 #include "engine/engine_impl.h"
+#include "engine/wrappers.h"
 
 #include <climits>
 
@@ -950,6 +951,8 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
     taintRead(st, p.region, v, p.type);
     if (options_.members && isPointerType(p.type))
       sizeMember(st, p, v);
+    if (at && isPointerType(p.type))
+      noteOptional(p, v, *at);
     return v;
   }
   // Reading a freed block is USE_AFTER_FREE, whatever it held.
@@ -975,6 +978,22 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   st.store[p.region] = v; // reported once per path
   taintRead(st, p.region, v, p.type);
   return v;
+}
+
+/// A callback the unit tests elsewhere and this function calls without a test
+/// (T-111): it may be null, like a result nobody has looked at.
+void Engine::noteOptional(const Place& p, const Value& v, const ir::Node& at) {
+  const Region& r = u_.get(p.region);
+  if (r.kind != RegionKind::Field || !p.type->pointee || !v.isSym() ||
+      p.type->pointee->canonicalKind != ir::Type::Kind::Function)
+    return;
+  WrapperFacts* facts = wrapperFacts();
+  if (!facts || !facts->optionalCallback(*frame_->fn, r.key))
+    return;
+  SymInfo& info = u_.sym(v.id);
+  info.mayBeNull = true;
+  info.origin = v.id;
+  info.source = &at;
 }
 
 /// `((unsigned char*)&word)[0]`: the memory holds a wider number than is read.

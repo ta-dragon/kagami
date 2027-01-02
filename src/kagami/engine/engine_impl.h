@@ -18,6 +18,8 @@
 
 namespace kagami::engine {
 
+class WrapperFacts;
+
 using NodeSet = std::unordered_set<const ir::Node*>;
 
 /// One step recorded on a path; the chain is a tree in an arena.
@@ -182,6 +184,8 @@ class Engine {
   std::string fingerprint(const State& st) const;
   void exitPath(State st, ExitKind kind, const ir::Node* node, const Value& value);
   void finishConditions();
+  /// Allocations this successful path leaves with the caller untested.
+  void uncheckedStores(const State& st, const ir::Node* node, const Value& value);
   /// Leaks of objects nothing refers to any more, on a path that traps.
   void lostObjects(const State& st, const ir::Node* at);
   bool step();
@@ -274,6 +278,8 @@ class Engine {
   Outs evalDelete(State st, const ir::Node* n);
   void readPrinted(State& st, const ir::Node* call, const std::vector<Value>& args);
   bool inCallee() const { return frame_ && frame_->depth > 0; }
+  /// What is known of the unit's functions (null: nothing).
+  WrapperFacts* wrapperFacts() const;
   /// A parameter declared as an array, in a followed call: it is the pointer
   /// the caller gave (C adjusts its type).
   bool boundArray(int declId) const;
@@ -371,6 +377,7 @@ class Engine {
   bool isPrivate(const State& st, RegionId region) const;
   Value load(State& st, const Place& p, const ir::Node* at);
   bool isByteOfWider(const Value& v, const ir::Type* type) const;
+  void noteOptional(const Place& p, const Value& v, const ir::Node& at);
   Value byteOf(State& st, const Value& whole, const Place& p);
   void store(State& st, const Place& p, Value v);
   void escape(State& st, const Value& v);
