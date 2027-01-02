@@ -86,6 +86,10 @@ ForwardBufferOverflowChecker::analyzeTranslationUnit(const ir::TranslationUnit& 
         d.notes.push_back(read + " after the loop at line " + line +
                           ", which may have stopped at the end of the buffer");
         break;
+      case ShortCheck::Why::BeforeBound:
+        d.notes.push_back(read + " before the condition at line " + line +
+                          " tests that it is inside the buffer");
+        break;
       }
       analysis::DefectEvent e;
       e.kind = "flow";

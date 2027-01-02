@@ -19,7 +19,8 @@ struct ShortCheck {
   enum class Why {
     PastCheck,   ///< more bytes than a check before it covers
     BeforeCheck, ///< read first, checked afterwards
-    AfterLoop    ///< read where a loop may have stopped at the end
+    AfterLoop,   ///< read where a loop may have stopped at the end
+    BeforeBound  ///< read in a condition before it tests the position
   };
   Why why = Why::PastCheck;
   ir::SourceLocation read;  ///< the access past the checked bytes
