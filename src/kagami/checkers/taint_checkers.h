@@ -70,6 +70,7 @@ class UntrustedCopyChecker final : public TaintChecker {
   UntrustedCopyChecker() : TaintChecker("KGM-TNT-005", "UNTRUSTED_COPY") {}
   void onCall(engine::Context&, const engine::CallEvent&) override;
   void onIndex(engine::Context&, const engine::IndexEvent&) override;
+  void onDeref(engine::Context&, const engine::DerefEvent&) override;
 };
 
 /// KGM-TNT-006: an allocation of any size (CWE-770, 789; 680 when the size is

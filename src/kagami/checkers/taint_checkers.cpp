@@ -646,6 +646,48 @@ void UntrustedCopyChecker::onIndex(engine::Context& context, const engine::Index
   context.report(std::move(report));
 }
 
+/// `*(t + o)`, `q += o; *q`, `memcpy(d, t + o, n)`: an offset from outside
+/// moved a pointer which is then used.
+void UntrustedCopyChecker::onDeref(engine::Context& context, const engine::DerefEvent& event) {
+  if (context.incomplete() || !event.node)
+    return;
+  Value pointer = event.pointer;
+  for (int depth = 0; pointer.isSym() && depth < 4; ++depth) {
+    const engine::SymInfo& info = context.universe().sym(pointer.id);
+    if (!info.pointer || info.op != "+" || info.args.size() != 2 || info.step <= 0)
+      return;
+    const Value base = info.args[0], offset = info.args[1];
+    const long long step = info.step;
+    const auto taint = externalValue(context, offset);
+    if (!taint || taint->has(Taint::kByte | Taint::kCharacter)) {
+      pointer = base;
+      continue;
+    }
+    const auto capacity = room(context, base, step, false);
+    const Reach r = reachOf(context, offset);
+    const bool over =
+        !taint->has(Taint::kHigh) && r.hi && (capacity ? *r.hi >= *capacity : *r.hi > kSmall);
+    const bool under =
+        !taint->has(Taint::kLow) && r.lo && *r.lo < 0 && (capacity || taint->has(Taint::kHigh));
+    if (!over && !under)
+      return;
+    engine::Context::Report report;
+    report.defect = defect(129, "ARR30-C");
+    report.defect.taxonomy.cwe.push_back(over ? 787 : 124);
+    report.sink = event.node;
+    report.cause = event.node;
+    report.eventKind = "sink";
+    report.symbol = event.name;
+    report.value = r.str();
+    report.decls = event.decls;
+    describeSource(report, *taint,
+                   "moves the pointer '" + event.name + "' without " +
+                       (over ? "an upper" : "a lower") + " bound check");
+    context.report(std::move(report));
+    return;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Allocation and work
 // ---------------------------------------------------------------------------

@@ -985,6 +985,12 @@ void Engine::markValue(State& st, const Value& v, std::uint16_t flags, int depth
     return;
   }
   const SymInfo info = u_.sym(v.id);
+  // `if (t + off > end)`: a test of where a pointer got to limits how far.
+  if (info.pointer && (info.op == "+" || info.op == "-") && info.args.size() == 2) {
+    markValue(st, info.args[1], flags, depth + 1);
+    markValue(st, info.args[0], flags, depth + 1);
+    return;
+  }
   if (!info.interned)
     return;
   const std::string& op = info.op;
