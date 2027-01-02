@@ -45,6 +45,8 @@ struct Place {
   bool unionMember = false;
   /// `&p[i]` with an unknown or negative `i`: the address is `p + i`.
   std::optional<Value> address;
+  /// `*p` of a character: the pointer it is read through.
+  SymId through = 0;
 };
 
 struct Out {
@@ -347,6 +349,8 @@ class Engine {
   std::optional<bool> decideTruth(const State& st, const Value& v, int depth = 0) const;
   bool assume(State& st, const std::string& op, const Value& a, const Value& b, bool truth);
   bool assumeTruth(State& st, const Value& v, bool truth);
+  /// `c` was found not to be NUL; false when it can only be the terminator.
+  bool notTerminator(State& st, const Value& c);
   bool assumeBase(State& st, CmpOp op, const Value& a, const Value& b, bool truth);
   Value zeroFor(const Value& v) const;
   bool setNull(State& st, const Value& v);
@@ -545,6 +549,8 @@ class Engine {
   std::map<const ir::Node*, std::vector<const ir::Node*>> scoped_; ///< see scopedObjects()
   /// Symbols a callee read from memory it did not write: the depth it was at.
   std::unordered_map<SymId, int> inputs_;
+  /// Characters of unknown position that were read: symbol → the pointer's.
+  std::unordered_map<SymId, SymId> readThrough_;
   std::vector<const ir::Node*> explored_; ///< functions whose parents_ may be needed
   size_t parented_ = 0;                   ///< of explored_
 

@@ -425,6 +425,15 @@ std::optional<bool> Engine::decide(const State& st, CmpOp op, const Value& a, co
     if ((block(a) && storage(b)) || (block(b) && storage(a)))
       return false;
     const Nullness na = nullness(st, a), nb = nullness(st, b);
+    // Two blocks that are both still allocated are not one block. Both may be
+    // null, unless one is known not to be.
+    const auto live = [&](const Value& v) {
+      const Object* o = block(v) ? st.objects.find(u_.sym(v.id).region) : nullptr;
+      return o && o->status == Object::Status::Allocated;
+    };
+    if (live(a) && live(b) && u_.sym(a.id).region != u_.sym(b.id).region &&
+        (na == Nullness::NonNull || nb == Nullness::NonNull))
+      return false;
     if (na == Nullness::Null && nb == Nullness::Null)
       return true;
     if ((na == Nullness::Null && nb == Nullness::NonNull) ||
@@ -638,6 +647,30 @@ bool Engine::restrict(State& st, const Value& v, long long lo, long long hi, boo
     if (zeroCheck && r.contains(0) && !contains(f.excluded, 0LL))
       f.zeroAdmitted = true;
   }
+  // `abs(x) < n` bounds x on both sides. (`f` may move from here on.)
+  const SymInfo& info = u_.sym(v.id);
+  if (r.hi < current->hi && r.hi >= 0 && info.args.size() == 1 && info.args[0].isSym() &&
+      (info.op == "abs" || info.op == "labs" || info.op == "llabs")) {
+    const Value of = info.args[0];
+    return restrict(st, of, -r.hi, r.hi, false, openHigh, openHigh);
+  }
+  // `o + 3 <= n` bounds o, where the sum cannot have wrapped around.
+  if (!info.pointer && info.type && (info.op == "+" || info.op == "-") && info.args.size() == 2 &&
+      info.args[0].isSym() && info.args[1].kind == Value::Kind::Int &&
+      (r.hi < current->hi || r.lo > current->lo)) {
+    const Value of = info.args[0];
+    const long long add = info.args[1].bits;
+    const auto x = range(st, of);
+    const IntRange type = midend::typeRange(*info.type);
+    constexpr long long kFar = LLONG_MAX / 4;
+    if (x && add >= 0 && add < kFar && x->lo > -kFar && x->hi < kFar) {
+      const long long by = info.op == "+" ? add : -add;
+      if (x->lo + by >= type.lo && x->hi + by <= type.hi)
+        return restrict(st, of, r.lo > current->lo && r.lo < kFar ? r.lo - by : LLONG_MIN,
+                        r.hi < current->hi && r.hi > -kFar ? r.hi - by : LLONG_MAX, false, openLow,
+                        openHigh);
+    }
+  }
   return true;
 }
 
@@ -773,6 +806,9 @@ bool Engine::assume(State& st, const std::string& op, const Value& a, const Valu
     return *known == wanted;
   if (!assumeBase(st, base, x, y, wanted))
     return false;
+  if (base == CmpOp::Eq && !wanted && y.kind == Value::Kind::Int && y.bits == 0 &&
+      !notTerminator(st, x))
+    return false;
   taintChecked(st, base, x, y, wanted);
   return true;
 }
@@ -790,10 +826,39 @@ bool Engine::assumeTruth(State& st, const Value& v, bool truth) {
       return false;
     return truth ? setNonNull(st, v) : setNull(st, v);
   }
-  if (!(truth ? setNonNull(st, v) : setNull(st, v)))
+  if (!(truth ? setNonNull(st, v) : setNull(st, v)) || (truth && !notTerminator(st, v)))
     return false;
   taintChecked(st, CmpOp::Eq, v, zeroFor(v), !truth);
   return true;
+}
+
+/// A character that is not NUL does not stand where a NUL was written at the
+/// start of its object: after `s[0] = 0`, `*(s + n - 1) != 0` means n != 1.
+bool Engine::notTerminator(State& st, const Value& c) {
+  if (!c.isSym() || st.strings.empty())
+    return true;
+  const auto type = u_.sym(c.id).type;
+  if (!type || type->width != 8)
+    return true;
+  const auto through = readThrough_.find(c.id);
+  if (through == readThrough_.end())
+    return true;
+  const auto m = memoryAt(query(st), Value::sym(through->second), 1);
+  if (!m || !m->object || !m->at ||
+      (!m->at->isConstant() && m->at->scale != 1 && m->at->scale != -1))
+    return true;
+  const StringFact* f = st.strings.find(m->object);
+  if (!f || f->width != 1 || !f->end || *f->end != 0 || f->limit)
+    return true;
+  if (m->at->isConstant())
+    return m->at->add != 0;
+  // scale * sym + add != 0
+  const Value unknown = Value::sym(m->at->sym);
+  const long long only = -m->at->add * m->at->scale;
+  const auto now = knownRange(st, unknown);
+  if (now && now->lo == only && now->hi == only)
+    return false;
+  return exclude(st, unknown, only);
 }
 
 // ---------------------------------------------------------------------------
@@ -855,6 +920,8 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   if (u_.get(p.region).weak) {
     const Value v = fresh(p.name, p.type);
     taintRead(st, p.region, v, p.type);
+    if (p.through)
+      readThrough_[v.id] = p.through;
     return v;
   }
   // A literal ends in NUL: `""[0]` ends the loop that stands on it.
@@ -1291,6 +1358,19 @@ int Engine::misplaced(const State& st, const Value& pointer, RegionId target) co
 /// they are stored stays written.
 void Engine::forgetRegionReferences(State& st, RegionId region) {
   forgetStrings(st, region);
+  // A block still allocated goes on to exist, with what it holds: losing track
+  // of it is our imprecision, not a leak of the program.
+  if (const Object* o = st.objects.find(region); o && o->status == Object::Status::Allocated) {
+    std::vector<RegionId> held;
+    for (const auto& [at, v] : st.store) {
+      const RegionId to = v.kind == Value::Kind::Addr ? v.id : v.isSym() ? u_.sym(v.id).region : 0;
+      if (to && u_.rootOf(at) == region && u_.rootKind(to) == RegionKind::Heap &&
+          u_.rootOf(to) != region)
+        held.push_back(u_.rootOf(to));
+    }
+    for (const RegionId r : held)
+      escapeRegion(st, r);
+  }
   st.store.eraseIf([&](const auto& item) { return u_.rootOf(item.first) == region; });
   std::vector<std::pair<RegionId, bool>> stale;
   for (const auto& [at, v] : st.store) {

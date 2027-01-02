@@ -70,7 +70,7 @@ std::map<std::string, FunctionModel> buildModels() {
     m[n].keepsArguments = false;
     m[n].pure = true;
   }
-  for (const char* n : {"abs", "labs", "llabs"}) {
+  for (const char* n : {"abs", "labs", "llabs", "sqrt", "sqrtf", "sqrtl"}) {
     m[n].keepsArguments = false;
     m[n].pure = true;
   }

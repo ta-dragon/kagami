@@ -623,11 +623,69 @@ std::unique_ptr<Cfg> buildCfg(ir::Node* functionDecl) {
 
 namespace {
 
+/// Every way of running `n` ends in a call that does not return, also inside a
+/// statement expression: `(x, ({ if (0) ; else abort(); }))`.
+bool alwaysStops(const ir::Node* n) {
+  using K = ir::Node::Kind;
+  n = unwrap(n);
+  if (!n)
+    return false;
+  if (n->kind == K::Call)
+    return isNoReturnCall(n);
+  if (n->kind == K::Binary && n->opSpelling == "," && n->kids.size() == 2)
+    return alwaysStops(n->kids[0]) || alwaysStops(n->kids[1]);
+  if (n->kind == K::Unary && n->opSpelling == "__extension__" && n->kids.size() == 1)
+    return alwaysStops(n->kids.front());
+  if (n->kind == K::Compound) // no `return` in the function: nothing leaves early
+    return std::any_of(n->kids.begin(), n->kids.end(), alwaysStops);
+  if (n->kind == K::If && n->kids.size() == 3) {
+    if (const std::optional<bool> constant = literalCondition(n->kids[0]))
+      return alwaysStops(n->kids[*constant ? 1 : 2]);
+    return alwaysStops(n->kids[1]) && alwaysStops(n->kids[2]);
+  }
+  return false;
+}
+
+/// A function without a `return` whose end lies behind an `assert(0)` spelled as
+/// above. The graph of its body is left alone: code after an assertion inside a
+/// function that does return is no dead code worth a report.
+bool endsInAssertion(const Cfg& cfg) {
+  if (!cfg.fallthroughExit)
+    return false;
+  std::vector<bool> stops(cfg.blocks.size(), false), seen(cfg.blocks.size(), false);
+  for (const CfgBlock& b : cfg.blocks) {
+    for (ir::Node* s : b.stmts) {
+      for (const ir::Node* n : ir::walkPreorder(s)) {
+        if (n->kind == ir::Node::Kind::Return)
+          return false;
+      }
+      stops[b.id] = stops[b.id] || alwaysStops(s);
+    }
+  }
+  std::vector<unsigned> todo{0};
+  seen[0] = true;
+  while (!todo.empty()) {
+    const unsigned b = todo.back();
+    todo.pop_back();
+    if (stops[b])
+      continue;
+    if (b == *cfg.fallthroughExit)
+      return false;
+    for (const CfgEdge& e : cfg.blocks[b].succs) {
+      if (!seen[e.target]) {
+        seen[e.target] = true;
+        todo.push_back(e.target);
+      }
+    }
+  }
+  return true;
+}
+
 /// Some path leaves the function normally.
 bool canReturn(const Cfg& cfg) {
   const ReachResult reach = buildReachability(cfg);
   if (cfg.fallthroughExit && reach.reachable[*cfg.fallthroughExit])
-    return true;
+    return !endsInAssertion(cfg);
   for (const CfgBlock& b : cfg.blocks) {
     if (!reach.reachable[b.id])
       continue;

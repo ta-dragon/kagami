@@ -99,6 +99,8 @@ Juliet: a sample of 4,000 cases, not the 12,000 of the baseline.
 | + T-95 | 65.6% / 55.8% | 0/43, 2/57 | 74.3% / 70.2% | 1.6% / 2.6% | 1.6% (6/387) | 3.1% (12/387) |
 | + T-96 | 65.6% / 55.8% | 0/43, 2/57 | 74.4% / 70.3% | 1.6% / 2.6% | 2.3% (9/387) | 3.4% (13/387) |
 | + T-100 ([details](bench/juliet.md)) | 65.6% / 55.8% | 0/43, 2/57 | 84.7% / 80.4% | 1.6% / 2.7% | 2.3% (9/387) | 3.4% (13/387) |
+| the same, new Juliet case list | | | 86.7% / 81.8% | 1.6% / 2.7% | | |
+| + T-105 ([details](bench/svcomp.md)) | 65.6% / 55.8% | 0/43, 2/57 | 86.7% / 81.8% | 1.3% / 2.3% | 2.3% (9/387) | 3.4% (13/387) |
 
 A sample of T-93's reports on SecVulEval tune code was mostly right (overlapping
 `strcpy`, `%d` for a `long`, `sscanf` results dropped). Ignored
