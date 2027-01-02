@@ -940,3 +940,47 @@ Tune half. `project/commit` and function.
 
 - `libsass/0537dd2c55fe/src/permutate.hpp:permutate@27`
 
+
+## T-108: the order of a check and the use it is for
+
+Tune half of SecVulEval, against the state after T-106. Rules were written from
+part `make`; of part `check` only the totals were read.
+
+| | found, make | found, check | clean hit, make / check | reports |
+|---|---|---|---|---|
+| before | 13/208 | 8/179 | 13 / 2 | 7447 |
+| after | 17/208 | 8/179 | 14 / 2 | 7481 |
+
+Abilities (all in FORWARD_BUFFER_OVERFLOW):
+
+- One checked byte counts as a check (`p < end`, `len < 1`, `!len`), unless a
+  loop condition makes it: that may stand for the whole stride.
+- A helper whose body runs from top to bottom reads through its pointer, not
+  only one that is a single `return`.
+- The first byte read before the test of whether there is one.
+- `memcmp` and other functions that only look do not end the analysis of a
+  pointer when they stand in a condition.
+- A scan bounded by a count (`left && *p != x`, `i < len && s[i] != x`), then a
+  read that does not look at the count.
+- A byte read in a condition before the part that bounds the position.
+- A loop that only the content stops, where the function shows that it knows the
+  end of the bytes.
+- `len > 0` and counting up to `len` are no limit of a copy length.
+- `s[strlen(s) - 1]` of a literal `""`.
+
+Every new report of part `make` was read (10, in 6 functions): all are right.
+There are no more than that, so no larger sample was possible.
+
+Found nothing and left out:
+
+- A test for a variable number of bytes (`k > end - p`) leaving the constant
+  checks standing. An older test says that an unknown extent may cover any read
+  (`T96Checked/variable_extent`), and the score did not change with the rule.
+- A check of the start offset only (`off > size`) followed by an access of
+  several bytes: no report on any real code.
+- A cursor moved by a variable amount since the last test of the end: not built.
+
+Left as it is: `s[strlen(s) - 1]` of a member (`t->data`) is not looked at, and
+the literal form made no new report on real code. A form for strings that the
+function tests for being empty elsewhere was taken out at the merge: it reported
+code that puts another string there (`if (!*s) s = ".";`).

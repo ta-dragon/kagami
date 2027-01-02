@@ -255,12 +255,46 @@ bool testedAgainst(const ir::Node& function, int decl, long long room) {
   });
 }
 
-/// The function compares the variable with something: that may well be its
-/// limit, also where the path engine does not follow it.
+/// The function compares the variable in a way that may well be its limit,
+/// also where the path engine does not follow it. Asking whether it is more
+/// than 0, and counting up to it, are not.
 bool compared(const ir::Node& function, int decl) {
+  const auto names = [&](const ir::Node& side) {
+    return any(side, [&](const ir::Node& x) { return x.kind == K::DeclRef && x.declId == decl; });
+  };
+  std::set<const ir::Node*> counting; // `j < len` in the condition of a loop
+  const std::function<void(const ir::Node&)> loops = [&](const ir::Node& n) {
+    if (isLoop(n)) {
+      for (const ir::Node* k : n.kids) {
+        const ir::Node* c = flow::stripCasts(k);
+        if (!c || c->kind != K::Binary || c->kids.size() != 2)
+          continue;
+        const bool less = c->opSpelling == "<" || c->opSpelling == "<=";
+        const bool more = c->opSpelling == ">" || c->opSpelling == ">=";
+        if ((less || more) && c->kids[less ? 1 : 0] && variable(c->kids[less ? 1 : 0]) == decl)
+          counting.insert(c);
+      }
+    }
+    for (const ir::Node* k : n.kids) {
+      if (k)
+        loops(*k);
+    }
+  };
+  loops(function);
   return any(function, [&](const ir::Node& k) {
-    return k.kind == K::Binary && isComparisonText(k.opSpelling) &&
-           any(k, [&](const ir::Node& x) { return x.kind == K::DeclRef && x.declId == decl; });
+    if (k.kind != K::Binary || k.kids.size() != 2 || !isComparisonText(k.opSpelling) ||
+        counting.count(&k))
+      return false;
+    for (int i = 0; i < 2; ++i) {
+      if (!k.kids[i] || !k.kids[1 - i] || !names(*k.kids[i]))
+        continue;
+      const ir::Node* other = flow::stripCasts(k.kids[1 - i]);
+      const bool nothing = other && other->kind == K::IntegerLiteral && other->intValue &&
+                           *other->intValue >= -1 && *other->intValue <= 1;
+      if (!nothing)
+        return true;
+    }
+    return false;
   });
 }
 
@@ -508,11 +542,12 @@ std::optional<std::string> unguardedLength(const engine::Context& context, const
     if (const auto known = context.range(x); known && own && known->hi < midend::typeRange(*own).hi)
       return std::nullopt;
   }
-  // Anything said of the length, whichever way, is a check not followed here.
+  // Anything the path says that holds the length down is a check not followed
+  // here: `len < x`, `len == x`, and `x < len` that failed.
   for (const engine::Relation& r : context.state().relations) {
-    for (const engine::Value& x : {r.a, r.b}) {
-      const engine::Value y = unconverted(u, x);
-      if (y.isSym() && y.id == base.id)
+    for (const bool left : {true, false}) {
+      const engine::Value y = unconverted(u, left ? r.a : r.b);
+      if (y.isSym() && y.id == base.id && (r.op == 0 ? r.truth : r.truth == left))
         return std::nullopt;
     }
   }

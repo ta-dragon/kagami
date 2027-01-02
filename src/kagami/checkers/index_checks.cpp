@@ -490,6 +490,12 @@ struct Origin {
   std::string how;
 };
 
+/// `""`.
+bool isEmptyLiteral(const ir::Node* n) {
+  n = stripCasts(n);
+  return n && n->kind == K::StringLiteral && n->stringValue.size() <= 2;
+}
+
 /// Where the string comes from, or nothing when something may have put
 /// characters into it.
 std::optional<Origin> originOf(const Body& b, const Text& s, const ir::Node& use) {
@@ -513,7 +519,9 @@ std::optional<Origin> originOf(const Body& b, const Text& s, const ir::Node& use
       if (init && init->kind == K::StringLiteral && n->type && n->type->arraySize &&
           init->stringValue.size() > 2)
         return std::nullopt;
-      if (init && n->type && n->type->isPointer) {
+      if (init && n->type && (n->type->isPointer || n->type->arraySize) && isEmptyLiteral(init)) {
+        out = {3, "empty here"};
+      } else if (init && n->type && n->type->isPointer) {
         const std::string name = calleeOf(init);
         if (name == "getenv" || name == "secure_getenv")
           out = {3, "the value of an environment variable"};
@@ -528,7 +536,9 @@ std::optional<Origin> originOf(const Body& b, const Text& s, const ir::Node& use
         continue;
       if (keyOf(target) == s.key) {
         const std::string name = calleeOf(n->kids[1]);
-        if (name == "getenv" || name == "secure_getenv")
+        if (isEmptyLiteral(n->kids[1]))
+          out = {3, "empty here"};
+        else if (name == "getenv" || name == "secure_getenv")
           out = {3, "the value of an environment variable"};
         else
           out = {};
