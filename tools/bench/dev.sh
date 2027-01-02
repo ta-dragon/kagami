@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a checkout on Linux, test it and score the benchmarks.
-#   dev.sh <checkout> <name> [build] [test] [bench] [real]   (default: build test bench)
+#   dev.sh <checkout> <name> [build] [test] [bench] [real] [sec] [sv]   (default: build test bench)
 # The suites live in $KAGAMI_BENCH (default ~/kagami-bench); copies, builds and
 # results go to $KAGAMI_BENCH/dev/<name>. JOBS (default 4) bounds the parallelism
 # of build and test. Benchmarks of all checkouts run one after the other, each
@@ -84,6 +84,17 @@ for step in "${steps[@]}"; do
         echo "$p: $(grep -c '"fingerprint"' "$dir/$p.json" || true)"
         grep -oE '"name": "[A-Z_]+"' "$dir/$p.json" | sort | uniq -c | sort -nr
       done ;;
+    sec|sv) # tune half only: real vulnerabilities, or the SV-COMP sample
+      extra=(--jobs "${BENCH_JOBS:-10}" --batch 1 --split tune); root=$bench/t87/sec
+      if [ $step = sec ]; then extra+=(--timeout 60); else
+        root=$bench/svcomp26
+        extra+=(--timeout 30 --sample 2000 "--arg=-idirafter" "--arg=$bench/inc32" "--arg=-idirafter" "--arg=/usr/include/x86_64-linux-gnu"); fi
+      exec 9> "$bench/dev/bench.lock"
+      flock -n 9 || { echo "waiting for another benchmark run"; flock 9; }
+      python3 "$tree/tools/bench/kbench.py" run --root "$root" --kagami "$build/bin/kagami" --out "$dir/$step" "${extra[@]}"
+      python3 "$tree/tools/bench/kbench.py" score --root "$root" --out "$dir/$step" > "$dir/$step.txt"
+      grep -E '^TOTAL' "$dir/$step.txt" | head -1
+      exec 9>&- ;;
     *) echo "unknown step $step" >&2; exit 2 ;;
   esac
 done

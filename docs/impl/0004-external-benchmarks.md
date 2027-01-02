@@ -52,6 +52,8 @@ python3 tools/bench/kbench.py score --root ~/kagami-bench/castle --out ~/kagami-
   the reports on cJSON and zlib. `kbench.py score --list N --filter CWE416` lists
   missed cases and wrong reports of the tune half; `run --filter CWE416 --split tune`
   analyses only those.
+- The steps `sec` and `sv` of `dev.sh` score the tune halves of SecVulEval and the
+  SV-COMP sample. `show_misses.py` shows missed real cases with the diff of their fix.
 - Benchmark runs of all checkouts share one lock and use `BENCH_JOBS` (10) each, so
   they queue instead of slowing each other down. The default Juliet sample is 4,000
   cases; use `SAMPLE=12000` once, for the final before/after numbers. Results of the
