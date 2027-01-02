@@ -163,6 +163,15 @@ but **that is not why they are missed**: with ten times the limits (steps, state
 inlined steps) nothing more was found, 2 more clean cases were hit, and the run took 226 s
 instead of about 75 s. The limits stay as they are.
 
+What the log shows at the lines of the 366 missed cases (both parts), or later in the function:
+
+| kind of defect | missed | what the engine did not know |
+|---|---:|---|
+| buffer | 255 | the size of the buffer 115, the position 33; 54 had no memory event near the line |
+| null pointer | 41 | whether the pointer may be null 23; 12 were taken to be not null |
+| release | 28 | 14 had no release near the line |
+| integer | 26 | where the value comes from: 25 (1 was known to be input) |
+
 ## All suites after the first round (T-98, 2027-01-02, commit `a3863ba`)
 
 Same sizes as the baseline. Juliet uses the new case list (T-100), in which cases
