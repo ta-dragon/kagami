@@ -342,3 +342,34 @@ the analysis, noreturn inference, callee conditions, one model). For recall on
 MemSafety: ownership and leaks (rank 2), then extents of `alloca`/VLA, then
 interprocedural preconditions. Termination and race checkers are P3 and are the
 largest share of misses only because this suite is half made of them.
+
+## T-105: wrong reports on correct programs
+
+Tune half, sample of 2,000, base `7b0db2f`, 2027-01-02. Tests:
+[t105_test.cpp](../../../tests/bench/t105_test.cpp).
+
+Correct programs with a report: 81 → 64 of 1,396. With something other than
+`NULL_RETURNS`: 43 → 22. No correct program is newly reported. Recall: 62 → 61 of
+604. The lost hit (`forester-heap/sll-rb-sentinel-2`, memcleanup) was a `LEAK` at
+`return` on list nodes the engine had lost track of; the memory the property means
+is still held at `abort`, which is not reported.
+
+| fixed cause | programs |
+|---|---:|
+| two blocks of one allocation site compared as if they could be one, or the older one lost when the site was reused (`LEAK`, `FORWARD_NULL`, `DEREF_AFTER_NULL`) | 11 |
+| a character read and found not to be NUL was still a possible place of the terminator (buffer overflow, both directions) | 8 |
+| a function ending in `assert(0)` or a statement expression that aborts was thought to return; a tested bound on `x + c` did not bound `x`, and an index with one possible value was not that element | 2 |
+
+| left | programs | what is missing |
+|---|---:|---|
+| uthash: the head has `prev == 0` (`USE_AFTER_FREE`, `NULL_ARITH`) | 6 | a list shape invariant that survives the widened build loop |
+| lists where both ends are null or neither is, and a tree of rings (`USE_AFTER_FREE`, `INVALID_FREE`, `DOUBLE_FREE`) | 3 | the same |
+| `cstrcmp`: not-NUL known only through `*s1 == *s2` | 2 | equality between two loaded characters |
+| `fmaxsym`: `offset % 2 == 0` | 2 | congruences |
+| `frrFixed`, `openrazerFixed`: length against string length and size | 2 | relations between variables |
+| `dll2n_insert_unequal`: list length | 1 | a length invariant |
+| `mult_array`: product of two bounded values (reproducer 9) | 1 | non-linear bounds |
+| `spi-tegra20`, `rm-1`, `bzip3Fixed`, `weaver` | 4 | cause not established |
+| `aiob_4`: the `fopen` really is never closed | 1 | nothing, the report is right |
+
+`NULL_RETURNS` was left as it is (the suite assumes `malloc` never fails).

@@ -92,3 +92,16 @@ and 2/57.
 | arithmetic or assertion through loops, recursion or floating point | 5 |
 | right report on another line | 4 |
 | found under another family (253), path traversal, credential written into a query | 3 |
+
+## T-105: reports on good variants
+
+12,000-case sample, base `7b0db2f`, 2027-01-02. Clean hits: tune 92 → 76 of 5,843,
+holdout 157 → 126 of 6,157. Recall is unchanged (87.1% / 83.4%). The 16 tune cases
+fixed are `INTEGER_OVERFLOW` on a square guarded by `abs(x) <= sqrt(limit)`.
+
+| left (tune) | cases | why it stays |
+|---|---:|---|
+| `HARDCODED_SECRET` | 24 | the report is right: the key is written in the good function too |
+| `LEAK`, `UNINIT_MEMBER`, `BACKWARD_BUFFER_OVERFLOW`, `UNINIT_PTR`, `DIV_BY_ZERO`, `RESOURCE_LEAK` | 35 | safe only because of two flags or functions defined outside the case, which the unit does not show |
+| `FORMAT_STRING` | 16 | a sink defined apart from its callers prints its parameter as the format; that is what the rule reports |
+| `UNINIT_SCALAR` | 1 | the report is right: an uninitialized value is copied |
