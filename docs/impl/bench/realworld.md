@@ -745,6 +745,29 @@ over-read is in a callee. Only 3 tune fixes add `+ 1` to an allocation. Also lef
 out: releases by a typed `x_free(T*)`. The other `CWE-416/415/476/401` misses of
 the tune half showed no further cause that is general and frequent.
 
+### Sizes of buffers held in members, and sizes known as a symbol (T-109)
+
+- **Member pairs in libraries.** `o->data = calloc(o->n, sizeof *o->data)` now sizes
+  `o->data` in any unit, not only in a whole program (integrity 2: other units may
+  write either member). For a record picked by an unknown index (`a[id].data`),
+  the count keeps one value per spelling, so `if (i > a[id].n) return;` still holds
+  at the access.
+- **`i < n` with a block of `n`.** `b[i + 1]`, `*(unsigned *)(b + i)`: reported when
+  the comparisons leave the largest index past the end. Not where the index moves in
+  steps other than one (sizes are then usually multiples of the step), unless the
+  size is input.
+- **A size that can be small.** A fixed access (`p[3]`, a 16 byte `memcpy`) of a
+  block sized by input that nobody tested for a minimum, or by `n + k` where only a
+  small `n` was ruled out. Not in loops.
+- **Narrowed sizes.** `uint16_t count = number * 2;` used for the allocation, with an
+  index bounded by `number`.
+
+Left out: pairs learnt from guards (`i < o->n` next to `o->data[i]`) without an
+allocation, and capacity after `realloc` (`li[level]` after a fixed growth step):
+both cannot tell an append at index `n` from the mistake. The size rule first also
+took `size > 0` as "can be small"; all the reports this added on real code were
+wrong, so it needs the added constant or input.
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and

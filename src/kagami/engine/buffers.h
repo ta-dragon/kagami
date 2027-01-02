@@ -53,6 +53,17 @@ struct Memory {
   const std::string* from = nullptr;              ///< why it is taken to have this size
 };
 
+/// How many bytes past the end an access of `length` bytes at `at` can reach in
+/// an object of `size` bytes, when the two depend on different unknowns and the
+/// comparisons of the path bound one by the other (`i < n` with `b[i + 1]`).
+std::optional<long long> pastByOrder(const Context& context, const Linear& at, long long length,
+                                     const Linear& size);
+
+/// The size was computed from a number in a narrower type, which need not hold
+/// it (`uint16_t count = number * 2`), and the index at `at` is bounded by that
+/// number itself, not by what is left of it.
+bool narrowedBelow(const Context& context, const Linear& at, const Linear& size);
+
 /// `stride`: size of what the pointer expression points to (0: unknown).
 std::optional<Memory> memoryAt(const Context& context, const Value& pointer, long long stride = 0);
 
