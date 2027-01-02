@@ -917,3 +917,34 @@ Tune half. `project/commit` and function.
 
 - `libsass/0537dd2c55fe/src/permutate.hpp:permutate@27`
 
+
+## T-110: callees cut short, loop equalities, skipped initialisers (2027-01-03)
+
+Engine abilities, no new checker:
+
+- A callee that reaches a state or fork limit is explored to the end of the
+  limits. Its result is still unknown to the caller; what is found on the way is
+  kept. The steps spent beyond the limit are not taken from later calls.
+- A local whose declaration is jumped over (`goto`, a `switch` label) is
+  uninitialised where it is read.
+- When a loop is generalised, a member that equals a variable the loop never
+  assigns keeps its value (`data = c->store;` ... `realloc(c->store, n)`).
+- In a function explored only in part, a condition that the statements before it
+  decide on their own is still reported. `0 && x` and the like are left out.
+
+| SecVulEval tune | make found / clean hit | check found / clean hit | cJSON | zlib |
+|---|---|---|---|---|
+| before | 13/208, 13 | 8/179, 2 | 1 | 128 |
+| after | 13/208, 13 | 9/179, 3 | 1 | 128 |
+
+Part "make" got 9 new reports before the last filter: 5 right, 4 wrong; the
+filter removes 3 of the wrong ones. The one left is a buffer report in a callee
+that does not use the callee's own range test.
+
+Tried and left out:
+
+- One pass over callees larger than `calleeBlocks` (120), keeping its findings:
+  no case found in either part, one new (right) leak report.
+- Functions whose defect line is never reached (`--engine-log`): 8 missed cases
+  of "make", of which the root step limit stops most. Raising it is known not to
+  pay, so there is nothing general to change.
