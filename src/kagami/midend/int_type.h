@@ -78,6 +78,8 @@ struct RangeResult {
 /// unknown result and never an overflow.
 RangeResult binaryRange(const std::string& op, const std::optional<TypedRange>& a,
                         const std::optional<TypedRange>& b);
+/// The largest `a | b` (also `a ^ b`) of 0 <= a <= x and 0 <= b <= y.
+long long largestUnion(long long x, long long y);
 RangeResult unaryRange(const std::string& op, const std::optional<TypedRange>& a);
 
 } // namespace kagami::midend

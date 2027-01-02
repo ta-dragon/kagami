@@ -140,6 +140,29 @@ are written from one part and count only if they also find cases in the other.
 Causes are counted by what the engine did in the function (not reached, step limit,
 size unknown, value unknown), not by reading a few cases.
 
+## Why real vulnerabilities are missed (T-106, 2027-01-03)
+
+The tune half of SecVulEval is split by project (`kbench.part_of`): "make" (208 cases, 13
+found) is read and worked on, "check" (179 cases, 8 found) is only counted. All 195 missed
+cases of "make" were read by four agents, with small programs to find what silences the
+engine. By their judgement 95 of them show in the file to an analyser with more general
+abilities; the others rest on a caller's contract, another file, or a change that fixes
+nothing in that function. What is missing most, and the task for it:
+
+| missing ability | task |
+|---|---|
+| functions of the program that read input are not known as sources; input offsets are lost in pointer arithmetic | T-107 |
+| rules about the order of check and use exist but give up too early | T-108 |
+| the size of a buffer held in a member, and sizes known only as a symbol | T-109 |
+| findings in branchy callees are dropped, aliases are lost in loops | T-110 |
+| null arguments of `memcpy`, untested results kept in members, own allocators | T-111 |
+
+`analyze --engine-log` writes per line what the path engine knew, and `miss_causes.py`
+counts it for the missed cases. About half of the missed functions are cut short by a limit,
+but **that is not why they are missed**: with ten times the limits (steps, states, forks,
+inlined steps) nothing more was found, 2 more clean cases were hit, and the run took 226 s
+instead of about 75 s. The limits stay as they are.
+
 ## All suites after the first round (T-98, 2027-01-02, commit `a3863ba`)
 
 Same sizes as the baseline. Juliet uses the new case list (T-100), in which cases

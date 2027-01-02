@@ -2,6 +2,7 @@
 
 #include "midend/int_type.h"
 
+#include <algorithm>
 #include <climits>
 #include <cstdlib>
 #include <string>
@@ -244,7 +245,61 @@ RangeResult fromFold(const FoldResult& f) {
   return out;
 }
 
+/// `&`, `|`, `^`, `<<`, `>>` of operands that are not both constant. Of a
+/// negative operand only `&` with a natural number and `>>` are known.
+std::optional<TypedRange> bitRange(const std::string& op, const TypedRange& a,
+                                   const TypedRange& b) {
+  const bool shift = op == "<<" || op == ">>";
+  const IntType ct = shift ? promoteType(a.type) : commonType(a.type, b.type);
+  const auto x = convertRange(a, ct);
+  const auto y = convertRange(b, shift ? promoteType(b.type) : ct);
+  if (!x || !y)
+    return std::nullopt;
+  const IntRange &l = x->range, &r = y->range;
+  // An unsigned 64-bit range that ends at LLONG_MAX has no known upper limit.
+  const auto open = [](const TypedRange& v) {
+    return !v.type.isSigned && v.type.width >= 64 && v.range.hi == LLONG_MAX;
+  };
+  const bool natural = l.lo >= 0 && r.lo >= 0;
+  const auto known = [&](long long lo, long long hi) {
+    return TypedRange{ct, IntRange{true, lo, hi}};
+  };
+  if (op == "&") {
+    if (natural)
+      return known(0, std::min(l.hi, r.hi));
+    if (l.lo >= 0 && !open(*x))
+      return known(0, l.hi);
+    if (r.lo >= 0 && !open(*y))
+      return known(0, r.hi);
+  } else if ((op == "|" || op == "^") && natural && !open(*x) && !open(*y)) {
+    return known(op == "|" ? std::max(l.lo, r.lo) : 0, largestUnion(l.hi, r.hi));
+  } else if (shift && r.lo >= 0 && r.hi < static_cast<long long>(ct.width)) {
+    if (op == ">>") {
+      if (open(*x) && r.lo == 0)
+        return std::nullopt;
+      if (open(*x)) // up to UINT64_MAX >> n
+        return known(l.lo >> r.hi, static_cast<long long>(~std::uint64_t{0} >> r.lo));
+      return known(l.lo >= 0 ? l.lo >> r.hi : l.lo >> r.lo,
+                   l.hi >= 0 ? l.hi >> r.lo : l.hi >> r.hi);
+    }
+    if (l.lo >= 0 && l.hi <= (typeRange(ct).hi >> r.hi))
+      return known(l.lo << r.lo, l.hi << r.hi);
+  }
+  return std::nullopt;
+}
+
 } // namespace
+
+long long largestUnion(long long x, long long y) {
+  if (x < 0 || y < 0)
+    return LLONG_MAX;
+  // Where both have a bit, one of them may give it up for all lower ones.
+  for (long long m = 1LL << 62; m; m >>= 1) {
+    if (x & y & m)
+      return ((x - m) | (m - 1)) | y;
+  }
+  return x | y;
+}
 
 RangeResult binaryRange(const std::string& op, const std::optional<TypedRange>& a,
                         const std::optional<TypedRange>& b) {
@@ -257,6 +312,8 @@ RangeResult binaryRange(const std::string& op, const std::optional<TypedRange>& 
       return fromFold(foldBinary(op, a->range.lo, a->type, b->range.lo, b->type));
     if (isComparison(op) || op == "&&" || op == "||")
       out.value = TypedRange{kInt, IntRange{true, 0, 1}};
+    else
+      out.value = bitRange(op, *a, *b);
     return out;
   }
 

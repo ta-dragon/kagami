@@ -24,9 +24,12 @@
 #include "analysis/budget.h"
 #include "analysis/checker.h"
 #include "analysis/defect.h"
+#include "engine/path_engine.h"
 #include "ir/ir.h"
 
 #include <cstddef>
+#include <functional>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -46,6 +49,15 @@ struct DriverResult {
   std::vector<std::string> truncatedFunctions;
 };
 
+/// T-106: follows the exploration of every function and reports nothing.
+class FunctionObserver : public engine::Hooks {
+ public:
+  /// After the last run of `fn`. `run` is null when it was not explored.
+  virtual void finish(const ir::Node& fn, const engine::RunResult* run, bool incomplete) = 0;
+};
+/// One observer per unit.
+using ObserverFactory = std::function<std::unique_ptr<FunctionObserver>()>;
+
 /// Driver options (T-04). An empty budget (steps == 0) is derived from the
 /// level via budgetForLevel.
 struct DriverOptions {
@@ -61,6 +73,7 @@ struct DriverOptions {
   size_t unit = 0;
   /// T-95: what a configuration says about functions without a body.
   const engine::UserModels* models = nullptr;
+  ObserverFactory observer; ///< T-106; empty = none
 };
 
 /// Functions whose IR may lack statements: those with a compile error inside,

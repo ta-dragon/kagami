@@ -424,6 +424,12 @@ DriverResult analyzeHere(const ir::TranslationUnit& tu, const CheckerRegistry& r
     if (engine::Hooks* h = c->pathHooks())
       hooks.push_back(h);
   }
+  // Last, so that the lists of the checkers keep their places.
+  std::unique_ptr<FunctionObserver> observer;
+  if (options.observer && !hooks.empty()) {
+    observer = options.observer();
+    hooks.push_back(observer.get());
+  }
   engine::RunOptions run;
   run.limits = engine::limitsForLevel(options.level);
   run.tu = &tu;
@@ -474,6 +480,8 @@ DriverResult analyzeHere(const ir::TranslationUnit& tu, const CheckerRegistry& r
         run.incomplete = incomplete.count(fn) != 0;
         run.program = program.get();
         engine::RunResult explored = engine::run(*cfg, *fn, hooks, run);
+        if (observer)
+          observer->finish(*fn, &explored, run.incomplete);
         bool truncated = explored.truncated;
         if (!explored.contextual) {
           reports.add(fn, std::move(explored), true, true);
@@ -484,7 +492,14 @@ DriverResult analyzeHere(const ir::TranslationUnit& tu, const CheckerRegistry& r
           // run finds at sinks stands too when the one with calls was cut short,
           // but is not worth a second run by itself.
           run.program = nullptr;
+          if (observer) // the first run is the one that is logged
+            hooks.pop_back();
           engine::RunResult alone = engine::run(*cfg, *fn, hooks, run);
+          if (observer) {
+            hooks.push_back(observer.get());
+            alone.defects.emplace_back();
+            alone.sites.emplace_back();
+          }
           const bool partial = explored.truncated;
           truncated = truncated || alone.truncated;
           reports.add(fn, std::move(explored), false, true);
@@ -493,6 +508,8 @@ DriverResult analyzeHere(const ir::TranslationUnit& tu, const CheckerRegistry& r
         row.result.truncated = truncated;
         if (truncated)
           out.truncatedFunctions.push_back(fn->name);
+      } else if (observer) {
+        observer->finish(*fn, nullptr, incomplete.count(fn) != 0);
       }
     }
     row.others.resize(checkers.size());

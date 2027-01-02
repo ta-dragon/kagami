@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Missed cases of a real-project suite with the diff of their fix (tune half only).
+"""Missed cases of a real-project suite with the diff of their fix (tune half, part "make").
 
   python3 -I show_misses.py <suite root> <results.jsonl> [--seed N] [--first A] [--last B]
                             [--cwe 125,787] [--id TEXT] [--lines N]
@@ -55,6 +55,8 @@ def main():
     total, hits, missed = collections.Counter(), collections.Counter(), []
     for case in cases.values():
         if case["split"] != "tune" or not case["bad"]:
+            continue
+        if kbench.part_of(case["group"]) != "make":
             continue
         if (wanted and not wanted & set(case["cwes"])) or a.id not in case["id"]:
             continue

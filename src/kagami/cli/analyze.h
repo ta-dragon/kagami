@@ -124,6 +124,7 @@ struct AnalyzeOptions {
   std::vector<std::string> clangArgs;  ///< forwarded to each frontend parse
   /// T-95: configuration files naming allocators and the like (--models).
   std::vector<std::string> models;
+  std::string engineLog;      ///< T-106: file for what the engine could not decide; empty = none
   GateOptions gate;           ///< T-62 whole-report gate; all -1 = unset
   DiffAwareOptions diffAware; ///< T-63 explicit v0 hunks; empty = no filter
 };

@@ -80,6 +80,12 @@ def split_of(key):
     return "tune" if hashlib.sha256(key.encode()).digest()[0] < 128 else "holdout"
 
 
+def part_of(project):
+    """The tune half of real projects, split again: rules are written from the
+    cases of "make" and must also find some in "check", whose cases are not read."""
+    return "make" if hashlib.sha256(b"part:" + project.encode()).digest()[0] < 128 else "check"
+
+
 def load_cases(root, pattern=None, split=None):
     with open(os.path.join(root, "cases.jsonl"), encoding="utf-8") as f:
         cases = [json.loads(line) for line in f]
@@ -98,7 +104,7 @@ def linux_env():
             "PATH": os.pathsep.join(p for p in path if not p.startswith("/mnt/"))}
 
 
-def run_batch(kagami, root, work, index, cases, timeout, extra):
+def run_batch(kagami, root, work, index, cases, timeout, extra, log_engine=False):
     """Analyse a batch; one that fails or times out is halved to find the case."""
     tmp = os.path.join(work, f"b{index}")
     shutil.rmtree(tmp, ignore_errors=True)
@@ -123,7 +129,8 @@ def run_batch(kagami, root, work, index, cases, timeout, extra):
     try:
         for cmd in ([kagami, "capture", "--compile-db", cdb, "--snapshot", "s", *store],
                     [kagami, "analyze", "--captured", "s", *store, "--allow-partial",
-                     "--format", "json", "--out", out]):
+                     "--format", "json", "--out", out,
+                     *(["--engine-log", os.path.join(tmp, "engine.jsonl")] if log_engine else [])]):
             p = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
                                timeout=timeout, cwd=tmp, env=linux_env())
             log += p.stdout + p.stderr
@@ -140,8 +147,8 @@ def run_batch(kagami, root, work, index, cases, timeout, extra):
             return {c["id"]: {"error": f"exit {code}", "log": log[-600:],
                                "seconds": seconds} for c in cases}
         mid = len(units) // 2
-        res = run_batch(kagami, root, work, f"{index}l", sum(units[:mid], []), timeout, extra)
-        res.update(run_batch(kagami, root, work, f"{index}r", sum(units[mid:], []), timeout, extra))
+        res = run_batch(kagami, root, work, f"{index}l", sum(units[:mid], []), timeout, extra, log_engine)
+        res.update(run_batch(kagami, root, work, f"{index}r", sum(units[mid:], []), timeout, extra, log_engine))
         return res
     with open(out, encoding="utf-8", errors="replace") as f:
         report = json.load(f)
@@ -174,8 +181,31 @@ def run_batch(kagami, root, work, index, cases, timeout, extra):
                     "checker": d["checker"]["name"], "cwe": d["taxonomy"]["cwe"],
                     "file": path, "line": d["location"]["line"], "function": d["function"],
                     "integrity": d["integrity"], "note": "; ".join(d.get("notes", []))[:200]})
+    if log_engine:
+        attach_engine_log(os.path.join(tmp, "engine.jsonl"), root, cases, res)
     shutil.rmtree(tmp, ignore_errors=True)
     return res
+
+
+def attach_engine_log(path, root, cases, res):
+    """What the engine noted in the function of each "function" case."""
+    wanted = {os.path.realpath(os.path.join(root, f)) for c in cases
+              if c["match"] == "function" for f in c["lines"]}
+    names, log = {}, []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for e in map(json.loads, f):
+            if e["file"] not in names:
+                names[e["file"]] = os.path.realpath(os.path.join(root, e["file"]))
+            if names[e["file"]] in wanted:
+                log.append({**e, "file": os.path.relpath(names[e["file"]], os.path.realpath(root))})
+    for c in cases:
+        if c["match"] != "function":
+            continue
+        (name, _), = c["lines"].items()
+        first, last = c["range"]
+        res[c["id"]]["engine"] = [
+            {**e, "lines": {n: w for n, w in e["lines"].items() if first <= int(n) <= last}}
+            for e in log if e["file"] == os.path.normpath(name) and first <= e["line"] <= last]
 
 
 def unit_status(db, root):
@@ -233,7 +263,8 @@ def cmd_run(a):
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool, \
             open(os.path.join(a.out, "results.jsonl"), "w", encoding="utf-8") as f:
         futures = [pool.submit(run_batch, os.path.abspath(a.kagami), root,
-                               os.path.join(os.path.abspath(a.out), "work"), i, b, a.timeout, a.arg)
+                               os.path.join(os.path.abspath(a.out), "work"), i, b, a.timeout, a.arg,
+                               a.engine_log)
                    for i, b in enumerate(batches)]
         for fut in concurrent.futures.as_completed(futures):
             for case, r in fut.result().items():
@@ -361,6 +392,8 @@ def cmd_score(a):
             n = collections.Counter(v for v, _ in verdicts)
             # "area/kind" groups are also summed per area.
             area = {c["group"].split("/")[0], c["group"], "TOTAL"}
+            if c["match"] == "function" and c["split"] == "tune":
+                area.add(f"PART {part_of(c['group'])}")
             for key in ((c["split"], g) for g in area):
                 t = rows[key]
                 t["errors"] += "error" in r
@@ -384,7 +417,8 @@ def cmd_score(a):
                 wrong += [(c["id"], d) for v, d in verdicts if v == "fp"]
                 others.update(d["checker"] for v, d in verdicts if v == "other")
     for split in ("tune", "holdout"):
-        keys = sorted(k for k in rows if k[0] == split and k[1] != "TOTAL")
+        keys = sorted((k for k in rows if k[0] == split and k[1] != "TOTAL"),
+                      key=lambda k: (k[1].startswith("PART "), k))
         if not keys:
             continue
         print(f"\n[{split}]\n{'group':44} {'recall':>18} {'near':>4} {'clean hit':>16} {'FDR':>7} "
@@ -427,6 +461,8 @@ def main():
     s.add_argument("--sample", type=int, default=0, help="analyse only N cases")
     s.add_argument("--filter")
     s.add_argument("--split", choices=["tune", "holdout"])
+    s.add_argument("--engine-log", action="store_true",
+                   help="keep what the engine could not decide (miss_causes.py)")
     s.add_argument("--arg", action="append", default=[], help="extra compiler argument")
     s = sub.add_parser("score")
     s.add_argument("--root", required=True)

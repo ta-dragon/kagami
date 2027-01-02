@@ -4,6 +4,7 @@
 
 #include "backend/parallel.h"
 #include "capture/command.h"
+#include "checkers/engine_log.h"
 #include "cli/database.h"
 #include "cli/git_diff.h"
 #include "core/path.h"
@@ -602,6 +603,16 @@ AnalyzeResult analyzeDir(const AnalyzeOptions& options, const analysis::CheckerR
   driver.styleOnly = options.styleOnly;
   driver.systemHeaders = options.systemHeaders;
   driver.models = &models;
+  std::ofstream engineLog;
+  if (!options.engineLog.empty()) {
+    engineLog.open(options.engineLog, std::ios::binary);
+    if (!engineLog) {
+      out.exitCode = 3;
+      out.error = "--engine-log " + options.engineLog + ": cannot write the file";
+      return out;
+    }
+    driver.observer = checkers::engineLog(engineLog);
+  }
   backend::ParallelResult analyzed;
   if (isCaptured) {
     driver.projectRoot = root;

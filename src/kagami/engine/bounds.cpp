@@ -60,7 +60,7 @@ std::optional<Bounds> derived(const Context& context, const SymInfo& info, int d
     return std::nullopt;
   }
   if (info.args.size() != 2 || (op != "+" && op != "-" && op != "*" && op != "/" && op != "%" &&
-                                op != "<<" && op != ">>" && op != "&"))
+                                op != "<<" && op != ">>" && op != "&" && op != "|" && op != "^"))
     return std::nullopt;
   const Bounds a = bounds(context, info.args[0], depth);
   const Bounds b = bounds(context, info.args[1], depth);
@@ -91,6 +91,10 @@ std::optional<Bounds> derived(const Context& context, const SymInfo& info, int d
     out = {*a.lo & *b.lo, *a.lo & *b.lo}; // `(4 - align) & 3` of an `align` found to be 0
   } else if (op == "&" && natural && a.hi && b.lo && *b.lo >= 0 && b.hi) {
     out = {0, std::min(*a.hi, *b.hi)};
+  } else if ((op == "|" || op == "^") && natural && b.lo && *b.lo >= 0) {
+    out.lo = op == "|" ? std::max(*a.lo, *b.lo) : 0;
+    if (a.hi && b.hi)
+      out.hi = midend::largestUnion(*a.hi, *b.hi);
   }
   return out;
 }

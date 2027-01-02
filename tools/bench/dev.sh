@@ -61,7 +61,7 @@ score() { # <suite> <root> <kbench run arguments>: run unless the same sources w
   fi
   exec 9>&-
   python3 "$tree/tools/bench/kbench.py" score --root "$root" --out "$dir/$suite" > "$dir/$suite.txt"
-  if [ "$suite" = sec ] || [ "$suite" = sv ]; then grep -E '^TOTAL' "$dir/$suite.txt" | head -1
+  if [ "$suite" = sec ] || [ "$suite" = sv ]; then grep -E '^(TOTAL|PART)' "$dir/$suite.txt" | head -3
   else grep -E '^\[|^TOTAL' "$dir/$suite.txt"; fi
 }
 for step in "${steps[@]}"; do

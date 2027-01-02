@@ -71,6 +71,7 @@ add_library(kagami_core STATIC
   kagami/checkers/dead_code.cpp
   kagami/checkers/dead_error_check.cpp
   kagami/checkers/int_overflow.cpp
+  kagami/checkers/engine_log.cpp
   kagami/checkers/leak.cpp
   kagami/checkers/null_arith.cpp
   kagami/checkers/null_assign_then_check.cpp

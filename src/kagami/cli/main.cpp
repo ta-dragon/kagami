@@ -154,6 +154,8 @@ void printAnalyzeUsage() {
                "  --clang-arg <ARG>    forwarded frontend argument (repeatable)\n"
                "  --models <FILE>      allocators, deallocators, noreturn functions of\n"
                "                       code that is not analyzed (docs/user/models.md)\n"
+               "  --engine-log <FILE>  per function and line, what the path engine could\n"
+               "                       not decide (JSON lines, for work on the analyzer)\n"
                "  --help, -h           this message\n";
 }
 
@@ -551,6 +553,9 @@ int cmdAnalyze(int argc, char** argv) {
       if (!nextValue(i, arg, value))
         return 3;
       options.clangArgs.push_back(std::move(value));
+    } else if (arg == "--engine-log") {
+      if (!nextValue(i, arg, options.engineLog))
+        return 3;
     } else if (arg == "--models") {
       std::string value;
       if (!nextValue(i, arg, value))
