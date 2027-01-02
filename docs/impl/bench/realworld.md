@@ -523,6 +523,70 @@ Not done: a check that follows the read (`ikev1_attr_print`), a length parameter
 that guards only some reads (`isis_print_id`), extents that are not constant,
 and the values a member can hold (point 4, skipped).
 
+### Releases by declaration, null library results, list walks (T-104)
+
+Reported:
+
+- use after release and double free through a function with no body that is the
+  release of an allocator declared in the unit: `void P_free(void*)` (or
+  `(void*, file, line)`) next to `P_malloc`, `P_alloc`, `P_realloc`,
+  `P_strdup`, ... returning a pointer. A `T**` argument, `&local` and interior
+  pointers are left alone;
+- `NULL_RETURNS` for more C and POSIX functions (`localtime_r`, `gmtime_r`,
+  `getpwnam`, `gethostbyname`, `realpath`, `dlopen`, `wcschr`, ...), and for a
+  possibly null result passed to a library function that reads it (`strftime`,
+  `strtol`, `strcasecmp`, `fopen`, `sscanf`, `puts`, ...);
+- `FORWARD_NULL` for a walk that leaves a list (integrity 2): the head is tested,
+  the loop condition reads the next element without the test, and neither the
+  condition nor the body tests the pointer or the link.
+
+What the release rule was measured on, and why it needs the allocator:
+
+| definitions in tune trees | release the argument |
+|---|---|
+| `x_free(T*)` (48) | about 70%: the others release only what `T` holds |
+| `x_free(void*)` | nearly all, but `op_attr_bignum_free` releases what `*attr` holds |
+
+The first version trusted the name and `void*`. It made 70 `USE_AFTER_FREE` and 12
+`DOUBLE_FREE` reports, and those read were wrong: `av_opt_free(void*)` releases
+the options stored in a structure (FFmpeg is checked out in part, so its body was
+not among the measured ones). Its partner `av_opt_malloc` does not exist. A
+second cause was `mutt_mem_free(void*)`, which is given a `T**` and releases
+`*argument`. The price: a project whose allocator has another name (vim: `alloc`,
+`vim_strsave`) gets nothing without `--models`.
+
+SecVulEval tune, before (`d657258`) and after: fixes found 9 → 11 of 387 (gpac
+`gf_odf_vvc_cfg_read_bs`, mruby `mrb_class_real`; tcpdump `zep_print_ts` is
+reported too), fixed versions with a report 13 → 13, reports 7397 → 7404.
+cJSON 1 and zlib 128, unchanged. CASTLE (65.6% / 55.8%, clean 0/43, 2/57), Juliet
+4,000 (86.7% / 81.8%, 26/1935, 47/2065) and SV-COMP (61/604, 64/1396) were
+unchanged with the first version and **were not measured again** after the
+release rule was narrowed.
+
+All new reports of the final version on SecVulEval tune code were judged (distinct
+function and message; fewer than 20):
+
+| report | verdict |
+|---|---|
+| gpac `gf_odf_vvc_cfg_read_bs`, mruby `mrb_class_real`, tcpdump `zep_print_ts` | right: the fixed vulnerabilities |
+| vim `u_add_time` (`localtime` of a time from the undo file) | right |
+| nDPI `parseOptions` (unchecked `strdup` passed to `fopen`) | right; glibc would not crash |
+| nDPI `printFlow` (two), `printResults`; FFmpeg `rtsp_reply_header`; libvncserver `rfbProcessFileTransfer` | right by the standard, hardly possible: the times are current, from a file system or of a narrow range |
+| ImageMagick6 `OrderedPosterizeImageChannel` | wrong: the same `strchr` succeeded before |
+
+Lost: one `FORWARD_BUFFER_OVERFLOW` in gpac `AVI_close` (4 copies over commits and
+fixed versions; an inner loop reuses the index `j` of the outer one, so the report
+was right). Once `gf_free` is a release, the call no longer makes the path engine
+read members afresh. The same code with plain `free` is not reported by the
+baseline either, so this is how the engine treats every known release. It was not
+followed further.
+
+Left out: the buffer one element short. In the two examples (ImageMagick
+`format8BIM`, `ReadWPGImage`) no write past the block is in the function; the
+over-read is in a callee. Only 3 tune fixes add `+ 1` to an allocation. Also left
+out: releases by a typed `x_free(T*)`. The other `CWE-416/415/476/401` misses of
+the tune half showed no further cause that is general and frequent.
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and

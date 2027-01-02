@@ -17,6 +17,17 @@ body, also when the body is in another file of the project:
 - reference counting: a function that frees only when a counter it decrements
   says so (`unref`, `release`) is not taken to free anything.
 
+## Functions known only by their declaration
+
+A function with no body in the project and no entry below is taken to release
+its argument when it is the release of an allocator declared in the same unit:
+`void x_free(void *)` (also `(void *, const char *file, int line)`) next to an
+`x_malloc`, `x_alloc`, `x_calloc`, `x_zalloc`, `x_realloc` or `x_strdup` that
+returns a pointer. The name `…free` alone is not enough (`av_opt_free` releases
+what a structure holds, not the structure), and neither is `void x_free(T *)`.
+Only what may be a heap block is released: `&local` or an array is passed on as
+to any function. `keep NAME` in the configuration turns this off.
+
 ## Functions without a body: the configuration file
 
 ```

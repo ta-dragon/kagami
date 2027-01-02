@@ -1497,8 +1497,11 @@ const FunctionModel* Engine::modelOf(const ir::Node* call, const ir::Node* calle
     return nullptr;
   const FunctionModel* model = findModel(callee->name);
   // Libraries and configured names speak for bodies that are not there.
-  if (!model && !target)
+  if (!model && !target) {
     model = findExternalModel(callee->name, options_.models);
+    if (!model && options_.tu)
+      model = releaseByDeclaration(callee->name, functionType(callee), *options_.tu);
+  }
   // A function of the program that shares a name with a system call.
   if (model &&
       ((model->usesHandle && !args.empty() && isPointerValue(args[0])) ||
@@ -1541,6 +1544,12 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
     return type && i < type->paramTypes.size() ? type->paramTypes[i] : nullptr;
   };
 
+  for (unsigned required = target ? 0 : requiredPointers(name), i = 0; required;
+       required >>= 1, ++i) {
+    if ((required & 1) && i < args.size() && i + 1 < call->kids.size() && isPointerValue(args[i]))
+      deref(st, args[i], call, argExpr(i), true);
+  }
+
   if (model) {
     if (model->stream >= 0 && static_cast<size_t>(model->stream) < args.size() &&
         isPointerValue(args[model->stream]))
@@ -1560,6 +1569,10 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
       const size_t at = static_cast<size_t>(model->releasedArg);
       if (at >= args.size() || at + 1 >= call->kids.size())
         return done(std::move(st), result(name));
+      if (model->releasesByName) {
+        releaseNamed(st, args[at], call, argExpr(at));
+        return done(std::move(st), result(name));
+      }
       if (isResource(model->releases) && model->releases != Family::Mapping &&
           isPointerValue(args[at])) {
         // Closing a closed stream is DOUBLE_FREE's report, not a use as well.

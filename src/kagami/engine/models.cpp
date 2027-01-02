@@ -154,7 +154,8 @@ std::map<std::string, FunctionModel> buildModels() {
 
   // strtok and bsearch keep or call back what they are given: unknown code.
   for (const char* n : {"getenv", "strchr", "strrchr", "strstr", "strpbrk", "memchr", "strtok",
-                        "strtok_r", "bsearch", "localtime", "gmtime", "fgets", "readdir"})
+                        "strtok_r", "bsearch", "localtime", "gmtime", "fgets", "readdir", "wcschr",
+                        "wcsrchr", "wcsstr", "wcspbrk", "wcstok", "wmemchr"})
     m[n].mayReturnNull = true;
   return m;
 }
@@ -225,6 +226,32 @@ const TransferModel* findTransfer(const std::string& name) {
   static const std::map<std::string, TransferModel> transfers = buildTransfers();
   const auto it = transfers.find(name);
   return it == transfers.end() ? nullptr : &it->second;
+}
+
+unsigned requiredPointers(const std::string& name) {
+  static const std::map<std::string, unsigned> required = [] {
+    std::map<std::string, unsigned> m;
+    const auto add = [&](std::initializer_list<const char*> names, unsigned arguments) {
+      for (const char* n : names)
+        m[n] = arguments;
+    };
+    constexpr unsigned first = 1, second = 2, third = 4, fourth = 8;
+    add({"asctime", "atoll", "ctime", "gmtime", "localtime", "mktime", "puts", "printf", "strtod",
+         "strtof", "strtoimax", "strtol", "strtold", "strtoll", "strtoul", "strtoull", "strtoumax",
+         "timegm", "fputs"},
+        first);
+    add({"asctime_r", "ctime_r", "fopen", "gmtime_r", "localtime_r", "sscanf", "strcasecmp",
+         "strcoll", "strcspn", "strncasecmp", "strspn"},
+        first | second);
+    add({"fprintf", "inet_ntop", "strxfrm"}, second);
+    add({"inet_pton"}, second | third);
+    add({"strptime"}, first | second | third);
+    // The buffer may be null when no room is given.
+    add({"strftime", "wcsftime"}, third | fourth);
+    return m;
+  }();
+  const auto it = required.find(name);
+  return it == required.end() ? 0 : it->second;
 }
 
 const FunctionModel* findModel(const std::string& name) {

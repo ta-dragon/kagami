@@ -46,10 +46,17 @@ struct FunctionModel {
   int releasedArg = 0;          ///< which argument is released
   int sizeArg = -1;             ///< allocation of `size` (* `count`) bytes
   int countArg = -1;
+  /// Taken for a release from the declaration alone (external_models.h): only
+  /// what may be a heap block is released, by whatever made it.
+  bool releasesByName = false;
 };
 
 /// nullptr for a function the engine knows nothing about.
 const FunctionModel* findModel(const std::string& name);
+
+/// The arguments a function of the C or POSIX library reads through, which its
+/// model does not already say: bit `i` for argument `i`.
+unsigned requiredPointers(const std::string& name);
 
 /// Which memory a library call reads and writes, and how much of it.
 enum class Transfer {

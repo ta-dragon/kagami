@@ -2,6 +2,8 @@
 
 #include "checkers/null_forward.h"
 
+#include "checkers/list_walk.h"
+
 #include <string>
 
 namespace kagami::checkers {
@@ -21,6 +23,12 @@ void NullForwardChecker::onDeref(engine::Context& context, const engine::DerefEv
   r.symbol = event.name;
   r.decls = event.decls;
   context.report(std::move(r));
+}
+
+std::vector<analysis::AnalysisResult>
+NullForwardChecker::analyzeTranslationUnit(const ir::TranslationUnit& tu,
+                                           analysis::AnalysisBudget& budget) {
+  return listWalkDefects(tu, budget);
 }
 
 } // namespace kagami::checkers

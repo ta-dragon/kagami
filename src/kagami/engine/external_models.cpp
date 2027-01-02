@@ -11,6 +11,7 @@
 
 #include <charconv>
 #include <initializer_list>
+#include <set>
 #include <vector>
 
 namespace kagami::engine {
@@ -191,6 +192,37 @@ Table buildTable() {
   add(t, {"kstrdup", "kstrndup", "kmemdup", "kasprintf"}, block(M, false));
   add(t, {"kfree", "vfree", "kvfree", "kzfree", "kfree_sensitive"}, release(M));
 
+  // POSIX and C: null when there is no such entry, or on failure.
+  for (const char* n : {"crypt",
+                        "dlopen",
+                        "dlsym",
+                        "freopen",
+                        "getcwd",
+                        "getgrent",
+                        "getgrgid",
+                        "getgrnam",
+                        "gethostbyaddr",
+                        "gethostbyname",
+                        "getlogin",
+                        "getprotobyname",
+                        "getprotobynumber",
+                        "getpwent",
+                        "getpwnam",
+                        "getpwuid",
+                        "getservbyname",
+                        "getservbyport",
+                        "gmtime_r",
+                        "inet_ntop",
+                        "lfind",
+                        "localtime_r",
+                        "ptsname",
+                        "realpath",
+                        "strptime",
+                        "tempnam",
+                        "tfind",
+                        "ttyname"})
+    t[n].mayReturnNull = true;
+
   // Never return.
   for (const char* n : {"__assert",
                         "__assert_rtn",
@@ -220,6 +252,39 @@ Table buildTable() {
 const Table& table() {
   static const Table t = buildTable();
   return t;
+}
+
+/// `P_malloc`, `PAlloc`, ... for a release `P_free` or `PFree`: the names of
+/// the allocators it would be the release of. Empty for any other name.
+std::set<std::string> partnersOf(const std::string& name) {
+  std::set<std::string> out;
+  if (name.size() < 4)
+    return out;
+  const std::string prefix = name.substr(0, name.size() - 4);
+  const std::string end = name.substr(name.size() - 4);
+  if (end != "free" && end != "Free" && end != "FREE")
+    return out;
+  for (const char* word : {"alloc", "calloc", "malloc", "mallocz", "realloc", "strdup", "zalloc",
+                           "Alloc", "Calloc", "Malloc", "Realloc", "Strdup", "ALLOC", "MALLOC"})
+    out.insert(prefix + word);
+  return out;
+}
+
+/// A function of one of these names that returns a pointer is declared.
+bool declaresOne(const ir::Node& n, const std::set<std::string>& names) {
+  if (n.kind == ir::Node::Kind::Function)
+    return names.count(n.name) && n.type && n.type->returnType &&
+           n.type->returnType->canonicalKind == ir::Type::Kind::Pointer;
+  for (const ir::Node* k : n.kids) {
+    if (k && declaresOne(*k, names))
+      return true;
+  }
+  return false;
+}
+
+bool isVoidPointer(const ir::Type* t) {
+  return t && t->canonicalKind == ir::Type::Kind::Pointer && t->pointee &&
+         t->pointee->canonicalKind == ir::Type::Kind::Void;
 }
 
 std::vector<std::string_view> words(std::string_view line) {
@@ -322,6 +387,35 @@ std::string parseModels(std::string_view text, UserModels& out) {
     out.functions[std::string(w[1])] = m;
   }
   return {};
+}
+
+const FunctionModel* releaseByDeclaration(const std::string& name, const ir::Type* type,
+                                          const ir::TranslationUnit& unit) {
+  static const FunctionModel model = [] {
+    FunctionModel m = release(Family::Malloc);
+    m.releasesByName = true;
+    return m;
+  }();
+  if (!type || !type->returnType || type->returnType->canonicalKind != ir::Type::Kind::Void ||
+      type->paramTypes.empty() || !isVoidPointer(type->paramTypes[0]))
+    return nullptr;
+  // One that records the caller takes `(pointer, file, line)`.
+  if (type->paramTypes.size() != 1 && type->paramTypes.size() != 3)
+    return nullptr;
+  const std::set<std::string> partners = partnersOf(name);
+  if (partners.empty() || !unit.root || !declaresOne(*unit.root, partners))
+    return nullptr;
+  if (type->paramTypes.size() == 1)
+    return &model;
+  const ir::Type* file = type->paramTypes[1];
+  const ir::Type* line = type->paramTypes[2];
+  const bool where =
+      file && file->canonicalKind == ir::Type::Kind::Pointer && file->pointee &&
+      (file->pointee->canonicalKind == ir::Type::Kind::SChar ||
+       file->pointee->canonicalKind == ir::Type::Kind::Char) &&
+      line &&
+      (line->canonicalKind == ir::Type::Kind::Int || line->canonicalKind == ir::Type::Kind::UInt);
+  return where ? &model : nullptr;
 }
 
 const FunctionModel* findExternalModel(const std::string& name, const UserModels* user) {

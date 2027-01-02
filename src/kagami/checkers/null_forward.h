@@ -17,6 +17,9 @@ class NullForwardChecker final : public PathChecker {
  public:
   NullForwardChecker();
   void onDeref(engine::Context& context, const engine::DerefEvent& event) override;
+  /// The walks that leave a list (list_walk.h).
+  std::vector<analysis::AnalysisResult>
+  analyzeTranslationUnit(const ir::TranslationUnit& tu, analysis::AnalysisBudget& budget) override;
 };
 
 } // namespace kagami::checkers

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "engine/models.h"
+#include "ir/ir.h"
 
 #include <map>
 #include <string>
@@ -35,5 +36,14 @@ std::string parseModels(std::string_view text, UserModels& out);
 /// The model of a function that has no body in the project: the user's
 /// entry, else the library table's. nullptr when neither knows the name.
 const FunctionModel* findExternalModel(const std::string& name, const UserModels* user);
+
+/// A function known only by its declaration that releases its argument: the
+/// release of an allocator of the unit, `void P_free(void*)` (or `(void*, file,
+/// line)`) next to a `P_malloc`, `P_alloc`, `P_realloc`, `P_strdup`, ... that
+/// returns a pointer. The name and `void*` alone do not say it: `av_opt_free`
+/// frees the options a structure holds, not the structure. Neither does
+/// `x_free(T*)`, which often releases only what `T` holds.
+const FunctionModel* releaseByDeclaration(const std::string& name, const ir::Type* type,
+                                          const ir::TranslationUnit& unit);
 
 } // namespace kagami::engine
