@@ -4,6 +4,7 @@
 
 #include "engine/engine_impl.h"
 #include "engine/external_models.h"
+#include "engine/members.h"
 #include "engine/models.h"
 
 #include <algorithm>
@@ -505,6 +506,8 @@ bool isLineEnd(long long c) { return c == 0 || c == '\n' || c == '\r'; }
 
 } // namespace
 
+int readerWidth(const std::string& name) { return readerName(name).width; }
+
 bool isClassTable(const ir::Node* n) {
   n = strip(n);
   if (!n || n->kind != K::Unary || n->kids.empty())
@@ -857,7 +860,7 @@ void Engine::noteParsed(State& st, const Value& v, RegionId region, const ir::Ty
   if (t->width >= 16 && !st.taint.values.find(v.id) && wideThroughCast(at)) {
     Taint taint;
     taint.source = at;
-    taint.flags = Taint::kExternal;
+    taint.flags = Taint::kExternal | Taint::kGuessed;
     st.taint.values[v.id] = taint;
     assembled_[v.id] = {static_cast<int>(t->width), at};
   }
@@ -952,11 +955,13 @@ void Engine::taintAssembled(State& st, const std::string& op, const Value& a, co
   assembled_[out.id] = made;
   Taint taint;
   taint.source = made.at;
-  taint.flags = Taint::kExternal;
+  taint.flags = Taint::kExternal | Taint::kGuessed;
+  const auto type = u_.sym(out.id).type;
+  if (type && made.bits < static_cast<int>(type->width) && made.bits < 63)
+    taint.bits = static_cast<std::uint8_t>(made.bits);
   if (!st.taint.values.find(out.id))
     st.taint.values[out.id] = taint;
-  const auto type = u_.sym(out.id).type;
-  if (type && made.bits < static_cast<int>(type->width) && made.bits < 63) {
+  if (taint.bits) {
     const midend::IntRange r{true, 0, (1LL << made.bits) - 1};
     std::optional<midend::IntRange>& have = st.facts[out.id].range;
     if (!have || have->lo < r.lo || have->hi > r.hi)
@@ -1599,7 +1604,7 @@ TaintPlan Engine::taintBefore(const State& st, const ir::Node* call, const ir::N
       isPointerValue(args[copy->dst])) {
     // `memcpy(&n, p + 4, sizeof n)`: a number read out of given bytes.
     if (const auto at = numberFromBytes(call, args, copy->dst, copy->src)) {
-      Taint t = entering(Taint::kExternal);
+      Taint t = entering(Taint::kExternal | Taint::kGuessed);
       t.source = at;
       step(TaintStep::Op::Set, args[copy->dst], t).toDecls = declsOf(copy->dst);
       return plan;
@@ -1772,7 +1777,7 @@ bool Engine::readerBefore(TaintPlan& plan, const ir::Node* call, const ir::Node*
       type->returnType && (result || type->returnType->canonicalKind == ir::Type::Kind::Void);
   Taint t;
   t.source = call;
-  t.flags = Taint::kExternal;
+  t.flags = Taint::kExternal | Taint::kGuessed;
   bool found = false;
 
   // The value: `read_u16(stream)`, `get_bits(gb, 3)`, `load_le32(p)`.
@@ -1794,8 +1799,9 @@ bool Engine::readerBefore(TaintPlan& plan, const ir::Node* call, const ir::Node*
     }
     // The result must be able to hold what the name says is read.
     if (numbers && static_cast<int>(result->width) >= std::min(width, 32)) {
+      if ((reader.plain || reader.counted) && width < static_cast<int>(result->width) && width < 63)
+        t.bits = static_cast<std::uint8_t>(width);
       plan.steps.push_back({TaintStep::Op::Result, Value{}, t, {}, {}});
-      plan.steps.back().bits = reader.plain || reader.counted ? width : 0;
       return true;
     }
   }
@@ -1859,9 +1865,8 @@ void Engine::taintAfter(State& st, const TaintPlan& plan, const Value& result) {
     case TaintStep::Op::Result:
       if (result.isSym()) {
         st.taint.values[result.id] = s.taint;
-        const auto type = u_.sym(result.id).type;
-        if (s.bits && type && s.bits < static_cast<int>(type->width) && s.bits < 63)
-          st.facts[result.id].range = midend::IntRange{true, 0, (1LL << s.bits) - 1};
+        if (s.taint.bits)
+          st.facts[result.id].range = midend::IntRange{true, 0, (1LL << s.taint.bits) - 1};
       }
       break;
     case TaintStep::Op::ResultText:

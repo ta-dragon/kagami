@@ -74,7 +74,6 @@ struct TaintStep {
   Value to; ///< the pointer whose memory changes
   Taint taint;
   std::vector<int> toDecls, fromDecls; ///< for the trace
-  int bits = 0;                        ///< a Result holds this many bits at most (0: its type's)
 };
 struct TaintPlan {
   const ir::Node* call = nullptr;
@@ -365,6 +364,7 @@ class Engine {
   Value load(State& st, const Place& p, const ir::Node* at);
   bool isByteOfWider(const Value& v, const ir::Type* type) const;
   Value byteOf(State& st, const Value& whole, const Place& p);
+  bool fitsByte(const State& st, const Value& v, const Place& p) const;
   // --- input put together from bytes (taint.cpp) ---------------------------
   /// `v` was just read at `at` from `region`.
   void noteParsed(State& st, const Value& v, RegionId region, const ir::Type* type,

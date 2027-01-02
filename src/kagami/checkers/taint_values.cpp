@@ -141,6 +141,8 @@ Reach reach(const engine::Context& context, const Value& v, int depth) {
     out = *from;
   } else if (const auto taint = context.taintOf(v); taint && info.type) {
     IntRange r = midend::typeRange(*info.type);
+    if (taint->bits && taint->bits < 63)
+      r = midend::meetRange(r, IntRange{true, 0, (1LL << taint->bits) - 1});
     if (taint->has(Taint::kByte))
       r = midend::meetRange(r, IntRange{true, -1, 255});
     if (!taint->external() && taint->has(Taint::kRandom))

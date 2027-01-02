@@ -33,7 +33,8 @@ void fromInput(engine::Context& context, analysis::Defect defect,
   if (op == "+" || op == "-" || op == "*" || op == "&" || op == ">>" || op == "%")
     return;
   const auto taint = context.taintOf(v); // rand() truncates as input does
-  if (!taint || taint->has(engine::Taint::kCharacter | engine::Taint::kByte))
+  if (!taint || taint->has(engine::Taint::kCharacter | engine::Taint::kByte |
+                           engine::Taint::kGuessed))
     return;
   const Reach r = reachOf(context, v);
   const midend::IntRange range = midend::typeRange(*target);

@@ -115,7 +115,11 @@ bool boundedForDigit(const engine::Context& context, const engine::Value& produc
 /// The input a number was computed from, when it can carry it past a limit:
 /// characters are too small for that in an int.
 std::optional<engine::Taint> input(const engine::Context& context, const engine::Value& v) {
-  return context.taintOf(v);
+  // Input by the look of the code does not say that a computation overflows.
+  auto t = context.taintOf(v);
+  if (t && t->has(engine::Taint::kGuessed))
+    return std::nullopt;
+  return t;
 }
 
 /// `-u` of an unsigned number: the wrap-around is what was asked for.

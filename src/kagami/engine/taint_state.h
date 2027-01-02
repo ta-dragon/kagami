@@ -29,6 +29,10 @@ struct Taint {
   static constexpr std::uint16_t kCharacter = 128; ///< one character of a text
   static constexpr std::uint16_t kFirst = 256;     ///< the first character of a text
   static constexpr std::uint16_t kRandom = 512;    ///< rand(): 0 .. maximum
+  /// Input by what the code looks like (a reader's name, bytes put together),
+  /// not by a library that is known: evidence for where a number goes, not for
+  /// what arithmetic may do with it.
+  static constexpr std::uint16_t kGuessed = 1024;
   static constexpr std::uint16_t kChecks = kLow | kHigh | kZero | kText | kLength;
 
   const ir::Node* source = nullptr; ///< where it entered the program
@@ -36,6 +40,7 @@ struct Taint {
   std::uint32_t maxLength = 0; ///< longest text in characters; 0: no limit
   std::uint32_t from = 0;      ///< region: the text a character was read from
   std::uint32_t alias = 0;     ///< symbol: abs(x), toupper(c): checks reach x
+  std::uint8_t bits = 0;       ///< unsigned and no wider than this; 0: its type's
 
   bool has(std::uint16_t f) const { return (flags & f) != 0; }
   bool external() const { return has(kExternal); }
@@ -50,6 +55,9 @@ inline Taint mergeTaint(const Taint& a, const Taint& b) {
   out.flags = static_cast<std::uint16_t>((out.flags & ~Taint::kChecks) | checks);
   if ((a.flags | b.flags) & Taint::kExternal)
     out.flags |= Taint::kExternal;
+  if ((a.external() && !a.has(Taint::kGuessed)) || (b.external() && !b.has(Taint::kGuessed)))
+    out.flags &= static_cast<std::uint16_t>(~Taint::kGuessed);
+  out.bits = !a.bits || !b.bits ? 0 : a.bits > b.bits ? a.bits : b.bits;
   out.maxLength = !a.maxLength || !b.maxLength ? 0
                   : a.maxLength > b.maxLength  ? a.maxLength
                                                : b.maxLength;

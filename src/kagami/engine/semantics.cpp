@@ -227,9 +227,12 @@ Value Engine::convert(State& st, Value v, const ir::Type* type) {
                                              (t->isSigned ? "s" : "u") + (t->isBool ? "b" : ""),
                                          {v}, *t));
   // `int id = read_u32();` is negative for half of what can be read.
-  if (t->isSigned && !from->isSigned && from->width == t->width && t->width >= 16 &&
-      !from->isBool && fromCall(v, 0))
-    st.facts[out.id].wraps = true;
+  // So is one read from input, however it got here.
+  if (t->isSigned && !from->isSigned && from->width == t->width && t->width >= 16 && !from->isBool) {
+    const auto input = st.taint.values.empty() ? std::nullopt : valueTaint(st, v);
+    if (fromCall(v, 0) || (input && input->external() && !input->has(Taint::kHigh)))
+      st.facts[out.id].wraps = true;
+  }
   return out;
 }
 
@@ -936,7 +939,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   }
   if (const Value* v = st.store.find(p.region)) {
     if (v->kind != Value::Kind::Uninit)
-      return isByteOfWider(*v, p.type) ? byteOf(st, *v, p) : *v;
+      return isByteOfWider(*v, p.type) && !fitsByte(st, *v, p) ? byteOf(st, *v, p) : *v;
   } else if (!unwritten(st, p.region)) {
     const Value v = fresh(p.name, p.type);
     st.store[p.region] = v;
@@ -980,6 +983,16 @@ bool Engine::isByteOfWider(const Value& v, const ir::Type* type) const {
   const auto read = midend::intTypeOf(type);
   const auto held = read && read->width == 8 && !read->isBool ? intTypeOfValue(v) : std::nullopt;
   return held && held->width > 8;
+}
+
+/// A member or variable declared as a byte which was given a number known to
+/// fit: it holds that number, not a part of it.
+bool Engine::fitsByte(const State& st, const Value& v, const Place& p) const {
+  if (u_.get(p.region).kind == RegionKind::Element)
+    return false;
+  const auto r = range(st, v);
+  const auto t = midend::intTypeOf(p.type);
+  return r && t && midend::fitsType(*r, *t);
 }
 
 /// One of its bytes: a number of its own, from the same place.
