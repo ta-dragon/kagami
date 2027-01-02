@@ -16,6 +16,12 @@
 namespace kagami::checkers {
 
 struct ShortCheck {
+  enum class Why {
+    PastCheck,   ///< more bytes than a check before it covers
+    BeforeCheck, ///< read first, checked afterwards
+    AfterLoop    ///< read where a loop may have stopped at the end
+  };
+  Why why = Why::PastCheck;
   ir::SourceLocation read;  ///< the access past the checked bytes
   ir::SourceLocation check; ///< the check it goes by
   std::string pointer;      ///< as the access names it
