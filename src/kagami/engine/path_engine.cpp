@@ -1308,6 +1308,25 @@ bool isNullTest(const ir::Node* n) {
   return false;
 }
 
+/// `&&` or `||` with a constant operand: code switched off or on by whoever
+/// configured the build, not a mistake about values.
+bool switchedByConstant(const ir::Node* n) {
+  n = strip(n);
+  if (!n)
+    return false;
+  if (n->kind == K::Binary && (n->opSpelling == "&&" || n->opSpelling == "||")) {
+    for (const ir::Node* k : n->kids) {
+      const ir::Node* operand = strip(k);
+      while (operand && operand->kind == K::Unary && operand->opSpelling == "!" &&
+             !operand->kids.empty())
+        operand = strip(operand->kids.front());
+      if (operand && operand->kind == K::IntegerLiteral)
+        return true;
+    }
+  }
+  return std::any_of(n->kids.begin(), n->kids.end(), switchedByConstant);
+}
+
 } // namespace
 
 void Engine::logCondition(const State& before, const ir::Node* cond, const ir::Node* stmt,
@@ -1375,12 +1394,59 @@ void Engine::logCondition(const State& before, const ir::Node* cond, const ir::N
   log.summary.fromLength = log.summary.fromLength || fromLength;
 }
 
+bool Engine::decidedLocally(const ir::Node* cond, bool outcome) {
+  const auto at = std::find_if(cfg_.blocks.begin(), cfg_.blocks.end(),
+                               [&](const CfgBlock& b) { return b.cond == cond; });
+  if (at == cfg_.blocks.end() || !frame_ || switchedByConstant(cond))
+    return false;
+  std::vector<std::vector<unsigned>> preds(cfg_.blocks.size());
+  for (const CfgBlock& b : cfg_.blocks) {
+    for (const CfgEdge& e : b.succs)
+      preds[e.target].push_back(b.id);
+  }
+  std::vector<unsigned> chain{at->id};
+  while (preds[chain.back()].size() == 1 && chain.size() < 8 &&
+         !contains(chain, preds[chain.back()].front()))
+    chain.push_back(preds[chain.back()].front());
+
+  Program* const program = options_.program;
+  options_.program = nullptr; // a call is code that may do anything
+  quiet_ = true;
+  std::vector<State> states(1);
+  for (auto b = chain.rbegin(); b != chain.rend(); ++b) {
+    for (const ir::Node* s : cfg_.blocks[*b].stmts) {
+      std::vector<State> next;
+      for (State& st : states) {
+        std::vector<State> after = exec(*frame_, std::move(st), s);
+        next.insert(next.end(), std::make_move_iterator(after.begin()),
+                    std::make_move_iterator(after.end()));
+      }
+      states = std::move(next);
+      if (states.size() > 8)
+        states.clear();
+    }
+  }
+  bool decided = !states.empty();
+  for (State& st : states) {
+    Conds outs = condition(std::move(st), cond, at->branch);
+    unlinked(outs, at->branch);
+    decided = decided && !outs.empty() && std::all_of(outs.begin(), outs.end(), [&](const auto& c) {
+                return c.truth == outcome;
+              });
+  }
+  quiet_ = false;
+  options_.program = program;
+  return decided;
+}
+
 void Engine::finishConditions() {
-  if (truncated_ || options_.incomplete)
+  if (options_.incomplete)
     return; // "on every path" cannot be claimed
   std::vector<std::pair<int, ConditionLog*>> ordered;
   for (auto& [node, log] : conditions_) {
-    if (log.seen && log.sawTrue != log.sawFalse)
+    // Of a function explored in part, only what does not rest on the paths.
+    if (log.seen && log.sawTrue != log.sawFalse &&
+        (!truncated_ || decidedLocally(node, log.sawTrue)))
       ordered.emplace_back(node->id, &log);
   }
   std::sort(ordered.begin(), ordered.end(),

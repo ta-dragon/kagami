@@ -189,6 +189,10 @@ class Engine {
   std::string fingerprint(const State& st) const;
   void exitPath(State st, ExitKind kind, const ir::Node* node, const Value& value);
   void finishConditions();
+  /// The condition goes the way `outcome` says after the statements that
+  /// always lead to it, whatever was before them: no path left unexplored can
+  /// make it go the other way.
+  bool decidedLocally(const ir::Node* cond, bool outcome);
   /// Leaks of objects nothing refers to any more, on a path that traps.
   void lostObjects(const State& st, const ir::Node* at);
   bool step();
