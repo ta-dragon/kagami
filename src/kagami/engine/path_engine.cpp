@@ -133,8 +133,17 @@ void Engine::collectDeclarations(const ir::Node& fn) {
     return;
   std::set<int>& own = own_[&fn];
   explored_.push_back(&fn);
+  std::vector<const ir::Node*> declared;
+  bool jumps = false;
   // Allocation sites are numbered in the order the functions are explored.
   walkNodes(fn, [&](const ir::Node& n) {
+    jumps = jumps || n.kind == K::Goto || n.kind == K::Switch;
+    if (n.kind == K::DeclStmt) {
+      for (const ir::Node* k : n.kids) {
+        if (k && k->kind == K::Var && k->declId >= 0 && !k->hasStaticStorage && !k->isImplicit)
+          declared.push_back(k);
+      }
+    }
     if (n.declId >= 0 && (n.kind == K::Var || n.kind == K::ParmVar)) {
       names_[n.declId] = n.name;
       decls_[n.declId] = &n;
@@ -195,6 +204,8 @@ void Engine::collectDeclarations(const ir::Node& fn) {
             (file ? "res" : "heap") + std::to_string(sites_[&n]);
     }
   });
+  if (jumps)
+    skippable_[&fn] = std::move(declared);
   watchConditions(fn);
 }
 
@@ -307,6 +318,7 @@ bool Engine::step() {
   if (frame_->depth > 0) { // callees have a budget of their own
     if (inlineSteps_ >= frame_->stepLimit) {
       frame_->outOfSteps = true;
+      frame_->failedBySteps = frame_->failedBySteps || !frame_->failed;
       truncate();
       return false;
     }
@@ -329,7 +341,7 @@ void Engine::explore(Frame& f, std::vector<State> initial) {
   f.plain.assign(f.cfg->blocks.size(), 0);
   for (State& st : initial)
     f.work[{f.shape->order[0], f.sequence++}] = {0, std::move(st)};
-  while (!f.work.empty() && !stopped_ && !(f.depth > 0 && f.failed)) {
+  while (!f.work.empty() && !stopped_ && !f.outOfSteps) {
     auto node = f.work.extract(f.work.begin());
     processBlock(f, node.mapped().first, std::move(node.mapped().second));
   }
@@ -379,8 +391,6 @@ void Engine::processBlock(Frame& f, unsigned block, State state) {
     }
   }
   for (State& st : states) {
-    if (f.depth > 0 && f.failed)
-      return;
     leaveBlock(f, block, std::move(st));
   }
 }
@@ -794,6 +804,7 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code, const ir
     if (changed)
       gone.push_back(region);
   }
+  keepAliased(st, gone, written);
   for (RegionId region : gone) {
     const Value v = *st.store.find(region);
     // Losing track of a pointer is our imprecision, not a leak of the program.
@@ -824,6 +835,25 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code, const ir
   });
   st.relations.clear();
   st.fresh.clear();
+}
+
+void Engine::keepAliased(const State& st, std::vector<RegionId>& gone,
+                         const std::set<int>& written) const {
+  const auto assigned = [&](RegionId region) {
+    const Region& root = u_.get(u_.rootOf(region));
+    return root.kind == RegionKind::Local && written.count(root.key) != 0;
+  };
+  std::unordered_set<SymId> held; // by variables the loop assigns nowhere
+  const std::unordered_set<RegionId> lost(gone.begin(), gone.end());
+  for (const auto& [region, value] : st.store) {
+    if (value.isSym() && !lost.count(region) && u_.rootKind(region) == RegionKind::Local &&
+        !assigned(region))
+      held.insert(value.id);
+  }
+  std::erase_if(gone, [&](RegionId region) {
+    const Value* v = st.store.find(region);
+    return !assigned(region) && v->isSym() && held.count(v->id) != 0;
+  });
 }
 
 /// Forget what no later statement can observe, so that paths can merge.
@@ -1354,6 +1384,25 @@ bool isNullTest(const ir::Node* n) {
   return false;
 }
 
+/// `&&` or `||` with a constant operand: code switched off or on by whoever
+/// configured the build, not a mistake about values.
+bool switchedByConstant(const ir::Node* n) {
+  n = strip(n);
+  if (!n)
+    return false;
+  if (n->kind == K::Binary && (n->opSpelling == "&&" || n->opSpelling == "||")) {
+    for (const ir::Node* k : n->kids) {
+      const ir::Node* operand = strip(k);
+      while (operand && operand->kind == K::Unary && operand->opSpelling == "!" &&
+             !operand->kids.empty())
+        operand = strip(operand->kids.front());
+      if (operand && operand->kind == K::IntegerLiteral)
+        return true;
+    }
+  }
+  return std::any_of(n->kids.begin(), n->kids.end(), switchedByConstant);
+}
+
 } // namespace
 
 void Engine::logCondition(const State& before, const ir::Node* cond, const ir::Node* stmt,
@@ -1421,12 +1470,59 @@ void Engine::logCondition(const State& before, const ir::Node* cond, const ir::N
   log.summary.fromLength = log.summary.fromLength || fromLength;
 }
 
+bool Engine::decidedLocally(const ir::Node* cond, bool outcome) {
+  const auto at = std::find_if(cfg_.blocks.begin(), cfg_.blocks.end(),
+                               [&](const CfgBlock& b) { return b.cond == cond; });
+  if (at == cfg_.blocks.end() || !frame_ || switchedByConstant(cond))
+    return false;
+  std::vector<std::vector<unsigned>> preds(cfg_.blocks.size());
+  for (const CfgBlock& b : cfg_.blocks) {
+    for (const CfgEdge& e : b.succs)
+      preds[e.target].push_back(b.id);
+  }
+  std::vector<unsigned> chain{at->id};
+  while (preds[chain.back()].size() == 1 && chain.size() < 8 &&
+         !contains(chain, preds[chain.back()].front()))
+    chain.push_back(preds[chain.back()].front());
+
+  Program* const program = options_.program;
+  options_.program = nullptr; // a call is code that may do anything
+  quiet_ = true;
+  std::vector<State> states(1);
+  for (auto b = chain.rbegin(); b != chain.rend(); ++b) {
+    for (const ir::Node* s : cfg_.blocks[*b].stmts) {
+      std::vector<State> next;
+      for (State& st : states) {
+        std::vector<State> after = exec(*frame_, std::move(st), s);
+        next.insert(next.end(), std::make_move_iterator(after.begin()),
+                    std::make_move_iterator(after.end()));
+      }
+      states = std::move(next);
+      if (states.size() > 8)
+        states.clear();
+    }
+  }
+  bool decided = !states.empty();
+  for (State& st : states) {
+    Conds outs = condition(std::move(st), cond, at->branch);
+    unlinked(outs, at->branch);
+    decided = decided && !outs.empty() && std::all_of(outs.begin(), outs.end(), [&](const auto& c) {
+                return c.truth == outcome;
+              });
+  }
+  quiet_ = false;
+  options_.program = program;
+  return decided;
+}
+
 void Engine::finishConditions() {
-  if (truncated_ || options_.incomplete)
+  if (options_.incomplete)
     return; // "on every path" cannot be claimed
   std::vector<std::pair<int, ConditionLog*>> ordered;
   for (auto& [node, log] : conditions_) {
-    if (log.seen && log.sawTrue != log.sawFalse)
+    // Of a function explored in part, only what does not rest on the paths.
+    if (log.seen && log.sawTrue != log.sawFalse &&
+        (!truncated_ || decidedLocally(node, log.sawTrue)))
       ordered.emplace_back(node->id, &log);
   }
   std::sort(ordered.begin(), ordered.end(),
@@ -1452,6 +1548,7 @@ RunResult Engine::run() {
   frame_ = &f;
   State entry;
   taintEntry(entry);
+  declareSkippable(entry, fn_);
   explore(f, {std::move(entry)});
   inCondition_ = true;
   finishConditions();

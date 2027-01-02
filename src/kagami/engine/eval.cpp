@@ -266,6 +266,44 @@ Outs Engine::havocExpression(State st, const ir::Node* n) {
   return out;
 }
 
+namespace {
+
+/// A local of this type holds nothing until written: no constructor runs, and
+/// none could for a dependent type.
+bool startsUnwritten(const ir::Type* type) {
+  const ir::Type* element = type;
+  while (isArrayType(element) && element->elementType)
+    element = element->elementType;
+  if (element && (element->canonicalKind == ir::Type::Kind::Dependent ||
+                  element->canonicalKind == ir::Type::Kind::Unresolved ||
+                  (isRecordType(element) && !element->isPod)))
+    return false;
+  return !isReferenceType(type);
+}
+
+} // namespace
+
+void Engine::declareSkippable(State& st, const ir::Node& fn) {
+  const auto it = skippable_.find(&fn);
+  if (it == skippable_.end())
+    return;
+  for (const ir::Node* var : it->second) {
+    if (!startsUnwritten(var->type))
+      continue;
+    const RegionId region = u_.region(RegionKind::Local, 0, var->declId);
+    havoc(st, region);
+    if (isRecordType(var->type) || isArrayType(var->type))
+      insertSorted(st.uninit, region);
+    else
+      st.store[region] = Value::uninit();
+    PathEvent e;
+    e.kind = PathEvent::Kind::Decl;
+    e.node = var;
+    e.target = var->declId;
+    record(st, std::move(e));
+  }
+}
+
 void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
   const int decl = var->declId;
   if (var->hasStaticStorage || decl < 0) {
@@ -278,13 +316,8 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
   st.taint.text.eraseIf([&](const auto& item) { return u_.within(item.first, region); });
   eraseValue(st.fresh, decl);
   const bool aggregate = isRecordType(var->type) || isArrayType(var->type);
-  const ir::Type* element = var->type;
-  while (isArrayType(element) && element->elementType)
-    element = element->elementType;
-  // A constructor or a dependent type may initialise; what is unknown counts.
-  const bool constructed = element && (element->canonicalKind == ir::Type::Kind::Dependent ||
-                                       element->canonicalKind == ir::Type::Kind::Unresolved ||
-                                       (isRecordType(element) && !element->isPod));
+  // Not so when a constructor or a dependent type may initialise it.
+  const bool plain = startsUnwritten(var->type);
   const ir::Node* init = var->kids.empty() ? nullptr : var->kids.back();
   if (init && isArrayType(var->type)) {
     const ir::Node* s = strip(init);
@@ -293,8 +326,8 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
   }
   // `S s;` in C++ calls a constructor at the variable's name; a trivial one
   // writes nothing.
-  if (const ir::Node* s = strip(init); s && s->kind == K::Call && s->kids.empty() &&
-                                       s->loc.offset == var->loc.offset && !constructed)
+  if (const ir::Node* s = strip(init);
+      s && s->kind == K::Call && s->kids.empty() && s->loc.offset == var->loc.offset && plain)
     init = nullptr;
   if (!init) {
     // `T a[n]`: the only operand is the length.
@@ -318,7 +351,7 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
         u_.setStride(region, each);
       }
     }
-    if (!constructed && !isReferenceType(var->type)) {
+    if (plain) {
       if (aggregate)
         insertSorted(st.uninit, region);
       else

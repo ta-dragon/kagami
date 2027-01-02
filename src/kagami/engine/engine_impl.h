@@ -114,6 +114,8 @@ struct Frame {
   bool failed = false;                ///< a limit cut this call short
   bool readsInput = false;            ///< it has looked at characters from outside
   bool outOfSteps = false;            ///< the limit was stepLimit
+  size_t failedAt = 0;                ///< Engine::inlineSteps_ when it first failed
+  bool failedBySteps = false;         ///< the first limit it met was stepLimit
   std::vector<std::unordered_set<std::string>> visited;
   std::vector<size_t> plain; ///< per block: states outside a loop run through
   std::map<std::pair<int, std::uint64_t>, std::pair<unsigned, State>> work;
@@ -179,6 +181,11 @@ class Engine {
   /// the back edge.
   void widen(State& st, const std::vector<const ir::Node*>& code, const ir::Node* test,
              const std::vector<ir::Node*>& latch);
+  /// Takes from `gone` the memory that equals a variable the loop assigns
+  /// nowhere: the iterations explored did not write it, and the equality is
+  /// taken to hold after any number of them (`data = c->store` outside).
+  void keepAliased(const State& st, std::vector<RegionId>& gone,
+                   const std::set<int>& written) const;
   /// `live` restricts the variables `own`; other frames' variables are kept.
   void collect(State& st, const std::set<int>* live, const std::set<int>* own);
   std::string fingerprint(const State& st) const;
@@ -186,15 +193,24 @@ class Engine {
   void finishConditions();
   /// Allocations this successful path leaves with the caller untested.
   void uncheckedStores(const State& st, const ir::Node* node, const Value& value);
+  /// The condition goes the way `outcome` says after the statements that
+  /// always lead to it, whatever was before them: no path left unexplored can
+  /// make it go the other way.
+  bool decidedLocally(const ir::Node* cond, bool outcome);
   /// Leaks of objects nothing refers to any more, on a path that traps.
   void lostObjects(const State& st, const ir::Node* at);
   bool step();
-  /// A limit cut the current activation short.
+  /// A limit cut the current activation short. A call is still explored as
+  /// far as the limits go, for what is found on the way (T-110); only its
+  /// result is not used.
   void truncate() {
-    if (frame_ && frame_->depth > 0)
-      frame_->failed = true;
-    else
+    if (!frame_ || frame_->depth <= 0) {
       truncated_ = true;
+      return;
+    }
+    if (!frame_->failed)
+      frame_->failedAt = inlineSteps_;
+    frame_->failed = true;
   }
 
   // --- calls (call.cpp) -----------------------------------------------------
@@ -216,6 +232,9 @@ class Engine {
   // --- statements and expressions (eval.cpp) --------------------------------
   std::vector<State> exec(Frame& f, State st, const ir::Node* s);
   void declare(State st, const ir::Node* var, std::vector<State>& out);
+  /// The state a function with `goto` or `switch` starts with: a local whose
+  /// declaration is jumped over is there, and was never written.
+  void declareSkippable(State& st, const ir::Node& fn);
   Outs eval(State st, const ir::Node* n);
   /// `access`: false when only the address is taken (no dereference).
   Places place(State st, const ir::Node* n, bool access);
@@ -558,11 +577,12 @@ class Engine {
   Frame* frame_ = nullptr;
   size_t inlineSteps_ = 0; ///< steps taken in callees
   std::map<const midend::Cfg*, std::unique_ptr<Shape>> shapes_;
-  std::map<const ir::Node*, std::unique_ptr<midend::Cfg>> cfgs_;   ///< without a Program
-  std::map<const ir::Node*, std::set<int>> own_;                   ///< per explored function
-  std::set<const ir::Node*> gaveUp_;                               ///< too costly to explore
-  std::unordered_map<RegionId, std::string> created_;              ///< object → its class
-  std::map<const ir::Node*, std::vector<const ir::Node*>> scoped_; ///< see scopedObjects()
+  std::map<const ir::Node*, std::unique_ptr<midend::Cfg>> cfgs_;      ///< without a Program
+  std::map<const ir::Node*, std::set<int>> own_;                      ///< per explored function
+  std::map<const ir::Node*, std::vector<const ir::Node*>> skippable_; ///< see declareSkippable()
+  std::set<const ir::Node*> gaveUp_;                                  ///< too costly to explore
+  std::unordered_map<RegionId, std::string> created_;                 ///< object → its class
+  std::map<const ir::Node*, std::vector<const ir::Node*>> scoped_;    ///< see scopedObjects()
   /// Symbols a callee read from memory it did not write: the depth it was at.
   std::unordered_map<SymId, int> inputs_;
   /// Characters of unknown position that were read: symbol → the pointer's.

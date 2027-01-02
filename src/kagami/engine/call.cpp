@@ -243,6 +243,7 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
   }
   for (; i < args.size(); ++i)
     escape(in, args[i]); // variadic: what va_arg reads is unknown
+  declareSkippable(in, fn);
 
   f.entryFacts = in.facts;
   f.entryRelations = in.relations.size();
@@ -278,7 +279,10 @@ std::optional<Outs> Engine::exploreCall(const State& st, const ir::Node* call, c
   frame_ = &caller;
 
   if (f.failed) {
-    if (limited && (!f.outOfSteps || whole))
+    // What was explored beyond the failure is extra: the calls after this one
+    // are left the steps they had when it was given up there.
+    inlineSteps_ = std::min(inlineSteps_, f.failedAt);
+    if (limited && (!f.failedBySteps || whole))
       options_.program->noteCostly(fn);
     if (caller.depth == 0)
       gaveUp_.insert(&fn); // do not spend the budget on it again
@@ -461,6 +465,8 @@ void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
   }
   if (options_.program)
     settleObjects(st, value, at);
+  if (f.failed)
+    return; // the result of the call is not used
 
   // The callee's variables end here; whoever still points at one can be told.
   std::vector<RegionId> referred;
@@ -552,7 +558,7 @@ void Engine::leaveCallee(State st, Value value, const ir::Node* at) {
   if (f.returns.size() > options_.limits.forks)
     truncate();
   else if (options_.program && f.returns.size() > options_.limits.calleeReturns)
-    truncate(); // the call will be given up: stop here
+    truncate(); // the call will be given up
 }
 
 } // namespace kagami::engine
