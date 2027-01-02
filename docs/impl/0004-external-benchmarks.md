@@ -54,10 +54,15 @@ python3 tools/bench/kbench.py score --root ~/kagami-bench/castle --out ~/kagami-
   analyses only those.
 - The steps `sec` and `sv` of `dev.sh` score the tune halves of SecVulEval and the
   SV-COMP sample. `show_misses.py` shows missed real cases with the diff of their fix.
-- Benchmark runs of all checkouts share one lock and use `BENCH_JOBS` (10) each, so
-  they queue instead of slowing each other down. The default Juliet sample is 4,000
-  cases; use `SAMPLE=12000` once, for the final before/after numbers. Results of the
-  same sources are reused, so the baseline needs no run of its own.
+- Benchmark runs of all checkouts share one lock and use `BENCH_JOBS` (12) each, so
+  they queue instead of slowing each other down. Results of the same sources are
+  reused for every suite and need no lock.
+- **Who measures what** (waiting for benchmarks was most of the time of T-101 to
+  T-105): the coordinator scores the baseline once before the tasks start, so
+  `dev.sh` on an unchanged checkout answers at once. A task runs only the suite it is
+  about (`sec` for real code), after a change that can move it, and the unit tests. The
+  coordinator runs all suites and all tests on Windows and Linux once per merge.
+  `SAMPLE=12000` is for the record after a round, not for a task.
 - Tests go to `tests/bench/t<task>_test.cpp`, with self-written code: for every new
   detection one test that it is reported and one that the corrected code is silent.
 - CI checks the format: run `clang-format -i` (23.1, `C:\Program Files\LLVM\bin`) on
@@ -103,6 +108,7 @@ Juliet: a sample of 4,000 cases, not the 12,000 of the baseline.
 | + T-105 ([details](bench/svcomp.md)) | 65.6% / 55.8% | 0/43, 2/57 | 86.7% / 81.8% | 1.3% / 2.3% | 2.3% (9/387) | 3.4% (13/387) |
 | + T-101 | 65.6% / 55.8% | 0/43, 2/57 | 86.7% / 81.8% | 1.3% / 2.3% | 3.1% (12/387) | 3.6% (14/387) |
 | + T-102 | 65.6% / 55.8% | 0/43, 2/57 | 86.7% / 81.8% | 1.3% / 2.3% | 4.7% (18/387) | 3.6% (14/387) |
+| + T-103, T-104 | 65.6% / 55.8% | 0/43, 2/57 | 86.7% / 81.8% | 1.3% / 2.3% | 5.4% (21/387) | 3.9% (15/387) |
 
 A sample of T-93's reports on SecVulEval tune code was mostly right (overlapping
 `strcpy`, `%d` for a `long`, `sscanf` results dropped). Ignored

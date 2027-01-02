@@ -390,6 +390,7 @@ class Engine {
   Value allocate(State& st, const ir::Node* site, Family family, bool nonNull);
   /// CWE of releasing `pointer`, 0 when it may well be what an allocator returned.
   int misplaced(const State& st, const Value& pointer, RegionId target) const;
+  void releaseNamed(State& st, const Value& pointer, const ir::Node* node, const ir::Node* expr);
   /// `x = realloc(x, n)`: remember that the only copy of the old pointer is gone.
   void noteReallocOverwrite(State& st, const Place& p, const Value& v, const ir::Node* lhs,
                             const ir::Node* rhs, const ir::Node* node);

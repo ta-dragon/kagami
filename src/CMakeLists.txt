@@ -74,6 +74,7 @@ add_library(kagami_core STATIC
   kagami/checkers/leak.cpp
   kagami/checkers/null_arith.cpp
   kagami/checkers/null_assign_then_check.cpp
+  kagami/checkers/list_walk.cpp
   kagami/checkers/null_forward.cpp
   kagami/checkers/null_returns.cpp
   kagami/checkers/path_checker.cpp

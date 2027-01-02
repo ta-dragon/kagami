@@ -1281,6 +1281,27 @@ void Engine::release(State& st, const Value& pointer, Family family, const ir::N
   record(st, std::move(ev));
 }
 
+/// A release known from a declaration: `&local`, `&s->field` and `p + 1` are
+/// given to it as to any unknown function, not reported. So is a `T**`: such a
+/// function often releases `*argument` and clears it.
+void Engine::releaseNamed(State& st, const Value& pointer, const ir::Node* node,
+                          const ir::Node* expr) {
+  const ir::Node* given = expr; // before the conversion to `void*`
+  while (given && !given->kids.empty() &&
+         (given->kind == ir::Node::Kind::Cast || strip(given) != given))
+    given = given->kind == ir::Node::Kind::Cast ? given->kids.back() : strip(given);
+  const ir::Type* type = typeOf(given);
+  const bool slot = type && type->pointee && isPointerType(type->pointee);
+  const RegionId target =
+      !slot && pointer.isSym() && isPointerValue(pointer) ? targetOf(pointer) : 0;
+  if (!target || misplaced(st, pointer, target)) {
+    escape(st, pointer);
+    return;
+  }
+  const Object* o = st.objects.find(target);
+  release(st, pointer, o && o->family != Family::None ? o->family : Family::Malloc, node, expr);
+}
+
 void Engine::releasePointee(State& st, const Value& address, Family family, const ir::Node* node,
                             const ir::Node* expr) {
   if (!isPointerValue(address) || nullness(st, address) == Nullness::Null ||
