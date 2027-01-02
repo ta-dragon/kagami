@@ -557,6 +557,9 @@ std::optional<Taint> Engine::valueTaint(const State& st, const Value& v, int dep
     if (const auto t = valueTaint(st, a, depth + 1))
       out = out ? mergeTaint(*out, *t) : *t;
   }
+  // `x + 5` and `1 << x` are not as narrow as `x`.
+  if (out && info.op.rfind("cast", 0) != 0)
+    out->bits = 0;
   return out;
 }
 

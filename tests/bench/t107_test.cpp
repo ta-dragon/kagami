@@ -114,7 +114,22 @@ KAGAMI_REVIEW_CASES(
     Case{"byte_member_unchecked", "c", TAINT, true,
          DECLS "extern u32 get_bits(Stream *s, int n);\n"
                "struct h { u8 kind; };\n"
-               "void f(struct h *h, Stream *s){ h->kind = get_bits(s, 8); table[h->kind] = 0; }"});
+               "void f(struct h *h, Stream *s){ h->kind = get_bits(s, 8); table[h->kind] = 0; }"},
+    // A constant moved up by a count from input is not zero; the count is.
+    Case{"divided_by_a_shifted_constant", "c", "DIV_BY_ZERO", false,
+         DECLS "extern u32 get_bits(Stream *s, int n);\n"
+               "int f(Stream *s, int w){ int shift = get_bits(s, 2); return w / (128 << shift); }"},
+    Case{"divided_by_the_count", "c", "DIV_BY_ZERO", true,
+         DECLS "extern u32 get_bits(Stream *s, int n);\n"
+               "int f(Stream *s, int w){ int shift = get_bits(s, 2); return w / shift; }"},
+    Case{"few_bits_made_signed", "c", "BACKWARD_BUFFER_OVERFLOW", false,
+         DECLS "extern u32 read_bits_int(Stream *s, int n);\n"
+               "int f(Stream *s){ int id = read_bits_int(s, 4); if (id >= 16) return 0;\n"
+               "  return table[id]; }"},
+    Case{"all_bits_made_signed", "c", "BACKWARD_BUFFER_OVERFLOW", true,
+         DECLS "extern u32 read_u32(Stream *s);\n"
+               "int f(Stream *s){ int id = read_u32(s); if (id >= 16) return 0;\n"
+               "  return table[id]; }"});
 
 #define BACK "BACKWARD_BUFFER_OVERFLOW"
 #define FRONT "FORWARD_BUFFER_OVERFLOW"

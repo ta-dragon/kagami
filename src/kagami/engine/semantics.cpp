@@ -231,7 +231,10 @@ Value Engine::convert(State& st, Value v, const ir::Type* type) {
   if (t->isSigned && !from->isSigned && from->width == t->width && t->width >= 16 &&
       !from->isBool) {
     const auto input = st.taint.values.empty() ? std::nullopt : valueTaint(st, v);
-    if (fromCall(v, 0) || (input && input->external() && !input->has(Taint::kHigh)))
+    // Unless the reader said how few bits it returns: those all stay positive.
+    const Taint* own = st.taint.values.empty() ? nullptr : st.taint.values.find(v.id);
+    const bool narrow = own && own->bits && own->bits < t->width;
+    if (!narrow && (fromCall(v, 0) || (input && input->external() && !input->has(Taint::kHigh))))
       st.facts[out.id].wraps = true;
   }
   return out;
