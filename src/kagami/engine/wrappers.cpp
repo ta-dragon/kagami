@@ -409,7 +409,8 @@ const WrapperFacts::Uses& WrapperFacts::uses() {
       continue;
     if (fn->declId >= 0 && hasBody(*fn))
       u.defined.insert(fn->declId);
-    std::map<std::string, const ir::Node*> holds; // place → the call it was set from
+    // place → the calls it was set from, on any way here, and not yet used
+    std::map<std::string, std::vector<const ir::Node*>> holds;
     std::set<const ir::Node*> found, tested;
     const std::function<void(const ir::Node*)> ask = [&](const ir::Node* e) {
       e = bare(e);
@@ -423,7 +424,7 @@ const WrapperFacts::Uses& WrapperFacts::uses() {
         ask(e->kids[0]);
         ask(e->kids[1]);
       } else if (const auto it = holds.find(exprText(e)); it != holds.end()) {
-        tested.insert(it->second);
+        tested.insert(it->second.begin(), it->second.end());
       }
     };
     visit(*fn, [&](const ir::Node& n) {
@@ -443,6 +444,13 @@ const WrapperFacts::Uses& WrapperFacts::uses() {
       }
       if (const ir::Node* cond = conditionOf(n))
         ask(cond);
+      // Dereferenced: a later test is not of what was there.
+      const bool through =
+          (n.kind == K::MemberRef && !n.kids.empty() && n.kids.front() && n.kids.front()->type &&
+           n.kids.front()->type->canonicalKind == ir::Type::Kind::Pointer) ||
+          (n.kind == K::Unary && n.opSpelling == "*" && !n.kids.empty());
+      if (through)
+        holds.erase(exprText(bare(n.kids.front())));
       if (n.kind == K::Unary && n.opSpelling == "!" && !n.kids.empty())
         ask(n.kids.front());
       if (n.kind == K::Binary && n.kids.size() == 2) {
@@ -458,7 +466,7 @@ const WrapperFacts::Uses& WrapperFacts::uses() {
           const ir::Node* to = bare(n.kids[0]);
           const ir::Node* from = bare(n.kids[1]);
           if (to && from && from->kind == K::Call)
-            holds[exprText(to)] = from;
+            holds[exprText(to)].push_back(from);
           else if (to)
             holds.erase(exprText(to));
         }
@@ -466,7 +474,7 @@ const WrapperFacts::Uses& WrapperFacts::uses() {
       if (n.kind == K::Var && n.declId >= 0 && !n.kids.empty()) {
         const ir::Node* from = bare(n.kids.back());
         if (from && from->kind == K::Call)
-          holds[n.name] = from;
+          holds[n.name] = {from};
       }
     });
     for (const ir::Node* call : found) {
@@ -503,11 +511,12 @@ bool WrapperFacts::optionalCallback(const ir::Node& fn, int field) {
   const auto calls = u.calls.find(field);
   if (tests == u.tests.end() || calls == u.calls.end() || tests->second.count(&fn))
     return false;
-  // Most of the code that calls it tests it first.
-  size_t untested = 0;
+  // Most of the code that calls it tests it first. A function that only asks
+  // whether it is there (`is_decoder`) guards no call.
+  size_t guarded = 0, untested = 0;
   for (const ir::Node* f : calls->second)
-    untested += tests->second.count(f) == 0;
-  return tests->second.size() >= untested;
+    ++(tests->second.count(f) ? guarded : untested);
+  return guarded > 0 && guarded >= untested;
 }
 
 } // namespace kagami::engine

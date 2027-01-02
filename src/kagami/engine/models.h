@@ -49,6 +49,9 @@ struct FunctionModel {
   /// Taken for a release from the declaration alone (external_models.h): only
   /// what may be a heap block is released, by whatever made it.
   bool releasesByName = false;
+  /// An allocator known from the declaration alone: the block has an owner, and
+  /// nothing is claimed of whether it can be null.
+  bool ownershipOnly = false;
 };
 
 /// nullptr for a function the engine knows nothing about.

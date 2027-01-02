@@ -1173,16 +1173,18 @@ namespace {
 
 /// Some `return` of the function says something else than `success`: it has a
 /// way to tell its caller that it failed.
-bool canSayFailed(const ir::Node& n, bool pointer) {
+bool canSayFailed(const ir::Node& n, bool pointer, bool negative = false) {
   if (n.kind == ir::Node::Kind::Return && !n.kids.empty() && n.kids.front()) {
     const ir::Node& v = *n.kids.front();
     const ir::Node* s = strip(&v);
     const bool zero = ir::isNullConstant(&v) ||
                       (s && s->kind == ir::Node::Kind::IntegerLiteral && s->intValue == 0);
+    if (negative) // an error code: `-1`, `-ENOMEM`
+      return s && s->kind == ir::Node::Kind::Unary && s->opSpelling == "-";
     return pointer ? zero : !zero;
   }
   for (const ir::Node* k : n.kids) {
-    if (k && canSayFailed(*k, pointer))
+    if (k && canSayFailed(*k, pointer, negative))
       return true;
   }
   return false;
@@ -1195,11 +1197,23 @@ void Engine::uncheckedStores(const State& st, const ir::Node* node, const Value&
   if (!type)
     return;
   const bool pointer = isPointerType(type);
-  // Success: 0 of a status, a pointer that is not null.
-  const bool success = pointer ? nullness(st, value) == Nullness::NonNull
-                               : midend::intTypeOf(type) && !type->name.starts_with("bool") &&
-                                     value.kind == Value::Kind::Int && value.bits == 0;
-  if (!success || type->canonicalKind == ir::Type::Kind::Bool)
+  // Success: a pointer that is not null, or 0 of a status. Where errors are
+  // negative, also a count (`return size;`) that no function call gave.
+  if (type->canonicalKind == ir::Type::Kind::Bool)
+    return;
+  bool success = false;
+  if (pointer) {
+    success = nullness(st, value) == Nullness::NonNull;
+  } else if (const auto t = midend::intTypeOf(type)) {
+    if (value.kind == Value::Kind::Int) {
+      success = value.bits == 0;
+    } else if (t->isSigned && value.isSym() && !fromCall(value, 0) &&
+               canSayFailed(fn_, false, true)) {
+      const auto r = knownRange(st, value);
+      success = !r || r->lo >= 0;
+    }
+  }
+  if (!success)
     return;
   std::optional<bool> fails;
   for (const auto& [region, v] : st.store) {

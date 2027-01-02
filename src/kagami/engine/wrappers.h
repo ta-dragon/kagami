@@ -47,8 +47,8 @@ class WrapperFacts {
   /// `type`, looked up once.
   const FunctionModel* allocator(const std::string& name, const ir::Type* type, int declId);
 
-  /// `p->close` is a function pointer that other code of the unit tests before
-  /// it calls it, and `fn` does not: there it may well be null.
+  /// `p->close` is a function pointer that most code of the unit calling it
+  /// tests first, and `fn` does not: there it may well be null.
   bool optionalCallback(const ir::Node& fn, int field);
 
  private:

@@ -482,7 +482,11 @@ const FunctionModel* allocatorByDeclaration(const std::string& name, const ir::T
           return isInteger(a) ||
                  (a && a->canonicalKind == ir::Type::Kind::Pointer && !isVoidPointer(a));
         });
-    static const FunctionModel model = block(Family::Malloc, true);
+    static const FunctionModel model = [] {
+      FunctionModel m = block(Family::Malloc, false);
+      m.ownershipOnly = true;
+      return m;
+    }();
     return fits ? &model : nullptr;
   }
   return nullptr;

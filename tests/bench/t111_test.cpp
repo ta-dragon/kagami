@@ -61,6 +61,14 @@ KAGAMI_REVIEW_CASES(
     // --- what most calls of the unit test ---
     Case{"result_usually_tested", "c", NUL, true,
          PROP "void f(void* p){ const struct V* v = get_prop(p, 9); use(v->n); }"},
+    // Set on either of two ways, tested once after both.
+    Case{"result_tested_after_a_branch", "c", NUL, true,
+         "struct V { int n; }; const struct V* get_prop(void*, int); void use(int);\n"
+         "const struct V* other(void*);\n"
+         "void tested(void* p, int c){ const struct V* v;\n"
+         "  if (c) v = get_prop(p, 1); else v = other(p); if (v) use(v->n);\n"
+         "  if (c) v = get_prop(p, 2); else v = other(p); if (v) use(v->n); }\n"
+         "void f(void* p){ const struct V* v = get_prop(p, 9); use(v->n); }"},
     Case{"result_tested_here_too", "c", NUL, false,
          PROP "void f(void* p){ const struct V* v = get_prop(p, 9); if (v) use(v->n); }"},
     Case{"result_rarely_tested", "c", NUL, false,
@@ -72,6 +80,10 @@ KAGAMI_REVIEW_CASES(
          OPS "void f(struct C* c){ if (c->ops->close) { log_it(); c->ops->close(c); } }"},
     Case{"callback_nobody_tests", "c", NUL, false,
          OPS "void f(struct C* c){ log_it(); c->ops->open(c); }"},
+    Case{"callback_only_asked_about", "c", NUL, false,
+         "struct C; struct O { void (*close)(struct C*); }; struct C { struct O* ops; };\n"
+         "int closes(struct C* c){ return c->ops->close != 0; }\n"
+         "void f(struct C* c){ c->ops->close(c); }"},
     // --- allocators known from their declaration ---
     Case{"program_allocator_leaks", "c", "LEAK", true,
          POOL "int f(void){ struct font* ft = gf_malloc(sizeof(*ft)); if (!ft) return -1;\n"
@@ -79,6 +91,9 @@ KAGAMI_REVIEW_CASES(
     Case{"program_allocator_released", "c", "LEAK", false,
          POOL "int f(void){ struct font* ft = gf_malloc(sizeof(*ft)); if (!ft) return -1;\n"
               "  if (seek(1)) { gf_free(ft); return -2; } add(ft); return 0; }"},
+    // Its own test of the result is an ordinary test.
+    Case{"program_allocator_tested", "c", "DEAD_ERROR_CHECK|NULL_ASSIGN_THEN_CHECK|DEAD_CODE",
+         false, POOL "void f(void){ struct font* ft = gf_malloc(8); if (!ft) return; add(ft); }"},
     Case{"program_block_freed_twice", "c", "DOUBLE_FREE", true,
          POOL "void f(char* s){ char* p = gf_strdup(s); gf_free(p); gf_free(p); }"},
     // --- an allocation left with the caller, never tested ---
@@ -90,6 +105,12 @@ KAGAMI_REVIEW_CASES(
              "  s->buf = malloc(n); if (!s->buf) return -1; return 0; }"},
     Case{"stored_in_output_parameter", "c", NUL, true,
          LIB "int f(char** out, int n){ if (n < 0) return -1; *out = malloc(n); return 0; }"},
+    Case{"stored_then_a_count_returned", "c", NUL, true,
+         LIB "struct S { char* buf; }; int f(struct S* s, int n){ if (n < 0) return -1;\n"
+             "  s->buf = malloc(64); return n; }"},
+    Case{"stored_then_error_returned", "c", NUL, false,
+         LIB "struct S { char* buf; }; int f(struct S* s, int n){ s->buf = malloc(64);\n"
+             "  if (n < 0) { free(s->buf); return -1; } if (!s->buf) return -2; return n; }"},
     // Nothing to report failure with: the caller has to look.
     Case{"stored_by_a_function_that_cannot_fail", "c", NUL, false,
          LIB "struct S { char* buf; }; void f(struct S* s, int n){ s->buf = malloc(n); }"},

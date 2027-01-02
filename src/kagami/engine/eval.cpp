@@ -1611,6 +1611,9 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
       const Value v = allocate(st, call, model->allocates,
                                model->neverNull || model->allocates == Family::Mapping ||
                                    model->allocates == Family::Stack);
+      if (model->ownershipOnly) // null only by what the unit's own tests say
+        u_.sym(v.id).mayBeNull =
+            callee && options_.nullReturners && options_.nullReturners->count(callee->declId);
       if (model->sizeArg >= 0 && static_cast<size_t>(model->sizeArg) < args.size()) {
         const bool counted =
             model->countArg >= 0 && static_cast<size_t>(model->countArg) < args.size();

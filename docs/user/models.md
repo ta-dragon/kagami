@@ -28,6 +28,11 @@ what a structure holds, not the structure), and neither is `void x_free(T *)`.
 Only what may be a heap block is released: `&local` or an array is passed on as
 to any function. `keep NAME` in the configuration turns this off.
 
+The allocator of such a pair (`x_malloc(size)`, `x_calloc`, `x_zalloc`,
+`x_strdup`, ...; not `x_realloc`) gives a block that has to be released: one
+that is lost is a leak. Neither its size nor whether it can fail is taken from
+the declaration.
+
 ## Functions without a body: the configuration file
 
 ```
