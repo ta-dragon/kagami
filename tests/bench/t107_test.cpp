@@ -182,3 +182,20 @@ KAGAMI_REVIEW_CASES(
     Case{"offset_below_no_limit", "c", TAINT, true,
          DECLS "extern u32 read_u32(Stream *s);\n"
                "void f(Stream *s, const u8 *base){ u32 at = read_u32(s); use(*(base + at)); }"});
+
+KAGAMI_REVIEW_CASES(T107Counted,
+                    // The number of bits given to a reader of the program bounds the member.
+                    Case{"member_of_few_bits", "c", FRONT, false,
+                         DECLS
+                         "extern u32 get_bits(Stream *s, int n);\n"
+                         "static u32 bits_log(Stream *s, int n){ return get_bits(s, n); }\n"
+                         "struct h { u32 n; };\n"
+                         "void head(struct h *h, Stream *s){ h->n = bits_log(s, 4); }\n"
+                         "void all(struct h *h){ for (u32 i = 0; i < h->n; i++) table[i] = 0; }"},
+                    Case{"member_of_many_bits", "c", FRONT, true,
+                         DECLS
+                         "extern u32 get_bits(Stream *s, int n);\n"
+                         "static u32 bits_log(Stream *s, int n){ return get_bits(s, n); }\n"
+                         "struct h { u32 n; };\n"
+                         "void head(struct h *h, Stream *s){ h->n = bits_log(s, 12); }\n"
+                         "void all(struct h *h){ for (u32 i = 0; i < h->n; i++) table[i] = 0; }"});

@@ -212,6 +212,20 @@ bool reads(const std::string& name) {
 
 constexpr long long kAny = 1LL << 31;
 
+/// `get_bits(gb, 3)`, `read_int_log(bs, 4, "n")`: the most so many bits hold;
+/// -1 when the call does not say.
+long long countedBits(const ir::Node& call) {
+  const std::string name = lowered(calleeOf(call));
+  if (name.find("bit") == std::string::npos && name.find("read_int") == std::string::npos &&
+      name.find("read_log") == std::string::npos)
+    return -1;
+  for (size_t i = call.kids.size(); i-- > 1;) {
+    if (const auto n = constant(call.kids[i]); n && *n > 0 && *n <= 32)
+      return *n < 31 ? (1LL << *n) - 1 : kAny;
+  }
+  return -1;
+}
+
 /// What the result of a reading call is at most: `get_bits(gb, 3)`,
 /// `read_u16(s)`. A plain `read`, `fread` or `recv` answers how much it read,
 /// which the request bounds.
@@ -224,12 +238,8 @@ long long mostRead(const ir::Node& call) {
   }
   const bool counted =
       name.find("bit") != std::string::npos || name.find("read_int") != std::string::npos;
-  if (counted) {
-    for (size_t i = call.kids.size(); i-- > 1;) {
-      if (const auto n = constant(call.kids[i]); n && *n > 0 && *n <= 32)
-        return *n < 31 ? (1LL << *n) - 1 : kAny;
-    }
-  }
+  if (const long long most = countedBits(call); most >= 0)
+    return most;
   const bool value =
       counted || name.find_first_of("123468") != std::string::npos ||
       name.find("byte") != std::string::npos || name.find("ntoh") != std::string::npos ||
@@ -271,7 +281,14 @@ long long reachOf(const ir::Node* n, const Assigned& locals, const std::set<int>
   switch (n->kind) {
   case K::Call: {
     const auto own = readers.results.find(calleeOf(*n));
-    return own != readers.results.end() ? own->second : mostRead(*n);
+    if (own == readers.results.end())
+      return mostRead(*n);
+    // A reader of so many bits is told how many where it is called.
+    for (size_t i = n->kids.size(); i-- > 1;) {
+      if (const auto bits = constant(n->kids[i]); bits && *bits > 0 && *bits < 31)
+        return std::min(own->second, (1LL << *bits) - 1);
+    }
+    return own->second;
   }
   case K::ArraySubscript: {
     // `p[3]`, a byte of a buffer. `perm[i]` is rather a table.
