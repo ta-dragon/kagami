@@ -179,6 +179,11 @@ class Engine {
   /// the back edge.
   void widen(State& st, const std::vector<const ir::Node*>& code, const ir::Node* test,
              const std::vector<ir::Node*>& latch);
+  /// Takes from `gone` the memory that equals a variable the loop assigns
+  /// nowhere: the iterations explored did not write it, and the equality is
+  /// taken to hold after any number of them (`data = c->store` outside).
+  void keepAliased(const State& st, std::vector<RegionId>& gone,
+                   const std::set<int>& written) const;
   /// `live` restricts the variables `own`; other frames' variables are kept.
   void collect(State& st, const std::set<int>* live, const std::set<int>* own);
   std::string fingerprint(const State& st) const;

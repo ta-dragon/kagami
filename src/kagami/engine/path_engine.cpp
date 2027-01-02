@@ -802,6 +802,7 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code, const ir
     if (changed)
       gone.push_back(region);
   }
+  keepAliased(st, gone, written);
   for (RegionId region : gone) {
     const Value v = *st.store.find(region);
     // Losing track of a pointer is our imprecision, not a leak of the program.
@@ -832,6 +833,25 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code, const ir
   });
   st.relations.clear();
   st.fresh.clear();
+}
+
+void Engine::keepAliased(const State& st, std::vector<RegionId>& gone,
+                         const std::set<int>& written) const {
+  const auto assigned = [&](RegionId region) {
+    const Region& root = u_.get(u_.rootOf(region));
+    return root.kind == RegionKind::Local && written.count(root.key) != 0;
+  };
+  std::unordered_set<SymId> held; // by variables the loop assigns nowhere
+  const std::unordered_set<RegionId> lost(gone.begin(), gone.end());
+  for (const auto& [region, value] : st.store) {
+    if (value.isSym() && !lost.count(region) && u_.rootKind(region) == RegionKind::Local &&
+        !assigned(region))
+      held.insert(value.id);
+  }
+  std::erase_if(gone, [&](RegionId region) {
+    const Value* v = st.store.find(region);
+    return !assigned(region) && v->isSym() && held.count(v->id) != 0;
+  });
 }
 
 /// Forget what no later statement can observe, so that paths can merge.
