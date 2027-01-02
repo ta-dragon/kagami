@@ -40,9 +40,9 @@ const FunctionModel* findExternalModel(const std::string& name, const UserModels
 /// A function known only by its declaration that releases its argument: the
 /// release of an allocator of the unit, `void P_free(void*)` (or `(void*, file,
 /// line)`) next to a `P_malloc`, `P_alloc`, `P_realloc`, `P_strdup`, ... that
-/// returns a pointer. The name and `void*` alone do not say it: `av_opt_free`
-/// frees the options a structure holds, not the structure. Neither does
-/// `x_free(T*)`, which often releases only what `T` holds.
+/// returns a pointer. The name and `void*` alone do not say it: a function may
+/// free only what a structure holds (`x_options_free(void*)`). Neither does
+/// `x_free(T*)`, which often releases only the members of `T`.
 const FunctionModel* releaseByDeclaration(const std::string& name, const ir::Type* type,
                                           const ir::TranslationUnit& unit);
 
