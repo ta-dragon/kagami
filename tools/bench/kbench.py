@@ -253,8 +253,9 @@ def run_shared(a, root, cases):
             sources[f] = args
             owners[f].add(c["id"])
     cases_by_id = {c["id"]: c for c in cases}
-    all_headers = {p for c in cases for p in c.get("lines", {}) if p.endswith(".h")}
-    tasks = [{"id": f, "files": [f], "report_files": [f, *all_headers], "args": args}
+    # Headers, and sources that a unit includes, are reported on as well.
+    named = sorted({p for c in cases for p in c.get("lines", {})})
+    tasks = [{"id": f, "files": [f], "report_files": [f, *(p for p in named if p != f)], "args": args}
              for f, args in sorted(sources.items())]
     # One TU per batch keeps partial-parse diagnostics attributable to a file.
     batches = [[task] for task in tasks]

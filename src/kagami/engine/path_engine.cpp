@@ -153,6 +153,7 @@ void Engine::collectDeclarations(const ir::Node& fn) {
         addressTaken_.insert(target->declId);
     }
     if (n.kind == K::ForRange && n.kids.size() >= 2) {
+      walked_.insert(n.kids[n.kids.size() - 2]);
       for (size_t i = 0; i + 2 < n.kids.size(); ++i)
         ranges_[n.kids[i]->declId] = n.kids[n.kids.size() - 2];
     }
@@ -400,8 +401,9 @@ void Engine::leaveBlock(Frame& f, unsigned block, State state) {
   if (!normal) {
     const ir::Node* last = b.stmts.empty() ? nullptr : strip(b.stmts.back());
     if (f.cfg->fallthroughExit == block) {
-      exitPath(std::move(state), ExitKind::EndOfBody, f.fn,
-               f.depth > 0 ? fresh("(result)", nullptr) : Value{});
+      for (State& left : leaveScope(f, std::move(state), nullptr))
+        exitPath(std::move(left), ExitKind::EndOfBody, f.fn,
+                 f.depth > 0 ? fresh("(result)", nullptr) : Value{});
     } else if (last && last->kind == K::Throw && !exceptions) {
       exitPath(std::move(state), ExitKind::Throw, last, Value{});
     }

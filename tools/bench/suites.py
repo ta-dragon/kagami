@@ -11,6 +11,7 @@ import itertools
 import json
 import os
 import re
+import shutil
 import zlib
 
 
@@ -48,8 +49,12 @@ def _needs_windows(path):
     return False
 
 
+# Header names as Windows sources spell them, where MinGW spells them otherwise.
+WINDOWS_SPELLINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wincase")
+
+
 def _windows_args(root, cxx):
-    args = ["--target=x86_64-w64-mingw32", "-isystem", MINGW]
+    args = ["--target=x86_64-w64-mingw32", "-isystem", MINGW, "-isystem", WINDOWS_SPELLINGS]
     versions = os.path.join(root, MINGW_CXX)
     if cxx and os.path.isdir(versions):
         std = f"{MINGW_CXX}/{sorted(os.listdir(versions))[-1]}/include/c++"
@@ -79,11 +84,15 @@ def _juliet_case(root, name):
     stem = re.sub(r"(_\d\d)([a-e]|_bad|_good\w*|_base)?\.\w+$", r"\1", os.path.basename(sources[0]))
     pre = f"x/{name}/"
     args = ["-I", pre + "src/testcasesupport", "-DINCLUDEMAIN"]
-    # The wide-character cases of these groups pass wide strings to functions
-    # that take them on Windows only (exec, open, LoadLibrary).
-    wide = "wchar_t" in stem and group.split("_")[0] in ("CWE23", "CWE36", "CWE78", "CWE114",
-                                                         "CWE426", "CWE427")
-    if wide or any(_needs_windows(os.path.join(root, pre + s)) for s in sources):
+    # A case for Windows, which a build for Windows would compile: the suite
+    # marks them "w32". The wide-character ones below do not compile for Linux
+    # either (exec, open, LoadLibrary, getenv and snprintf of wide strings).
+    wide = "wchar_t" in stem and (
+        group.split("_")[0] in ("CWE23", "CWE36", "CWE78", "CWE114", "CWE426", "CWE427")
+        or "environment" in stem or "snprintf" in stem)
+    headers = [u for u in files if u.startswith("src/testcases/") and u.endswith(".h")]
+    if wide or "w32" in stem or any(_needs_windows(os.path.join(root, pre + s))
+                                    for s in sources + headers):
         args += _windows_args(root, sources[0].endswith(".cpp"))
     return {"id": f"{stem}#{name.split('-')[0]}", "group": group.split("_")[0], "cwes": cwes,
             "bad": True, "files": [pre + s for s in sources], "dirs": [f"x/{name}"],
@@ -341,6 +350,43 @@ def svcomp(root, split):
 PREPARE = {"castle": castle, "juliet": juliet, "svcomp": svcomp}
 
 
+def _sqlite_as_one(root):
+    """SQLite is meant to be compiled as one unit: its files use each other's
+    static names. A copy of the tree in `one/`, whose headers can be included
+    again, and `all.c`, which includes the sources in the order of its own
+    tool/mksqlite3c.tcl. Lines stay as they are."""
+    tree = os.path.join(root, "x/sqlite-3.21-buggy")
+    shutil.rmtree(os.path.join(root, "one"), ignore_errors=True)
+    where = {}
+    for top, dirs, files in os.walk(tree):
+        dirs.sort()
+        below = os.path.relpath(top, tree)
+        for f in files:
+            if not f.endswith((".c", ".h")):
+                continue
+            with open(os.path.join(top, f), encoding="latin-1", newline="") as source:
+                text = source.read()
+            if f.endswith(".h"):
+                text += "\n#pragma once\n"
+            copy = os.path.normpath(os.path.join("one", below, f)).replace(os.sep, "/")
+            if below.split(os.sep)[0] in (".", "src", "ext"):
+                where.setdefault(f, []).append(copy)
+            os.makedirs(os.path.dirname(os.path.join(root, copy)), exist_ok=True)
+            with open(os.path.join(root, copy), "w", encoding="latin-1", newline="") as out:
+                out.write(text)
+    with open(os.path.join(tree, "tool/mksqlite3c.tcl"), encoding="latin-1") as f:
+        order = re.search(r"^foreach file \{(.*?)^\} \{", f.read(), re.S | re.M).group(1).split()
+    with open(os.path.join(root, "all.c"), "w", encoding="utf-8") as f:
+        f.write("#define SQLITE_CORE 1\n#define SQLITE_AMALGAMATION 1\n"
+                "#define SQLITE_PRIVATE static\n")
+        for name in order:
+            if re.fullmatch(r"\w+\.[ch]", name):
+                # `src` before `ext`, and both before what the build generated.
+                best = min(where[name], key=lambda c: (not c.startswith("one/src/"),
+                                                       not c.startswith("one/ext/"), c))
+                f.write(f'#include "{best}"\n')
+
+
 def _sate6(root, split, name):
     """SARD trace locations in the shared buggy and fixed source trees."""
     truth_dir = os.path.join(os.path.dirname(__file__), "truth")
@@ -369,13 +415,16 @@ def _sate6(root, split, name):
         components.setdefault(find(i), set()).update(r["lines"])
     for i, (r, bad) in enumerate(records):
         half = split("sate6-" + name + ":" + "|".join(sorted(components[find(i)])))
-        tree = ("x/sqlite-3.21-buggy" if name == "sqlite" else
+        tree = ("one" if name == "sqlite" else
                 "x/wireshark-1.2-" + ("buggy" if bad else "fixed"))
         lines = {tree + "/" + p: ns for p, ns in r["lines"].items()}
         sources = [p for p in lines if p.endswith((".c", ".cpp"))]
         if name == "sqlite":
-            args = ["-I", tree, "-I", tree + "/src", "-I", tree + "/ext/rtree",
-                    "-I", tree + "/ext/icu", "-DSQLITE_OS_UNIX=1", "-DHAVE_CONFIG_H"]
+            sources = ["all.c"]
+            args = ["-I", "."]
+            for d in ("", "/src", "/ext/fts3", "/ext/rtree", "/ext/icu", "/ext/session", "/ext/rbu"):
+                args += ["-I", tree + d]
+            args += ["-DSQLITE_OS_UNIX=1", "-DHAVE_CONFIG_H"]
         else:
             args = ["-I", tree, "-I", tree + "/epan", "-DHAVE_CONFIG_H", "-DINET6",
                     "-D_U_=__attribute__((unused))"]
@@ -385,6 +434,7 @@ def _sate6(root, split, name):
 
 
 def sate6_sqlite(root, split):
+    _sqlite_as_one(root)
     return _sate6(root, split, "sqlite")
 
 

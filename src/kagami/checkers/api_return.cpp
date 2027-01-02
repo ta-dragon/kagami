@@ -37,6 +37,10 @@ const std::map<std::string, Ignored>& ignoredTable() {
       t[n] = {252, 3, Impact::Medium, "on failure the buffer is not filled"};
     for (const char* n : {"read", "recv", "recvfrom"})
       t[n] = {252, 3, Impact::Medium, "the number of bytes received is unknown"};
+    // A handle thrown away: whether there is one is unknown, and it cannot be closed.
+    for (const char* n : {"CreateMutexA", "CreateMutexW", "CreateNamedPipeA", "CreateNamedPipeW",
+                          "CreateFileA", "CreateFileW"})
+      t[n] = {252, 3, Impact::Medium, "the handle is lost, and so is whether there is one"};
     t["rename"] = {252, 2, Impact::Low, "the file may still have its old name"};
     t["remove"] = {252, 1, Impact::Low, "the file may still exist"};
     return t;
@@ -63,6 +67,14 @@ bool checkedByStreamState(const FunctionFacts& f, const Node& call) {
   return false;
 }
 
+bool asksLastError(const FunctionFacts& f, const Node& call) {
+  for (const Node* c : f.calls) {
+    if (c->loc.offset > call.loc.offset && isCallTo(c, {"GetLastError"}))
+      return true;
+  }
+  return false;
+}
+
 void uncheckedReturn(const UnitFacts&, const FunctionFacts& f, Sink& sink) {
   for (const Node* call : f.calls) {
     const std::string name = calleeName(*call);
@@ -75,6 +87,9 @@ void uncheckedReturn(const UnitFacts&, const FunctionFacts& f, Sink& sink) {
     if ((name == "read" || name == "recv") && argCount(*call) < 3)
       continue;
     if ((name == "fgets" || name == "fread" || name == "fgetws") && checkedByStreamState(f, *call))
+      continue;
+    // `CreateMutex(...); if (GetLastError() == ...)`: a single-instance mark.
+    if (name.rfind("CreateMutex", 0) == 0 && asksLastError(f, *call))
       continue;
     const Ignored& info = it->second;
     sink.report(f, *call,
@@ -121,13 +136,14 @@ enum class Returns {
 const std::map<std::string, Returns>& returnsTable() {
   static const std::map<std::string, Returns> table = [] {
     std::map<std::string, Returns> t;
-    for (const char* n : {"fgets", "fgetws", "gets", "fopen", "freopen", "fdopen", "popen",
-                          "tmpfile", "opendir", "malloc", "calloc", "realloc", "strdup", "getenv",
-                          "strchr", "strrchr", "strstr", "wcschr", "wcsstr"})
+    for (const char* n :
+         {"fgets",  "fgetws", "gets",    "fopen",   "_wfopen", "freopen", "_wfreopen",
+          "fdopen", "popen",  "tmpfile", "opendir", "malloc",  "calloc",  "realloc",
+          "strdup", "getenv", "strchr",  "strrchr", "strstr",  "wcschr",  "wcsstr"})
       t[n] = Returns::Pointer;
     for (const char* n : {"puts", "fputs", "fputws", "_putws"})
       t[n] = Returns::TextOrEof;
-    for (const char* n : {"putchar", "fputc", "putc", "fputwc", "putwchar"})
+    for (const char* n : {"putchar", "fputc", "putc", "fputwc", "putwc", "putwchar"})
       t[n] = Returns::CharOrEof;
     for (const char* n : {"printf", "fprintf", "sprintf", "snprintf", "wprintf", "fwprintf",
                           "swprintf", "_snprintf", "_snwprintf"})

@@ -59,6 +59,21 @@ const ir::Node* operatorOf(const ir::Node& call) {
   return nullptr;
 }
 
+/// The container and the index of `c[i]` on a standard container, or nulls.
+std::pair<const ir::Node*, const ir::Node*> subscriptOf(const ir::Node& call) {
+  const ir::Node* op = operatorOf(call);
+  if (!op || op->name != "operator[]")
+    return {};
+  std::vector<const ir::Node*> operands;
+  for (const ir::Node* k : call.kids) {
+    if (k && strip(k) != op)
+      operands.push_back(k);
+  }
+  if (operands.size() != 2 || !isContainerType(typeOf(operands[0])))
+    return {};
+  return {operands[0], operands[1]};
+}
+
 const ir::Type* functionType(const ir::Node* callee) {
   const ir::Type* t = callee ? callee->type : nullptr;
   for (int hop = 0; t && t->kind != ir::Type::Kind::Function && hop < 8; ++hop)
@@ -143,6 +158,8 @@ std::vector<State> Engine::exec(Frame& f, State st, const ir::Node* s) {
   std::vector<State> out;
   if (!s)
     return {std::move(st)};
+  if (walked_.count(s))
+    walkContainer(st, s);
   switch (s->kind) {
   case K::DeclStmt: {
     out.push_back(std::move(st));
@@ -193,7 +210,8 @@ std::vector<State> Engine::exec(Frame& f, State st, const ir::Node* s) {
         const RegionId slot = u_.region(RegionKind::Global, 0, RunResult::kReturnSlot);
         o.state.store[slot] = o.value;
       }
-      exitPath(std::move(o.state), ExitKind::Return, s, o.value);
+      for (State& left : leaveScope(f, std::move(o.state), s))
+        exitPath(std::move(left), ExitKind::Return, s, o.value);
     }
     return {};
   }
@@ -289,8 +307,12 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
 
   if (isReferenceType(var->type)) {
     for (PlaceOut& p : place(std::move(st), init, true)) {
-      p.state.store[region] =
-          p.place.region ? Value::address(p.place.region) : fresh(var->name, nullptr);
+      if (p.place.region)
+        p.state.store[region] = Value::address(p.place.region);
+      else if (const RegionId object = madeTemporary(region, init))
+        p.state.store[region] = Value::address(object);
+      else
+        p.state.store[region] = fresh(var->name, nullptr);
       out.push_back(std::move(p.state));
     }
     return;
@@ -320,6 +342,7 @@ void Engine::declare(State st, const ir::Node* var, std::vector<State>& out) {
     } else {
       assign(o.state, target, o.value, var, init, false);
     }
+    declareContainer(o.state, var, region);
     if (text)
       o.state.strings[region] = *text;
     out.push_back(std::move(o.state));
@@ -554,6 +577,12 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
   case K::Cast:
     if (!n->kids.empty())
       return place(std::move(st), n->kids.back(), access);
+    break;
+  case K::Call:
+    if (const auto [object, index] = subscriptOf(*n); object)
+      return elementPlace(std::move(st), n, object, index);
+    if (auto elements = elementReturned(st, n))
+      return std::move(*elements);
     break;
   default:
     break;
@@ -1079,6 +1108,7 @@ Outs Engine::evalConstruct(State st, const ir::Node* n, const ir::Node& ctor) {
   }
   // The object is built in a temporary and copied to where it is wanted.
   const RegionId self = u_.region(RegionKind::Local, 0, -16 - n->id);
+  noteCreated(self, n->type);
   Outs out;
   for (Arguments& a : paths) {
     havoc(a.state, self);
@@ -1109,9 +1139,43 @@ Outs Engine::evalConstruct(State st, const ir::Node* n, const ir::Node& ctor) {
 
 Outs Engine::evalCall(State st, const ir::Node* n) {
   Outs out;
+  // A copy of a container has the elements of the original.
+  if (n->kids.size() == 1 && isContainerType(n->type)) {
+    const ir::Node* source = strip(n->kids.front());
+    if (source && source->kind == K::DeclRef && isContainerType(source->type)) {
+      for (PlaceOut& p : place(std::move(st), source, true)) {
+        Value copy;
+        if (p.place.region) {
+          copy.kind = Value::Kind::Aggregate;
+          copy.id = p.place.region;
+        } else {
+          copy = fresh(source->name, n->type);
+        }
+        out.push_back({std::move(p.state), copy});
+      }
+      return out;
+    }
+  }
+  if (const ir::Node* callee = n->kids.empty() ? nullptr : strip(n->kids.front());
+      callee && callee->kind == K::MemberRef && callee->name.empty() && !callee->kids.empty()) {
+    const ir::Type* object = typeOf(callee->kids.front());
+    if (object && isContainerType(isPointerType(object) ? object->pointee : object)) {
+      if (auto done = containerCall(st, n, callee))
+        return std::move(*done);
+    }
+  }
   if (options_.program && n->declId >= 0) {
     if (const ir::Node* ctor = bodyOf(n->declId, {}))
       return evalConstruct(std::move(st), n, *ctor);
+  }
+  // Copying plain data (`T b = a;`, a struct passed by value) is no call: the
+  // copy holds what the original held.
+  if (n->kids.size() == 1 && n->type && n->type->isPod && isRecordType(n->type) &&
+      !operatorOf(*n)) {
+    const ir::Node* source = strip(n->kids.front());
+    const ir::Type* from = source ? typeOf(source) : nullptr;
+    if (from && isRecordType(from) && Program::recordName(from) == Program::recordName(n->type))
+      return eval(std::move(st), n->kids.front());
   }
   if (n->kids.empty()) {
     out.push_back({std::move(st), fresh("(call)", n->type)});
@@ -1146,11 +1210,18 @@ Outs Engine::evalCall(State st, const ir::Node* n) {
   } else if (isMethod && !callee->kids.empty()) {
     // The object is dereferenced and may be modified.
     const ir::Node* base = callee->kids.front();
-    // A variable of class type is what it says; through a pointer or a
-    // reference a virtual call may reach another body.
-    const bool exact = object && object->kind == K::DeclRef && isRecordType(typeOf(base));
-    const ir::Node* target = method && (!method->isVirtual || exact) ? method : nullptr;
+    // A virtual call reaches the body of the class the object was made with;
+    // of an object of unknown class it may reach any.
+    const bool dynamic = options_.program && (options_.program->isVirtualMethod(callee->declId) ||
+                                              (method && method->isVirtual));
     const auto add = [&](State&& s, RegionId self) {
+      const ir::Node* target = method;
+      if (dynamic) {
+        const std::string made = self ? dynamicType(self) : std::string();
+        target = made.empty() ? nullptr : options_.program->overrider(made, callee->declId);
+      } else if (method && method->isVirtual) {
+        target = nullptr;
+      }
       if (!target)
         handOver(s, self);
       paths.push_back({std::move(s), {}, {}, self ? target : nullptr, self});
@@ -1267,6 +1338,14 @@ void Engine::handOver(State& st, RegionId object) {
 /// An overloaded operator. libclang lists the operands and the operator in
 /// source order, so the callee is not the first child.
 Outs Engine::evalOperatorCall(State st, const ir::Node* n, const ir::Node* op) {
+  if (const auto [container, index] = subscriptOf(*n); container) {
+    Outs out;
+    for (PlaceOut& p : elementPlace(std::move(st), n, container, index)) {
+      const Value v = element(p.state, p.place.region, n);
+      out.push_back({std::move(p.state), v});
+    }
+    return out;
+  }
   std::vector<const ir::Node*> operands;
   for (const ir::Node* k : n->kids) {
     if (k && strip(k) != op)
@@ -1466,7 +1545,7 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
     }
     if (model->allocates != Family::None) {
       // fdopen takes the descriptor over.
-      if (name == "fdopen" && !args.empty())
+      if ((name == "fdopen" || name == "_wfdopen") && !args.empty())
         escape(st, args[0]);
       // mmap and alloca do not return null.
       const Value v = allocate(st, call, model->allocates,
@@ -1560,10 +1639,11 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
   // A `const T*` parameter is there to be read.
   for (size_t i = 0; i < args.size() && i + 1 < call->kids.size(); ++i) {
     const ir::Type* t = param(i);
-    if (!args[i].isSym() || !isConstTarget(t) || !t->pointee ||
-        t->pointee->canonicalKind == ir::Type::Kind::Void)
+    if ((!args[i].isSym() && args[i].kind != Value::Kind::Addr) || !isConstTarget(t) ||
+        !t->pointee || t->pointee->canonicalKind == ir::Type::Kind::Void)
       continue;
-    const Object* o = st.objects.find(targetOf(args[i]));
+    // `&p[0]` reads the freed block as much as `p` does.
+    const Object* o = st.objects.find(u_.rootOf(targetOf(args[i])));
     if (o && o->status == Object::Status::Freed)
       deref(st, args[i], call, argExpr(i), true);
   }
@@ -1655,6 +1735,8 @@ Outs Engine::evalNew(State st, const ir::Node* n) {
         escape(p.state, v);
     }
     const Value v = allocate(p.state, n, n->isArrayForm ? Family::NewArray : Family::New, !nothrow);
+    if (!n->isArrayForm && n->type && v.isSym())
+      noteCreated(u_.sym(v.id).region, n->type->pointee);
     if (built.kind == Value::Kind::Aggregate)
       store(p.state, Place{u_.sym(v.id).region, n->type ? n->type->pointee : nullptr}, built);
     // new T[n]: the size expression is the first operand that is an integer.
@@ -1678,9 +1760,7 @@ Outs Engine::evalDelete(State st, const ir::Node* n) {
   const ir::Node* operand = n->kids.empty() ? nullptr : n->kids.front();
   const ir::Type* t = typeOf(operand);
   const bool record = t && isRecordType(t->pointee);
-  const ir::Node* dtor = options_.program && record && !n->isArrayForm
-                             ? options_.program->destructorOf(t->pointee)
-                             : nullptr;
+  const bool destructs = options_.program && record && !n->isArrayForm;
   const auto done = [&](State&& s, const Value& v, Outs& to, bool destroyed) {
     if (record && !destroyed) {
       // What the destructor releases or keeps is unknown.
@@ -1697,7 +1777,14 @@ Outs Engine::evalDelete(State st, const ir::Node* n) {
   Outs out;
   for (Out& o : values) {
     const Value v = o.value;
-    const RegionId self = dtor && nullness(o.state, v) != Nullness::Null ? targetOf(v) : 0;
+    RegionId self = destructs && nullness(o.state, v) != Nullness::Null ? targetOf(v) : 0;
+    const ir::Node* dtor = nullptr;
+    if (self) {
+      const std::string made = dynamicType(self);
+      dtor = made.empty() ? options_.program->destructorOf(t->pointee)
+                          : options_.program->destructorOf(made, true);
+      self = dtor ? self : 0;
+    }
     const Object* object = self ? o.state.objects.find(u_.rootOf(self)) : nullptr;
     // Deleting twice is reported at the release, not inside the destructor.
     if (self && !(object && object->status == Object::Status::Freed)) {

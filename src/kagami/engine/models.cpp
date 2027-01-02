@@ -29,9 +29,9 @@ std::map<std::string, FunctionModel> buildModels() {
   for (const char* n : {"malloc", "calloc", "aligned_alloc", "strdup", "_strdup", "strndup"})
     m[n] = allocator(Family::Malloc);
   m["strdup"].readsArguments = m["_strdup"].readsArguments = m["strndup"].readsArguments = true;
-  for (const char* n : {"fopen", "fdopen", "tmpfile"})
+  for (const char* n : {"fopen", "_wfopen", "fdopen", "_wfdopen", "tmpfile"})
     m[n] = allocator(Family::File);
-  for (const char* n : {"popen", "_popen"})
+  for (const char* n : {"popen", "_popen", "_wpopen"})
     m[n] = allocator(Family::Pipe);
   m["opendir"] = allocator(Family::Directory);
   m["mmap"] = allocator(Family::Mapping);

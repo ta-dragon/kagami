@@ -1037,6 +1037,10 @@ void Engine::store(State& st, const Place& p, Value v) {
     return;
   }
   const Region target = u_.get(p.region);
+  if (isElementPlace(target)) {
+    putElement(st, p.region, v);
+    return;
+  }
   // Taken before the write below forgets what the target held.
   std::vector<std::pair<std::vector<RegionId>, Taint>> notes;
   if (v.kind == Value::Kind::Aggregate && v.id != p.region)
@@ -1062,8 +1066,10 @@ void Engine::store(State& st, const Place& p, Value v) {
         return u_.rootKind(item.first) == RegionKind::Pointee ||
                u_.rootKind(p.region) == RegionKind::Pointee;
       });
+      // Writing a variable by its name changes no other object's text.
       st.strings.eraseIf([&](const auto& item) {
-        return u_.rootOf(item.first) != target.root && !isPrivate(st, item.first);
+        return u_.rootOf(item.first) != target.root && !isPrivate(st, item.first) &&
+               (p.decl < 0 || u_.rootKind(item.first) == RegionKind::Pointee);
       });
     }
   }

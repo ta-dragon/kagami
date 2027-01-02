@@ -6,15 +6,15 @@
 - いまは **外部ベンチマークで検出率を上げる作業**(0003 の E14、T-84 以降)。やり方・守る規則・基準値は [docs/impl/0004-external-benchmarks.md](docs/impl/0004-external-benchmarks.md)。
 - 作業ブランチは `phase1-review-fixes`(GitHub の ta-dragon/kagami へ push 済み)。`backup/*` と `refs/original` は push しない。
 - タスク Status の単一情報源は [docs/impl/0003-phase1-task-breakdown.md](docs/impl/0003-phase1-task-breakdown.md)。タスクを追記してから着手する。
-- 取り込み済み: T-84〜T-96、T-97a〜c、T-99(83 checker)。推移の表は 0004 の Progress。
-- 次の順番: T-100(ブランチ `t3/t-97b-wrong-path-reports-on-real-code`、実装済み・未取り込み)を確認して取り込む → T-98(全スイートを測り直す)→ T-78b。取り込むたびに Windows と Linux の全テストを通し、CASTLE・Juliet・SecVulEval・cJSON・zlib の値を前後で比べる。
+- 取り込み済み: T-84〜T-96、T-97a〜c、T-99、T-100(83 checker)。推移の表は 0004 の Progress。
+- 次の順番: T-98(全スイートを測り直す)→ T-78b。取り込むたびに Windows と Linux の全テストを通し、CASTLE・Juliet・SecVulEval・cJSON・zlib の値を前後で比べる。
 
 ## Phase 1 の確定記録
 
 | 項目 | Phase 1 の引継ぎ値 |
 |---|---|
 | checker / corpus | 25 checker（defect 23＋unused pair）。T-70 の 400 cases / 1,837 labels で `detection_rate=100.00%`、`fp_rate=0.00%`。**これは挙動の回帰テストの値で、精度ではない**(T-78/R06)。独立コーパスの実測は [docs/impl/corpus-eval-baseline.md](docs/impl/corpus-eval-baseline.md)(P1 目標は未達)。 |
-| 通常テスト | `ctest --test-dir build -C Debug -E sqlite --output-on-failure` → Phase 1 完了時は 534/534、2027-01-02 は Windows 1976/1976・Linux 1958/1958。 |
+| 通常テスト | `ctest --test-dir build -C Debug -E sqlite --output-on-failure` → Phase 1 完了時は 534/534、2027-01-02 は Windows 2021/2021・Linux 2003/2003。 |
 | 実プロジェクト bench | [docs/impl/acceptance-t71.csv](docs/impl/acceptance-t71.csv) を参照。zlib: full **37320 ms** / incremental **77 ms**、cJSON: full **2147 ms** / incremental **34 ms**。両行とも `full_pass=true, incremental_pass=true`。 |
 | roadmap の上限 | full **900000 ms（15 分）**、単一ファイル incremental **60000 ms（60 秒）**。 |
 | sqlite | 通常 ctest は `-E sqlite`。`sqlite3.c` は `KAGAMI_FULL_SAMPLES=1` で gate する。 |
