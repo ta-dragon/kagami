@@ -357,6 +357,9 @@ struct State {
   /// The path took one of them both ways although nothing it saw wrote what
   /// the condition reads: nothing is reported on it.
   bool doubtful = false;
+  /// Which writes the members of records at unknown places have seen
+  /// (Engine::countAt): another number, other contents.
+  long long writes = 0;
   std::int32_t lastEvent = -1;
   TaintState taint;
 

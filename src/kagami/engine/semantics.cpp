@@ -918,10 +918,15 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
   }
   // Which element is read at an unknown index is not known either.
   if (u_.get(p.region).weak) {
-    const Value v = fresh(p.name, p.type);
+    const Region element = u_.get(p.region);
+    const bool counts = options_.members && element.kind == RegionKind::Field &&
+                        !isPointerType(p.type) && options_.members->counts(element.key);
+    const Value v = counts ? countAt(st, p.region, p.name, p.refs, p.type) : fresh(p.name, p.type);
     taintRead(st, p.region, v, p.type);
     if (p.through)
       readThrough_[v.id] = p.through;
+    if (options_.members && isPointerType(p.type))
+      sizeMember(st, p, v);
     return v;
   }
   // A literal ends in NUL: `""[0]` ends the loop that stands on it.
@@ -944,7 +949,7 @@ Value Engine::load(State& st, const Place& p, const ir::Node* at) {
       inputs_[v.id] = frame_->depth;
     taintRead(st, p.region, v, p.type);
     if (options_.members && isPointerType(p.type))
-      sizeMember(st, p.region, v);
+      sizeMember(st, p, v);
     return v;
   }
   // Reading a freed block is USE_AFTER_FREE, whatever it held.
@@ -1062,6 +1067,7 @@ bool Engine::keptByOthers(RegionId region) const {
 
 /// Unknown code ran or an unknown address was written.
 void Engine::clobber(State& st, bool hidden) {
+  countsChanged(st);
   const auto reached = [&](const auto& item) {
     if (isPrivate(st, item.first))
       return false;
@@ -1079,6 +1085,7 @@ void Engine::clobber(State& st, bool hidden) {
 }
 
 void Engine::havoc(State& st, RegionId region) {
+  countsChanged(st);
   forgetStrings(st, region);
   st.store.eraseIf([&](const auto& item) { return u_.within(item.first, region); });
   std::erase_if(st.uninit,
@@ -1104,6 +1111,12 @@ void Engine::store(State& st, const Place& p, Value v) {
     return;
   }
   const Region target = u_.get(p.region);
+  // As below, a member is only written as that member, or with its record.
+  const bool counts = options_.members &&
+                      (v.kind == Value::Kind::Aggregate || p.unionMember ||
+                       (target.kind == RegionKind::Field && options_.members->counts(target.key)));
+  if (counts)
+    countsChanged(st);
   if (isElementPlace(target)) {
     putElement(st, p.region, v);
     return;
@@ -1141,7 +1154,10 @@ void Engine::store(State& st, const Place& p, Value v) {
     }
   }
   if (target.weak) {
+    const long long writes = st.writes;
     havoc(st, target.parent);
+    if (!counts)
+      st.writes = writes;
     noteStore(st, text, p, v);
     escape(st, v); // the element keeps it; where is unknown
     return;

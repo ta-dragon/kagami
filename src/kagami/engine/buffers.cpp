@@ -239,7 +239,102 @@ std::optional<Memory> view(const Context& context, const Value& v, long long str
   return m;
 }
 
+/// `v` is the symbol or computed from it.
+bool mentions(const Universe& u, const Value& v, SymId sym, int depth = 0) {
+  if (!v.isSym() || v.id == 0 || depth > 6)
+    return false;
+  if (v.id == sym)
+    return true;
+  for (const Value& a : u.sym(v.id).args) {
+    if (mentions(u, a, sym, depth + 1))
+      return true;
+  }
+  return false;
+}
+
 } // namespace
+
+std::optional<long long> pastByOrder(const Context& context, const Linear& at, long long length,
+                                     const Linear& size) {
+  if (!at.sym || !size.sym || at.sym == size.sym || at.scale <= 0 || size.scale <= 0)
+    return std::nullopt;
+  const Universe& u = context.universe();
+  const SymId i = at.sym, n = size.sym;
+  // `if (i % 2) continue;` leaves no comparison of `i` itself behind.
+  for (const auto& [sym, facts] : context.state().facts) {
+    const std::string& op = u.sym(sym).op;
+    if (sym != i && (op == "%" || op == "&") && mentions(u, Value::sym(sym), i))
+      return std::nullopt;
+  }
+  std::optional<long long> least;
+  for (const Relation& r : context.state().relations) {
+    const bool left = mentions(u, r.a, i), right = mentions(u, r.b, i);
+    if (!left && !right)
+      continue;
+    const auto a = linearOf(context, r.a), b = linearOf(context, r.b);
+    if (r.op == 0) {
+      // `i != 5` takes one value away; `i % 2 == 0` and `i == n - 1` say more.
+      const auto& mine = left ? a : b;
+      const auto& other = left ? b : a;
+      if (!r.truth && mine && mine->sym == i && other && other->isConstant())
+        continue;
+      return std::nullopt;
+    }
+    // x < y or x <= y, as the path went.
+    const auto& x = r.truth ? a : b;
+    const auto& y = r.truth ? b : a;
+    const long long strict = (r.op == 1) == r.truth ? 1 : 0;
+    const bool sized = mentions(u, r.a, n) || mentions(u, r.b, n);
+    if (x && x->sym == i && y && y->sym == n) {
+      // Only `k * i + c <(=) size + d` with the same factor is worked out.
+      if (x->scale <= 0 || at.scale % x->scale || (x->scale != 1 && strict))
+        return std::nullopt;
+      const long long k = at.scale / x->scale;
+      if (k * y->scale != size.scale)
+        return std::nullopt;
+      const auto room = combine("-", combine("-", y->add, x->add), strict);
+      const auto over =
+          combine("+", combine("*", room, k), combine("-", at.add + length, size.add));
+      if (!over)
+        return std::nullopt;
+      least = least ? std::min(*least, *over) : *over;
+    } else if (sized && !(x && x->sym == n && y && y->sym == i)) {
+      return std::nullopt; // limited by the size in a way not followed
+    }
+  }
+  return least && *least > 0 ? least : std::nullopt;
+}
+
+bool narrowedBelow(const Context& context, const Linear& at, const Linear& size) {
+  if (!at.sym || !size.sym || at.scale <= 0 || size.scale <= 0)
+    return false;
+  const Universe& u = context.universe();
+  const SymInfo& cast = u.sym(size.sym);
+  if (cast.op.rfind("cast", 0) != 0 || cast.args.size() != 1 || !cast.type || !cast.args[0].isSym())
+    return false;
+  const auto wide = linearOf(context, cast.args[0]);
+  if (!wide || !wide->sym || wide->sym == size.sym || wide->scale <= 0)
+    return false;
+  const auto& source = u.sym(wide->sym).type;
+  if (!source)
+    return false;
+  // The largest number the wide expression can be, by type or by a test.
+  long long most = midend::typeRange(*source).hi;
+  if (const Bounds b = boundsOf(context, Value::sym(wide->sym)); b.hi)
+    most = std::min(most, *b.hi);
+  const auto largest = combine("+", combine("*", most, wide->scale), wide->add);
+  if (largest && *largest <= midend::typeRange(*cast.type).hi)
+    return false;
+  for (const Relation& r : context.state().relations) {
+    if (r.op == 0)
+      continue;
+    const auto x = linearOf(context, r.truth ? r.a : r.b);
+    const auto y = linearOf(context, r.truth ? r.b : r.a);
+    if (x && y && x->sym == at.sym && y->sym == wide->sym)
+      return true;
+  }
+  return false;
+}
 
 std::optional<Linear> linearOf(const Context& context, const Value& v) {
   return linear(context, v, 0);

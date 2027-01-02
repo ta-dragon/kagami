@@ -222,7 +222,15 @@ class Engine {
   void divide(State& st, const ir::Node* n, const ir::Node* divisorExpr, const Value& d);
   /// `field` was read as `pointer`: the block it points to is as large as the
   /// member that counts it says.
-  void sizeMember(State& st, RegionId field, const Value& pointer);
+  void sizeMember(State& st, const Place& field, const Value& pointer);
+  /// The number in `a[id].n`, which counts a member block: the same value as
+  /// long as `a`, `id` and the memory are the same, so that a test of it still
+  /// holds where the block is used.
+  Value countAt(const State& st, RegionId region, const std::string& name,
+                const std::vector<int>& refs, const ir::Type* type);
+  /// Memory that may hold such a number was written.
+  void countsChanged(State& st) { st.writes = ++writes_; }
+  long long writes_ = 0;
   /// Computed from what a function without a body here returned.
   bool fromCall(const Value& v, int depth) const;
   /// After a shift the amount is taken to have been in range.

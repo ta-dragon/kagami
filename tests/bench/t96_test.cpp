@@ -139,8 +139,9 @@ KAGAMI_REVIEW_CASES(
               "struct S { char* s; int len; };\n"
               "void make(struct S* s, int n){ s->len=n; s->s=malloc(s->len+1); }\n"
               "void end(struct S* s, int i){ if(i>s->len) return; s->s[i]=0; }"},
-    // Other code of a library may write either member.
-    Case{"library_unit", "c", "OFF_BY_ONE|FORWARD_BUFFER_OVERFLOW", false,
+    // Other code of a library may write either member: what the unit shows is
+    // what the code means, reported as less sure (T-109).
+    Case{"library_unit", "c", "OFF_BY_ONE|FORWARD_BUFFER_OVERFLOW", true,
          "typedef __SIZE_TYPE__ size_t; extern void* malloc(size_t);\n"
          "struct S { char* s; int len; };\n"
          "void make(struct S* s, int n){ s->len=n; s->s=malloc(s->len); }\n"

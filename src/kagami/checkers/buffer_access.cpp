@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
+#include <set>
 
 namespace kagami::checkers {
 
@@ -78,10 +80,97 @@ Bounds smaller(const Bounds& a, const Bounds& b) {
   return out;
 }
 
+/// A variable the access uses is moved by more than one at a time (`i += 4`):
+/// the sizes such loops run over are usually multiples of the step.
+bool stridden(const ir::Node& function, const ir::Node& access) {
+  std::set<int> used;
+  const std::function<void(const ir::Node&)> collect = [&](const ir::Node& n) {
+    if (n.kind == K::DeclRef && n.declId >= 0)
+      used.insert(n.declId);
+    for (const ir::Node* k : n.kids) {
+      if (k)
+        collect(*k);
+    }
+  };
+  collect(access);
+  const std::function<bool(const ir::Node&)> steps = [&](const ir::Node& n) {
+    if (n.kind == K::Binary && n.kids.size() == 2 &&
+        (n.opSpelling == "+=" || n.opSpelling == "-=")) {
+      const ir::Node* to = unwrap(n.kids[0]);
+      const ir::Node* by = unwrap(n.kids[1]);
+      if (to && to->kind == K::DeclRef && used.count(to->declId) &&
+          !(by && by->kind == K::IntegerLiteral && by->intValue == 1))
+        return true;
+    }
+    return std::any_of(n.kids.begin(), n.kids.end(),
+                       [&](const ir::Node* k) { return k && steps(*k); });
+  };
+  return steps(function);
+}
+
+/// The access names no number that may differ from run to run: `p[3]`,
+/// `h->field`, not `p[i]` on the first round of a loop.
+bool fixedPosition(const ir::Node& n) {
+  if (n.kind == K::DeclRef)
+    return !n.type || n.type->isPointer || n.type->arraySize;
+  const size_t named = n.kind == K::Call ? 1 : 0; // the function called
+  return std::all_of(n.kids.begin() + std::min(named, n.kids.size()), n.kids.end(),
+                     [](const ir::Node* k) { return !k || fixedPosition(*k); });
+}
+
 enum class Side { None, Before, After };
 
+/// A size the path does not show to be large enough: a block made here from an
+/// unknown number, and a fixed part of it used.
+struct Doubt {
+  std::string why; ///< empty: the access is past the end on the path as it is
+};
+
+/// Whether the access is run more than once: where a loop is and how often it
+/// ran says more of the size than one round of it does.
+bool repeated(const Context& context, const ir::Node& access) {
+  for (const auto& [head, loop] : context.state().loops) {
+    if (loop.count > 0)
+      return true;
+  }
+  const std::function<bool(const ir::Node&, bool)> inLoop = [&](const ir::Node& n, bool in) {
+    if (&n == &access)
+      return in;
+    in = in || n.kind == K::For || n.kind == K::While || n.kind == K::DoWhile ||
+         n.kind == K::ForRange;
+    return std::any_of(n.kids.begin(), n.kids.end(),
+                       [&](const ir::Node* k) { return k && inLoop(*k, in); });
+  };
+  return inLoop(context.function(), false);
+}
+
+/// The least the block may have when the number it was sized from can be small:
+/// it is input nobody tested for a minimum, or a test let small values through
+/// and the allocation adds to it (`malloc(n + 1)`: `n` may be next to nothing).
+std::optional<long long> smallest(const Context& context, const Memory& m, std::string* why) {
+  if (m.storage != Storage::Heap || !m.allocation || m.computed || m.member || !m.bytes ||
+      m.bytes->isConstant() || m.bytes->scale <= 0 || m.size.hi)
+    return std::nullopt;
+  const Value n = Value::sym(m.bytes->sym);
+  const auto type = context.universe().sym(n.id).type;
+  const engine::Facts* f = context.facts(n);
+  const bool tested = f && !f->openLow && !f->assumed &&
+                      ((f->range && type && f->range->lo > midend::typeRange(*type).lo) ||
+                       std::find(f->excluded.begin(), f->excluded.end(), 0) != f->excluded.end());
+  const bool input = context.taintOf(n).has_value();
+  if (tested && m.size.lo && (input || m.bytes->add > 0)) {
+    *why = "the size is only known to be at least " + std::to_string(*m.size.lo) + " bytes";
+    return m.size.lo;
+  }
+  if (!tested && !m.size.lo && input) {
+    *why = "the size comes from input and is not tested for a minimum";
+    return std::max(0LL, m.bytes->add);
+  }
+  return std::nullopt;
+}
+
 /// Whether the access leaves the object. `reach` receives the byte reached.
-Side judge(const BufferAccess& a, long long* reach) {
+Side judge(const Context& context, const BufferAccess& a, long long* reach, Doubt* doubt) {
   const Memory& m = a.memory;
   if (a.length.hi && *a.length.hi <= 0)
     return Side::None;
@@ -119,6 +208,36 @@ Side judge(const BufferAccess& a, long long* reach) {
     *reach = *over;
     return Side::After;
   }
+  if (a.length.hi && !a.length.lo)
+    return Side::None;
+  // `i < n` and `p[i + 1]` of `n` elements.
+  if (a.at && m.bytes && a.bytes && a.bytes->isConstant() && a.node) {
+    const auto past = engine::pastByOrder(context, *a.at, a.bytes->add, *m.bytes);
+    if (past &&
+        (!stridden(context.function(), *a.node) || context.taintOf(Value::sym(m.bytes->sym)))) {
+      *reach = *past;
+      doubt->why = "the index is only compared with what the block was sized from";
+      return Side::After;
+    }
+  }
+  // `uint16_t count = number * 2; p = malloc(count * k)` indexed up to `number`.
+  if (a.at && m.bytes && engine::narrowedBelow(context, *a.at, *m.bytes)) {
+    *reach = a.bytes ? a.bytes->add : 0;
+    doubt->why = "the block was sized in a narrower type than the number that bounds the index";
+    return Side::After;
+  }
+  // `malloc(n)` with an `n` that can be small, and `p[3]`.
+  if (start.exact() && a.length.exact() && a.node && fixedPosition(*a.node) &&
+      !repeated(context, *a.node)) {
+    std::string why;
+    const auto least = smallest(context, m, &why);
+    const auto far = plusOf(start.lo, a.length.lo);
+    if (least && far && *far > *least) {
+      *reach = *far;
+      doubt->why = why;
+      return Side::After;
+    }
+  }
   return Side::None;
 }
 
@@ -151,9 +270,11 @@ void sourced(const Memory& m, BufferFinding& f) {
 }
 
 /// The finding of one access, if it leaves its object.
-std::optional<BufferFinding> overflow(const BufferAccess& a, const std::string& subject) {
+std::optional<BufferFinding> overflow(const Context& context, const BufferAccess& a,
+                                      const std::string& subject, bool* doubted = nullptr) {
   long long reach = 0;
-  const Side side = judge(a, &reach);
+  Doubt doubt;
+  const Side side = judge(context, a, &reach, &doubt);
   if (side == Side::None)
     return std::nullopt;
   BufferFinding f;
@@ -167,12 +288,18 @@ std::optional<BufferFinding> overflow(const BufferAccess& a, const std::string& 
   if (side == Side::Before)
     f.detail = subject + " can go negative: reaches byte offset " + std::to_string(reach) +
                " (before the start)";
+  else if (!doubt.why.empty())
+    f.detail = subject + " can reach past the end: " + doubt.why;
   else if (a.memory.size.hi)
     f.detail = subject + " can reach byte " + std::to_string(reach) + " of " + bytesText(a.memory) +
                " (past the end)";
   else
     f.detail = subject + " reaches " + std::to_string(reach) + " bytes past the end";
   sourced(a.memory, f);
+  if (!doubt.why.empty())
+    f.integrity = 2;
+  if (doubted)
+    *doubted = !doubt.why.empty();
   f.value = a.start.str();
   return f;
 }
@@ -363,7 +490,8 @@ std::optional<BufferFinding> bufferFinding(const Context& context,
     }
   }
 
-  auto f = overflow(a, subject);
+  bool doubted = false;
+  auto f = overflow(context, a, subject, &doubted);
   if (!f) {
     if (!a.memory.size.hi)
       return std::nullopt;
@@ -386,6 +514,8 @@ std::optional<BufferFinding> bufferFinding(const Context& context,
     missing.value = engine::boundsOf(context, event.index).str();
     return named(missing);
   }
+  if (doubted)
+    return named(*f);
   // Say it in elements.
   const Bounds i = engine::boundsOf(context, event.index);
   const bool before = f->kind == Kind::Before;
@@ -446,7 +576,7 @@ std::optional<BufferFinding> bufferFinding(const Context& context,
   const bool member = a.node->kind == K::MemberRef;
   const std::string subject = member ? "'" + textOf(a.pointer) + "->" + a.node->name + "'"
                                      : "'*(" + textOf(a.pointer) + ")'";
-  auto f = overflow(a, subject);
+  auto f = overflow(context, a, subject);
   if (!f)
     return std::nullopt;
   // Before the start of an object a member access says nothing new.
@@ -753,7 +883,7 @@ std::optional<BufferFinding> sizeArgument(const Call& c) {
   }
   if (!a)
     return std::nullopt;
-  auto f = overflow(*a, c.subject(t.dst));
+  auto f = overflow(c.context, *a, c.subject(t.dst));
   if (f && f->kind == Kind::After && t.op == Transfer::StrNCat)
     f->kind = Kind::SizeArgument;
   return f;
@@ -941,7 +1071,7 @@ std::optional<BufferFinding> bufferFinding(const Context& context, const engine:
   if (auto f = noTerminator(c))
     return f;
   for (const BufferAccess& a : accesses(c)) {
-    auto f = overflow(a, "'" + event.name + "' on buffer '" + textOf(a.pointer) + "'");
+    auto f = overflow(context, a, "'" + event.name + "' on buffer '" + textOf(a.pointer) + "'");
     if (!f)
       continue;
     // A block with room for the characters but not for the terminator.

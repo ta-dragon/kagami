@@ -779,6 +779,8 @@ void Engine::widen(State& st, const std::vector<const ir::Node*>& code, const ir
       cursors.emplace_back(region, it->second->type);
   }
 
+  if (memory)
+    countsChanged(st);
   std::vector<RegionId> gone;
   for (const auto& [region, value] : st.store) {
     const Region& r = u_.get(region);
