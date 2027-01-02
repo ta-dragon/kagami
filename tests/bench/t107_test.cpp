@@ -164,3 +164,21 @@ KAGAMI_REVIEW_CASES(
     Case{"beside_a_buffer_checked", "c", TAINT, false,
          COPY "void f(void *c, const u8 *p, u32 len){ u32 n = p[1] << 8 | p[2];\n"
               "  if (n > len) return; send_out(c, p + 3, n); }"});
+
+KAGAMI_REVIEW_CASES(
+    T107Guessed,
+    // What only looks like input is evidence of where a number goes, not of how
+    // often a loop runs, and a limit that looks like input still limits.
+    Case{"loop_by_a_guess", "c", "UNTRUSTED_LOOP_BOUND", false,
+         DECLS "extern u32 read_u32(Stream *s);\n"
+               "void f(Stream *s){ u32 n = read_u32(s); for (u32 i = 0; i < n; i++) use(i); }"},
+    Case{"loop_by_input", "c", "UNTRUSTED_LOOP_BOUND", true,
+         DECLS "void f(FILE *s){ u32 n; if (fread(&n, 4, 1, s) != 1) return;\n"
+               "  for (u32 i = 0; i < n; i++) use(i); }"},
+    Case{"offset_below_a_guessed_limit", "c", TAINT, false,
+         DECLS "extern u32 read_u32(Stream *s);\n"
+               "void f(Stream *s, const u8 *base){ u32 size = read_u32(s), at = read_u32(s);\n"
+               "  if (at >= size) return; use(*(base + at)); }"},
+    Case{"offset_below_no_limit", "c", TAINT, true,
+         DECLS "extern u32 read_u32(Stream *s);\n"
+               "void f(Stream *s, const u8 *base){ u32 at = read_u32(s); use(*(base + at)); }"});

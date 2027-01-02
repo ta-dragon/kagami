@@ -1357,7 +1357,8 @@ void Engine::taintChecked(State& st, CmpOp op, const Value& a, const Value& b, b
     // both factors. Otherwise a limit that is unchecked input limits nothing.
     if (const Value factor = divisorOfConstant(other); factor.isSym()) {
       markValue(st, factor, flags, 0);
-    } else if (const auto limit = valueTaint(st, other); limit && limit->external()) {
+    } else if (const auto limit = valueTaint(st, other);
+               limit && limit->external() && !limit->has(Taint::kGuessed)) {
       const std::uint16_t sides = static_cast<std::uint16_t>(Taint::kLow | Taint::kHigh);
       flags &= static_cast<std::uint16_t>(~sides | (limit->flags & sides));
     }

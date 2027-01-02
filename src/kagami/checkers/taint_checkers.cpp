@@ -715,8 +715,10 @@ void UntrustedCopyChecker::onDeref(engine::Context& context, const engine::Deref
     const Reach r = reachOf(context, offset);
     const bool over =
         !taint->has(Taint::kHigh) && r.hi && (capacity ? *r.hi >= *capacity : *r.hi > kSmall);
-    const bool under =
-        !taint->has(Taint::kLow) && r.lo && *r.lo < 0 && (capacity || taint->has(Taint::kHigh));
+    // Whether a number that only looks like input can be negative is not
+    // enough to say where a pointer goes.
+    const bool under = !taint->has(Taint::kLow | Taint::kGuessed) && r.lo && *r.lo < 0 &&
+                       (capacity || taint->has(Taint::kHigh));
     if (!over && !under)
       return;
     engine::Context::Report report;
@@ -922,7 +924,9 @@ void UnboundedWorkChecker::onOperator(engine::Context& context,
   if (!below && n->opSpelling != ">" && n->opSpelling != ">=")
     return;
   const auto taint = unlimited(context, below ? event.rhs : event.lhs);
-  if (!taint || endsByItself(*event.loop, *n))
+  // How often a loop runs is little to say of a number that only looks like
+  // input; what the loop does with it has checks of its own.
+  if (!taint || taint->has(Taint::kGuessed) || endsByItself(*event.loop, *n))
     return;
   const ir::Node* bound = n->kids[below ? 1 : 0];
   engine::Context::Report r;

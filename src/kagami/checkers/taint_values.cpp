@@ -264,6 +264,9 @@ std::string sourceName(const Taint& taint) {
     return "outside the program";
   if (n->kind == ir::Node::Kind::ParmVar)
     return n->name;
+  if (n->kind == ir::Node::Kind::ArraySubscript || n->kind == ir::Node::Kind::Unary ||
+      n->kind == ir::Node::Kind::Cast || n->kind == ir::Node::Kind::DeclRef)
+    return "the bytes of a buffer";
   if (n->kind == ir::Node::Kind::Call && !n->kids.empty()) {
     // The name is that of the reference; wrappers around it have other ones.
     const ir::Node* callee = n->kids.front();
