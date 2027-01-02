@@ -523,6 +523,70 @@ Not done: a check that follows the read (`ikev1_attr_print`), a length parameter
 that guards only some reads (`isis_print_id`), extents that are not constant,
 and the values a member can hold (point 4, skipped).
 
+### Reads past the end of the input (T-101)
+
+Three more kinds of evidence in the same analysis (`checked_bytes.cpp`,
+`FORWARD_BUFFER_OVERFLOW`, CWE-125). Each needs the function itself to show that
+the end matters.
+
+- **A count named by a check.** `p + n <= end`, also as a captured-length macro,
+  says that `n` counts the bytes of `p`. A later test such as `n < 20` then says
+  how many are there, and a read past that is reported. Before, such a buffer was
+  left alone. With no test of `n` it still is.
+- **Read first, checked afterwards.** The second byte or a later one is read
+  before any check, and an `if` then checks those bytes. Only `<`, `<=`, `>`, `>=`
+  count: not a dispatch on `len == 8`, not a loop condition, and not for a pointer
+  made by a step of unknown size.
+- **Read after the loop.** `while (p < end && *p != x) p++;` and then `*p` with no
+  test of the end. Only `unsigned char` data, and only a bound that is a pointer
+  named like an end of a buffer.
+
+Against 7b0db2f (tune half): SecVulEval 9 → 12 of 387 found (libmobi
+`mobi_find_attrvalue` and `mobi_search_links_kf7`, CVE-2022-1907; tcpdump
+`bgp_attr_print`, CVE-2017-13046), 2 → 3 more in the function (`ikev1_id_print`,
+7 lines below the changed check), fixed versions with a report 13 → 14 (radare2
+`consume_init_expr`: the fixed function still reads `buf[i]` after its loop),
+reports 7,364 → 7,392. The holdout half is unchanged (7 of 418, 5 fixed versions).
+CASTLE and Juliet (4,000) are unchanged, cJSON stays at 1 report and zlib at 128.
+Best of 5 runs on a shared machine: cJSON 219 → 227 ms, zlib 1224 → 1296 ms.
+
+Judged, every new report. On the SecVulEval tune functions there are only 7, so
+the other `.c` files beside them (5,746, read from the clones, none that a case
+names) were analysed with both builds; they add 3. **9 right, 1 unclear, 0 wrong**,
+a small sample, mostly from tcpdump.
+
+| project, function | verdict and reason |
+|---|---|
+| libmobi `mobi_find_attrvalue`, `mobi_search_links_kf7` | right: `*data` after `data <= data_end` ended the loop |
+| radare2 `consume_init_expr` | right: `buf[i]` with `buf + i` at `max` |
+| tcpdump `bgp_attr_print` | right: two bytes read before the check of five |
+| tcpdump `ikev1_id_print` | right: `len < 20` tested, 32 bytes read |
+| tcpdump `l2tp_q931_cc_print`, `l2tp_ppp_discon_cc_print` | right: read before `length` is looked at |
+| tcpdump `print_metailv`, `stp_print_mstp_bpdu` | right: read before the captured-length check |
+| FFmpeg `check_pes` | unclear: `*p` may be at `end`; probe buffers are padded |
+
+Tried and dropped, with what they reported:
+
+- a late check from `==` or `!=`: three tcpdump MPTCP printers, whose caller had
+  checked the three bytes (wrong);
+- a late check from a loop condition: zlib `deflate_rle` (wrong);
+- a late check of a pointer picked from a table already checked as a whole:
+  binutils `pex64_xdata_print_uwd_codes` (wrong);
+- `p < start + length` as an end, `length` being paired with `start`: no new find.
+
+The first version also kept the late reads in what decides whether the analysis
+has converged. Large functions then ran out of their budget and lost all their
+reports silently; only the sibling files showed it (two reports gone, 23 fewer in
+total). The late reads are now carried along without being compared.
+
+Not done: a check of a variable extent after the read (`if (ep < p + totlen)`,
+tcpdump `ikev1_attrmap_print`), which looks like a correct record walker whose
+caller checked the header; a length that guards some reads and not others
+(`mp_dss_print`, `isis_print_id`, radare2 `get_debug_info`); a function with no
+check of the end at all (`isakmp_rfc3948_print`); a length the function changed
+before using it as the end (`olsr_print`); a length kept in a member beside the
+buffer (nDPI `payload_packet_len`).
+
 ## The subset
 
 `tools/bench/truth/secvuleval.jsonl` (805 cases, 529 CVEs, 39 projects) and

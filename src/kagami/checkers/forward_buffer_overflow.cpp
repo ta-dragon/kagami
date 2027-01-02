@@ -68,10 +68,22 @@ ForwardBufferOverflowChecker::analyzeTranslationUnit(const ir::TranslationUnit& 
       d.integrity = 2;
       d.location = {s.read.file, static_cast<int>(s.read.line), static_cast<int>(s.read.col)};
       d.function = fn->name;
-      const std::string checked = "the check at line " + std::to_string(s.check.line) + " covers " +
-                                  std::to_string(s.checked) + " bytes";
-      d.notes.push_back("'" + s.pointer + "' is read up to byte " + std::to_string(s.needed) +
-                        ", but " + checked);
+      const std::string line = std::to_string(s.check.line);
+      const std::string read = "'" + s.pointer + "' is read";
+      const std::string upTo = " up to byte " + std::to_string(s.needed);
+      const std::string covers = " covers " + std::to_string(s.checked) + " bytes";
+      switch (s.why) {
+      case ShortCheck::Why::PastCheck:
+        d.notes.push_back(read + upTo + ", but the check at line " + line + covers);
+        break;
+      case ShortCheck::Why::BeforeCheck:
+        d.notes.push_back(read + upTo + " before the check at line " + line + ", which" + covers);
+        break;
+      case ShortCheck::Why::AfterLoop:
+        d.notes.push_back(read + " after the loop at line " + line +
+                          ", which may have stopped at the end of the buffer");
+        break;
+      }
       analysis::DefectEvent e;
       e.kind = "flow";
       e.symbol = s.pointer;
