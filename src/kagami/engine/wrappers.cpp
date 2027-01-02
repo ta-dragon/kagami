@@ -396,4 +396,115 @@ void WrapperFacts::countCallers() {
   }
 }
 
+const WrapperFacts::Uses& WrapperFacts::uses() {
+  if (uses_)
+    return *uses_;
+  uses_.emplace();
+  if (!tu_)
+    return *uses_;
+  Uses& u = *uses_;
+  for (const ir::Node* fn : ir::collectFunctions(*tu_)) {
+    if (!fn || fn->isSystemHeader)
+      continue;
+    if (fn->declId >= 0 && hasBody(*fn))
+      u.defined.insert(fn->declId);
+    std::map<std::string, const ir::Node*> holds; // place → the call it was set from
+    std::set<const ir::Node*> found, tested;
+    const std::function<void(const ir::Node*)> ask = [&](const ir::Node* e) {
+      e = bare(e);
+      if (!e)
+        return;
+      if (e->kind == K::MemberRef && e->declId >= 0)
+        u.tests[e->declId].insert(fn);
+      if (e->kind == K::Call) {
+        tested.insert(e);
+      } else if (e->kind == K::Binary && e->opSpelling == "=" && e->kids.size() == 2) {
+        ask(e->kids[0]);
+        ask(e->kids[1]);
+      } else if (const auto it = holds.find(exprText(e)); it != holds.end()) {
+        tested.insert(it->second);
+      }
+    };
+    visit(*fn, [&](const ir::Node& n) {
+      if (const ir::Node* callee = calleeOf(n);
+          callee && callee->kind == K::DeclRef && callee->declId >= 0) {
+        found.insert(&n);
+        if (n.type && n.type->canonicalKind == ir::Type::Kind::Pointer)
+          u.pointers.insert(callee->declId);
+      } else if (n.kind == K::Call && !n.kids.empty()) {
+        const ir::Node* through = bare(n.kids.front());
+        if (through && through->kind == K::Unary && through->opSpelling == "*" &&
+            !through->kids.empty())
+          through = bare(through->kids.front());
+        if (through && through->kind == K::MemberRef && through->declId >= 0 &&
+            !through->name.empty())
+          u.calls[through->declId].insert(fn);
+      }
+      if (const ir::Node* cond = conditionOf(n))
+        ask(cond);
+      if (n.kind == K::Unary && n.opSpelling == "!" && !n.kids.empty())
+        ask(n.kids.front());
+      if (n.kind == K::Binary && n.kids.size() == 2) {
+        if (n.opSpelling == "&&" || n.opSpelling == "||") {
+          ask(n.kids[0]);
+          ask(n.kids[1]);
+        } else if (n.opSpelling == "==" || n.opSpelling == "!=") {
+          if (isZeroOrNull(n.kids[0]))
+            ask(n.kids[1]);
+          if (isZeroOrNull(n.kids[1]))
+            ask(n.kids[0]);
+        } else if (n.opSpelling == "=") {
+          const ir::Node* to = bare(n.kids[0]);
+          const ir::Node* from = bare(n.kids[1]);
+          if (to && from && from->kind == K::Call)
+            holds[exprText(to)] = from;
+          else if (to)
+            holds.erase(exprText(to));
+        }
+      }
+      if (n.kind == K::Var && n.declId >= 0 && !n.kids.empty()) {
+        const ir::Node* from = bare(n.kids.back());
+        if (from && from->kind == K::Call)
+          holds[n.name] = from;
+      }
+    });
+    for (const ir::Node* call : found) {
+      Callers& c = u.results[calleeOf(*call)->declId];
+      ++c.calls;
+      c.tested += tested.count(call);
+    }
+  }
+  return u;
+}
+
+std::set<int> WrapperFacts::nullableByUse() {
+  const Uses& u = uses();
+  std::set<int> out;
+  for (const auto& [decl, c] : u.results) {
+    if (u.pointers.count(decl) && !u.defined.count(decl) && c.calls >= 3 && c.tested >= 2 &&
+        3 * c.tested >= 2 * c.calls)
+      out.insert(decl);
+  }
+  return out;
+}
+
+bool WrapperFacts::neverTested(int declId) {
+  const Uses& u = uses();
+  const auto it = u.results.find(declId);
+  return it != u.results.end() && it->second.calls >= 3 && it->second.tested == 0;
+}
+
+bool WrapperFacts::optionalCallback(const ir::Node& fn, int field) {
+  const Uses& u = uses();
+  const auto tests = u.tests.find(field);
+  const auto calls = u.calls.find(field);
+  if (tests == u.tests.end() || calls == u.calls.end() || tests->second.count(&fn))
+    return false;
+  // Most of the code that calls it tests it first.
+  size_t untested = 0;
+  for (const ir::Node* f : calls->second)
+    untested += tests->second.count(f) == 0;
+  return tests->second.size() >= untested;
+}
+
 } // namespace kagami::engine

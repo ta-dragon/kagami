@@ -24,12 +24,32 @@ void NullReturnsChecker::onDeref(engine::Context& context, const engine::DerefEv
     return;
   engine::Context::Report r;
   r.defect = defect(476, "MEM03-C");
-  r.defect.notes.push_back("pointer '" + event.name + "' from a null-returning callee, unchecked");
+  const bool callback = result.source && result.source->kind == ir::Node::Kind::MemberRef;
+  r.defect.notes.push_back(
+      callback ? "function pointer '" + event.name +
+                     "' is tested for null elsewhere and called here without a test"
+               : "pointer '" + event.name + "' from a null-returning callee, unchecked");
   r.sink = event.node;
   r.cause = result.source;
   r.eventKind = "deref";
   r.symbol = event.name;
   r.decls = event.decls;
+  context.report(std::move(r));
+}
+
+void NullReturnsChecker::onUncheckedStore(engine::Context& context,
+                                          const engine::UncheckedStoreEvent& event) {
+  if (context.incomplete())
+    return;
+  const std::string what = event.name.empty() ? "an output parameter" : "'" + event.name + "'";
+  engine::Context::Report r;
+  r.defect = defect(476, "MEM03-C");
+  r.defect.notes.push_back("allocation left in " + what +
+                           " without a test, and the function reports success");
+  r.sink = event.alloc;
+  r.eventAt = event.node;
+  r.eventKind = "escape";
+  r.symbol = event.name;
   context.report(std::move(r));
 }
 

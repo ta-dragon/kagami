@@ -36,6 +36,19 @@ class WrapperFacts {
   /// defect of its own; nullptr also when most callers do test the result.
   const std::set<size_t>* precondition(const ir::Node& fn, const ir::Node* ret);
 
+  /// Functions without a body here whose pointer result the unit mostly tests
+  /// for null (of three calls or more): by its own evidence they may return
+  /// null, and the calls that do not test are the exception.
+  std::set<int> nullableByUse();
+
+  /// None of three or more calls of the function tests its result: the unit
+  /// takes it to never be null (an allocator that ends the program instead).
+  bool neverTested(int declId);
+
+  /// `p->close` is a function pointer that other code of the unit tests before
+  /// it calls it, and `fn` does not: there it may well be null.
+  bool optionalCallback(const ir::Node& fn, int field);
+
  private:
   bool mostCallersTest(int declId);
   void countCallers();
@@ -47,6 +60,17 @@ class WrapperFacts {
     size_t calls = 0, tested = 0;
   };
   std::optional<std::map<int, Callers>> callers_; ///< by callee declId
+
+  /// What the whole unit does with results and members, each test counted for
+  /// the assignment before it.
+  struct Uses {
+    std::map<int, Callers> results;                        ///< by callee declId
+    std::set<int> pointers;                                ///< callees with a pointer result
+    std::set<int> defined;                                 ///< functions with a body
+    std::map<int, std::set<const ir::Node*>> tests, calls; ///< by field: functions
+  };
+  const Uses& uses();
+  std::optional<Uses> uses_;
 };
 
 } // namespace kagami::engine

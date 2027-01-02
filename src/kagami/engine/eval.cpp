@@ -4,6 +4,7 @@
 #include "engine/buffers.h"
 #include "engine/engine_impl.h"
 #include "engine/external_models.h"
+#include "engine/wrappers.h"
 
 #include <cmath>
 #include <iterator>
@@ -1490,6 +1491,10 @@ Outs Engine::applyCall(State st, const ir::Node* call, const ir::Node* callee,
   return out;
 }
 
+WrapperFacts* Engine::wrapperFacts() const {
+  return options_.program ? &options_.program->wrappers() : options_.facts;
+}
+
 const FunctionModel* Engine::modelOf(const ir::Node* call, const ir::Node* callee,
                                      const std::vector<Value>& args, const ir::Node* target) const {
   // A static function of the unit is not the library's function of that name.
@@ -1501,6 +1506,11 @@ const FunctionModel* Engine::modelOf(const ir::Node* call, const ir::Node* calle
     model = findExternalModel(callee->name, options_.models);
     if (!model && options_.tu)
       model = releaseByDeclaration(callee->name, functionType(callee), *options_.tu);
+    if (!model && options_.tu) {
+      WrapperFacts* facts = wrapperFacts();
+      model = allocatorByDeclaration(callee->name, functionType(callee), *options_.tu,
+                                     facts && facts->neverTested(callee->declId));
+    }
   }
   // A function of the program that shares a name with a system call.
   if (model &&
@@ -1587,8 +1597,12 @@ Outs Engine::applyEffects(State st, const ir::Node* call, const ir::Node* callee
       return done(std::move(st), result(name));
     }
     if (model->readsArguments) {
-      for (size_t i = 0; i < args.size(); ++i) {
-        if (isPointerValue(args[i]) && nullness(st, args[i]) != Nullness::Null)
+      // A null pointer is wrong unless the call may touch nothing at all.
+      const int bound = boundingArgument(name);
+      const bool touches = bound < 0 || (static_cast<size_t>(bound) < args.size() &&
+                                         nullness(st, args[bound]) == Nullness::NonNull);
+      for (size_t i = 0; i < args.size() && i + 1 < call->kids.size(); ++i) {
+        if (isPointerValue(args[i]) && (touches || nullness(st, args[i]) != Nullness::Null))
           deref(st, args[i], call, argExpr(i), true);
       }
     }

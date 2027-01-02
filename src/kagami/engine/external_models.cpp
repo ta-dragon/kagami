@@ -282,6 +282,39 @@ bool declaresOne(const ir::Node& n, const std::set<std::string>& names) {
   return false;
 }
 
+const ir::Node* functionNamed(const ir::Node& n, const std::string& name) {
+  if (n.kind == ir::Node::Kind::Function)
+    return n.name == name ? &n : nullptr;
+  for (const ir::Node* k : n.kids) {
+    if (const ir::Node* found = k ? functionNamed(*k, name) : nullptr)
+      return found;
+  }
+  return nullptr;
+}
+
+bool isInteger(const ir::Type* t) {
+  if (!t)
+    return false;
+  using Kind = ir::Type::Kind;
+  switch (t->canonicalKind) {
+  case Kind::Char:
+  case Kind::SChar:
+  case Kind::UChar:
+  case Kind::Short:
+  case Kind::UShort:
+  case Kind::Int:
+  case Kind::UInt:
+  case Kind::Long:
+  case Kind::ULong:
+  case Kind::LongLong:
+  case Kind::ULongLong:
+  case Kind::Enum:
+    return true;
+  default:
+    return false;
+  }
+}
+
 bool isVoidPointer(const ir::Type* t) {
   return t && t->canonicalKind == ir::Type::Kind::Pointer && t->pointee &&
          t->pointee->canonicalKind == ir::Type::Kind::Void;
@@ -416,6 +449,69 @@ const FunctionModel* releaseByDeclaration(const std::string& name, const ir::Typ
       line &&
       (line->canonicalKind == ir::Type::Kind::Int || line->canonicalKind == ir::Type::Kind::UInt);
   return where ? &model : nullptr;
+}
+
+const FunctionModel* allocatorByDeclaration(const std::string& name, const ir::Type* type,
+                                            const ir::TranslationUnit& unit, bool nonNull) {
+  enum Shape { Bytes, Counted, Resize, Copy };
+  // Longest first: `P_calloc` is not `P_c` + `alloc`.
+  static const struct {
+    std::string_view end, release;
+    Shape shape;
+  } kEnds[] = {
+      {"realloc", "free", Resize}, {"mallocz", "free", Bytes},  {"strndup", "free", Copy},
+      {"calloc", "free", Counted}, {"malloc", "free", Bytes},   {"zalloc", "free", Bytes},
+      {"strdup", "free", Copy},    {"alloc", "free", Bytes},    {"Realloc", "Free", Resize},
+      {"Calloc", "Free", Counted}, {"Malloc", "Free", Bytes},   {"Strdup", "Free", Copy},
+      {"Alloc", "Free", Bytes},    {"REALLOC", "FREE", Resize}, {"CALLOC", "FREE", Counted},
+      {"MALLOC", "FREE", Bytes},   {"STRDUP", "FREE", Copy},    {"ALLOC", "FREE", Bytes}};
+  if (!type || !type->returnType || type->returnType->canonicalKind != ir::Type::Kind::Pointer ||
+      !unit.root)
+    return nullptr;
+  for (const auto& [end, freed, shape] : kEnds) {
+    if (name.size() <= end.size() || std::string_view(name).substr(name.size() - end.size()) != end)
+      continue;
+    const std::string release = name.substr(0, name.size() - end.size()) + std::string(freed);
+    const ir::Node* counterpart = functionNamed(*unit.root, release);
+    if (!counterpart || !releaseByDeclaration(release, counterpart->type, unit))
+      return nullptr;
+    const auto& p = type->paramTypes;
+    // `(size)`, or one that records the caller: `(size, file, line)`.
+    const size_t extra = shape == Copy                                      ? 0
+                         : p.size() >= 3 && p.back() && isInteger(p.back()) ? 2
+                                                                            : 0;
+    const size_t n = p.size() - std::min(extra, p.size());
+    bool fits = false;
+    switch (shape) {
+    case Bytes:
+      fits = n == 1 && isInteger(p[0]) && isVoidPointer(type->returnType);
+      break;
+    case Counted:
+      fits = n == 2 && isInteger(p[0]) && isInteger(p[1]) && isVoidPointer(type->returnType);
+      break;
+    case Resize:
+      fits = n == 2 && p[0] && p[0]->canonicalKind == ir::Type::Kind::Pointer && isInteger(p[1]) &&
+             isVoidPointer(type->returnType);
+      break;
+    case Copy:
+      fits = !p.empty() && p.size() <= 2 && p[0] && p[0]->canonicalKind == ir::Type::Kind::Pointer;
+      break;
+    }
+    if (!fits)
+      return nullptr;
+    static const std::vector<FunctionModel> models = [] {
+      std::vector<FunctionModel> out;
+      for (const bool never : {false, true}) {
+        out.push_back(block(Family::Malloc, never, 0));
+        out.push_back(block(Family::Malloc, never, 1, 0));
+        out.push_back(reallocation(never));
+        out.push_back(block(Family::Malloc, never));
+      }
+      return out;
+    }();
+    return &models[(nonNull ? 4 : 0) + shape];
+  }
+  return nullptr;
 }
 
 const FunctionModel* findExternalModel(const std::string& name, const UserModels* user) {

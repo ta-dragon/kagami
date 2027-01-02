@@ -58,12 +58,14 @@ std::set<int> nullReturningFunctions(const std::vector<ir::Node*>& fns, const Ru
     todo.push_back({fn, {}});
     referenced(*fn, todo.back().uses);
   }
-  std::set<int> out;
+  WrapperFacts facts(options.tu);
+  // What the unit itself tests for null may be null (T-111).
+  std::set<int> out = facts.nullableByUse();
   RunOptions run = options;
   run.budget = nullptr; // the limits of one function bound each exploration
   run.nullReturners = &out;
+  run.facts = &facts;
   std::set<int> added;
-  WrapperFacts facts(options.tu);
   for (bool first = true; first || !added.empty(); first = false) {
     std::set<int> next;
     for (const Candidate& c : todo) {

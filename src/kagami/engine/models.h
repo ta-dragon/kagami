@@ -58,6 +58,11 @@ const FunctionModel* findModel(const std::string& name);
 /// model does not already say: bit `i` for argument `i`.
 unsigned requiredPointers(const std::string& name);
 
+/// The argument of a function of the C library which says how much of its
+/// pointer arguments it touches (`memcpy`: the third), -1 when none does. A
+/// null pointer is harmless where that is 0.
+int boundingArgument(const std::string& name);
+
 /// Which memory a library call reads and writes, and how much of it.
 enum class Transfer {
   Copy,       ///< memcpy: writes and reads `count`

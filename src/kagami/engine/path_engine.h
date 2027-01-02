@@ -178,6 +178,14 @@ struct ConditionSummary {
   bool inMacro = false;         ///< the `if` is written in a macro's definition
 };
 
+/// A path reports success and leaves an allocation that may have failed in
+/// memory of its caller's, which nothing on the path has tested.
+struct UncheckedStoreEvent {
+  const ir::Node* node = nullptr;  ///< the return (or the function, at its end)
+  const ir::Node* alloc = nullptr; ///< the allocating call
+  std::string name;                ///< member the block is in ("" : `*out`)
+};
+
 class Engine;
 
 /// What a hook may ask about the current path, and how it reports.
@@ -251,10 +259,12 @@ class Hooks {
   virtual void onPointerArith(Context&, const PointerArithEvent&) {}
   virtual void onReturn(Context&, const ReturnEvent&) {}
   virtual void onSize(Context&, const SizeEvent&) {}
+  virtual void onUncheckedStore(Context&, const UncheckedStoreEvent&) {}
 };
 
 struct UserModels; // engine/external_models.h
 class Members;
+class WrapperFacts;
 
 struct RunOptions {
   Limits limits;
@@ -265,6 +275,8 @@ struct RunOptions {
   Program* program = nullptr; ///< the unit's functions and globals (T-88)
   /// Which members hold the sizes of which (T-96).
   const Members* members = nullptr;
+  /// What the unit's functions are; without one the Program's is asked.
+  WrapperFacts* facts = nullptr;
   bool keepExitStates = false; ///< keep variables and collect exit states
   /// declIds of functions of this TU that may return null.
   const std::set<int>* nullReturners = nullptr;
