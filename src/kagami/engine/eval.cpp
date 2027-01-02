@@ -5,6 +5,7 @@
 #include "engine/engine_impl.h"
 #include "engine/external_models.h"
 
+#include <cmath>
 #include <iterator>
 
 namespace kagami::engine {
@@ -15,6 +16,32 @@ using midend::IntType;
 namespace {
 
 constexpr IntType kInt{32, true, false};
+
+/// `sqrt` of a literal, rounded towards zero, as the conversion of
+/// `(long)sqrt((double)INT_MAX)` gives it. Of a double it is no integer.
+std::optional<long long> rootOfConstant(const ir::Node* n) {
+  const auto bare = [](const ir::Node* e) {
+    e = strip(e);
+    while (e && e->kind == ir::Node::Kind::Cast && !e->kids.empty())
+      e = strip(e->kids.back());
+    return e;
+  };
+  n = strip(n);
+  if (!n || n->kind != ir::Node::Kind::Call || n->kids.size() != 2)
+    return std::nullopt;
+  const ir::Node* callee = strip(n->kids.front());
+  const ir::Node* of = bare(n->kids.back());
+  if (!callee || (callee->name != "sqrt" && callee->name != "sqrtl") || !of ||
+      of->kind != ir::Node::Kind::IntegerLiteral || !of->intValue || *of->intValue < 0)
+    return std::nullopt;
+  const long long x = static_cast<long long>(*of->intValue);
+  long long r = static_cast<long long>(std::sqrt(static_cast<long double>(x)));
+  while (r > 0 && r > x / r)
+    --r;
+  while (r + 1 <= x / (r + 1))
+    ++r;
+  return r;
+}
 constexpr int kPointerOfUnion = -3;
 
 template <class T> void append(std::vector<T>& to, std::vector<T>&& from) {
@@ -707,10 +734,12 @@ Outs Engine::eval(State st, const ir::Node* n) {
       return one(std::move(st), Value::null());
     if (n->type && n->type->canonicalKind == ir::Type::Kind::Void)
       return evalUnread(std::move(st), n->kids.back());
+    const auto root = rootOfConstant(n->kids.back());
     for (Out& o : eval(std::move(st), n->kids.back())) {
-      if (midend::intTypeOf(n->type))
+      const auto to = midend::intTypeOf(n->type);
+      if (to)
         emit(o.state, &Hooks::onOperator, OperatorEvent{n, o.value, Value{}, n->type});
-      o.value = convert(o.state, o.value, n->type);
+      o.value = to && root ? Value::integer(*root, *to) : convert(o.state, o.value, n->type);
       out.push_back(std::move(o));
     }
     return out;

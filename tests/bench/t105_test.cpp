@@ -52,3 +52,28 @@ KAGAMI_REVIEW_CASES(
     Case{"statement_expression_may_return", "c", OVER, true,
          DECLS STOP("get()") "void f(int p){ char t[3] = {0}; if (p < 0 || p > 3) return;\n"
                              "  if (p == 3) stop(p); use(t[p]); }"});
+
+#define ABS                                                                                        \
+  "extern int abs(int); extern double sqrt(double); extern int get(void); extern void use(int);\n"
+
+KAGAMI_REVIEW_CASES(
+    T105Absolute,
+    // A bound on `abs(x)` bounds x on both sides.
+    Case{"absolute_below_root", "c", "INTEGER_OVERFLOW", false,
+         ABS "void f(void){ int d = get();\n"
+             "  if (d > -2147483647 && abs(d) < (long)sqrt((double)2147483647)) use(d * d); }"},
+    Case{"absolute_below_a_wide_bound", "c", "INTEGER_OVERFLOW", true,
+         ABS "void f(void){ int d = 100000;\n"
+             "  if (abs(d) < (long)sqrt((double)2147483647) * 3) use(d * d); }"});
+
+KAGAMI_REVIEW_CASES(
+    T105Sums,
+    // `o + 3 <= n` bounds o.
+    Case{"tested_sum_bounds_the_part", "c", OVER, false,
+         "extern int get(void); extern void use(int);\n"
+         "void f(void){ char b[8] = {0}; unsigned o = get(); if (o + 3 > 8 || o > 100) return;\n"
+         "  use(b[o + 2]); }"},
+    Case{"tested_sum_one_short", "c", OVER, true,
+         "extern void use(int);\n"
+         "static void g(const char *b, unsigned o){ if (o + 3 > 9) return; use(b[o + 2]); }\n"
+         "void f(void){ char b[8] = {0}; g(b, 6); }"});
