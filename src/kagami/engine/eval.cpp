@@ -534,8 +534,13 @@ Places Engine::place(State st, const ir::Node* n, bool access) {
     std::vector<int> refs;
     declRefs(base, refs);
     for (Out& i : eval(std::move(st), index)) {
-      const bool known = i.value.kind == Value::Kind::Int && i.value.bits >= 0;
-      const long long at = known ? i.value.bits : -1;
+      // An index the path knows to be one number names one element.
+      long long at = -1;
+      if (i.value.kind == Value::Kind::Int)
+        at = i.value.bits >= 0 ? i.value.bits : -1;
+      else if (const auto one = knownRange(i.state, i.value);
+               one && one->lo == one->hi && one->lo >= 0 && one->lo < INT_MAX)
+        at = one->lo;
       const auto element = [&](State&& s, RegionId object, const Value& pointer) {
         Place p;
         p.type = typeOf(n);

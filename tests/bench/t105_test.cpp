@@ -76,4 +76,12 @@ KAGAMI_REVIEW_CASES(
     Case{"tested_sum_one_short", "c", OVER, true,
          "extern void use(int);\n"
          "static void g(const char *b, unsigned o){ if (o + 3 > 9) return; use(b[o + 2]); }\n"
-         "void f(void){ char b[8] = {0}; g(b, 6); }"});
+         "void f(void){ char b[8] = {0}; g(b, 6); }"},
+    // An index that can only be one number is that element.
+    Case{"only_one_index", "c", OVER, false,
+         DECLS "void f(int n){ if (n < 1) n = 1; if (n - 1 <= 0) { char *s = malloc(n);\n"
+               "  if (!s) return; s[n - 1] = 0; int i = 0; while (s[i]) i++; use(i); free(s); } }"},
+    Case{"only_one_index_not_terminated", "c", OVER, true,
+         DECLS
+         "void f(int n){ if (n < 1) n = 1; if (n - 1 <= 0) { char *s = malloc(n);\n"
+         "  if (!s) return; s[n - 1] = 'x'; int i = 0; while (s[i]) i++; use(i); free(s); } }"});
