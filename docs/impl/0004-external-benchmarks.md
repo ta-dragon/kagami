@@ -109,6 +109,7 @@ Juliet: a sample of 4,000 cases, not the 12,000 of the baseline.
 | + T-101 | 65.6% / 55.8% | 0/43, 2/57 | 86.7% / 81.8% | 1.3% / 2.3% | 3.1% (12/387) | 3.6% (14/387) |
 | + T-102 | 65.6% / 55.8% | 0/43, 2/57 | 86.7% / 81.8% | 1.3% / 2.3% | 4.7% (18/387) | 3.6% (14/387) |
 | + T-103, T-104 | 65.6% / 55.8% | 0/43, 2/57 | 86.7% / 81.8% | 1.3% / 2.3% | 5.4% (21/387) | 3.9% (15/387) |
+| + T-108, T-109, T-110, T-111 (see below) | 65.6% / 55.8% | 0/43, 1/57 | 86.7% / 82.0% | 1.3% / 2.3% | 7.2% (28/387) | 4.9% (19/387) |
 
 A sample of T-93's reports on SecVulEval tune code was mostly right (overlapping
 `strcpy`, `%d` for a `long`, `sscanf` results dropped). Ignored
@@ -171,6 +172,22 @@ What the log shows at the lines of the 366 missed cases (both parts), or later i
 | null pointer | 41 | whether the pointer may be null 23; 12 were taken to be not null |
 | release | 28 | 14 had no release near the line |
 | integer | 26 | where the value comes from: 25 (1 was known to be input) |
+
+## Causes worked on (T-107 to T-111, 2027-01-03)
+
+SecVulEval tune, the merged branch. Rules come from the cases of "make"; "check"
+was only counted.
+
+| | found, make | found, check | clean hit, make / check | reports |
+|---|---|---|---|---|
+| after T-106 | 13/208 | 8/179 | 13 / 2 | 7447 |
+| + T-108, T-109, T-110, T-111 | 19/208 | 9/179 | 16 / 3 | 7758 |
+
+Most of the gain is in "make", so it is mostly not general. Taken out at the
+merges, each without a find: `s[strlen(s) - 1]` of a string tested elsewhere (it
+reported correct code) and leaks of blocks from allocators known by name only
+(four of ten wrong). Fixed at the merges: stale values of `a[id].n`, and a
+callback reported although the caller of the function tests it.
 
 ## All suites after the first round (T-98, 2027-01-02, commit `a3863ba`)
 
