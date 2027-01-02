@@ -7,7 +7,8 @@
 - 作業ブランチは `phase1-review-fixes`(GitHub の ta-dragon/kagami へ push 済み)。`backup/*` と `refs/original` は push しない。
 - タスク Status の単一情報源は [docs/impl/0003-phase1-task-breakdown.md](docs/impl/0003-phase1-task-breakdown.md)。タスクを追記してから着手する。
 - 取り込み済み: T-84〜T-96、T-97a〜c、T-99、T-100(83 checker)。推移の表は 0004 の Progress。
-- 次の順番: T-98(全スイートを測り直す)→ T-78b。取り込むたびに Windows と Linux の全テストを通し、CASTLE・Juliet・SecVulEval・cJSON・zlib の値を前後で比べる。
+- T-98(全スイートの測り直しと見逃しの分析)は完了。結果は 0004 の「All suites after the first round」。実在の脆弱性の検出(SecVulEval)はまだ約 2% で、ここが課題。
+- 次の順番: T-101〜T-105(実在の脆弱性の型と、誤検出の削減)→ T-78b。取り込むたびに Windows と Linux の全テストを通し、CASTLE・Juliet・SecVulEval・cJSON・zlib の値を前後で比べる。
 
 ## Phase 1 の確定記録
 

@@ -222,9 +222,14 @@ P1 ラベル 13 件(T-22…T-34)+ P2 前倒し 8 件(T-35…T-42)+ unused 2 件(
 | T-97a | T-97 のうちバッファ系(FORWARD/BACKWARD_BUFFER_OVERFLOW、OFF_BY_ONE)の実コードでの誤報。抜き取りは `tools/bench/sample_reports.py` | 同 t97、SecVulEval の調整用で抜き取り 40 件の正誤を記録 | T-90 | [x] |
 | T-97b | T-97 のうち経路解析系(FORWARD_NULL、NULL_ARITH、USE_AFTER_FREE、DOUBLE_FREE、LEAK、UNINIT_*、DIV_BY_ZERO)の実コードでの誤報 | tests/bench/t97b_test.cpp、SecVulEval の調整用で抜き取り 40 件の正誤を記録 | T-88 | [x] |
 | T-97c | T-97 のうちテイントと整数(TNT-*、INTEGER_OVERFLOW、TRUNCATED_CONVERSION、DIV_BY_ZERO のテイント分)の誤報。評価スイートを見ずに書いた「安全な書き方」のプログラム集で確かめる | tests/bench/t97c_test.cpp と安全なプログラム集(報告 0 件)、実コードで抜き取り 40 件の正誤を記録 | T-91 | [x] |
-| T-98 | 全ベンチマークの測り直し(SATE6 SQLite は統合ソースで)と、次の見逃し分析 | [0004](0004-external-benchmarks.md) | T-88〜T-97 | [ ] |
+| T-98 | 全ベンチマークの測り直し(SATE6 SQLite は統合ソースで)と、次の見逃し分析 | [0004](0004-external-benchmarks.md) | T-88〜T-97 | [x] |
 | T-99 | 深い式や入れ子で解析器が落ちない: 解析スレッドに大きなスタックを持たせ、それでも深すぎる関数は「解析できない」として扱う(1 万項の `x+x+…` で異常終了する) | 同 t99。Windows と Linux、`--jobs 1` と複数で、10 万項の式・深い `if`/`else if`・長い連結が正常終了 | - | [x] |
 | T-100 | 残った見逃しの系統的な解消: Juliet・CASTLE の調整用で見逃しを原因別に分け、一般的な規則で直せるものを直す(戻り値の無視、未初期化、C++ の確保と解放、別関数に渡したサイズ、Windows API の解析用ヘッダーなど) | 同 t100、原因別の表を docs/impl/bench/juliet.md に記録 | T-89,T-97b | [x] |
+| T-101 | 入力を読む関数の範囲外読み取り: 終端の検査より前・検査した長さを超える・検査のない読み取り(T-96 の続き。先に読んで後で検査、一部の読み取りだけを守る長さの引数) | 同 t101、[realworld](bench/realworld.md) | T-96,T-98 | [ ] |
+| T-102 | 添字と範囲検査の誤り: 0 になりうる長さの `n - 1`、使った後の検査、常に真の範囲検査、検査式そのもののオーバーフロー | 同 t102 | T-98 | [ ] |
+| T-103 | 固定長の配列・表を、入力のバイトや構造体メンバーの値まで添字にする誤り | 同 t103 | T-96,T-98 | [ ] |
+| T-104 | 実コードの解放ラッパー、null を返すライブラリ関数(`localtime` など)、リストの終端を越える走査、1 要素足りない確保 | 同 t104 | T-95,T-98 | [ ] |
+| T-105 | 正しいプログラムへの報告を減らす: SV-COMP の調整用 43 件(`NULL_RETURNS` を除く)と Juliet の調整用 92 件を原因別に直す | 同 t105、[svcomp](bench/svcomp.md) | T-98 | [ ] |
 
 **計 73 タスク(S: 39 / M: 34)**。checker 25 件 = defect 23(T-22…T-42)+ unused 2(T-67)。
 

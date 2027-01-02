@@ -101,3 +101,46 @@ Juliet: a sample of 4,000 cases, not the 12,000 of the baseline.
 A sample of T-93's reports on SecVulEval tune code was mostly right (overlapping
 `strcpy`, `%d` for a `long`, `sscanf` results dropped). Ignored
 `pthread_mutex_lock` results made up a large part of it and are no longer reported.
+
+## All suites after the first round (T-98, 2027-01-02, commit `a3863ba`)
+
+Same sizes as the baseline. Juliet uses the new case list (T-100), in which cases
+written for Windows are analysed for a Windows target.
+
+| suite | tune recall | tune clean hit | holdout recall | holdout clean hit |
+|---|---|---|---|---|
+| CASTLE C250 | 12.5% -> 65.6% (42/64) | 0/43 -> 0/43 | 12.8% -> 55.8% (48/86) | 1/57 -> 2/57 |
+| Juliet, 12,000 cases | 8.5% -> 87.1% (5088/5843) | 1.8% -> 1.6% (92/5843) | 7.3% -> 83.4% (5137/6157) | 1.5% -> 2.5% (157/6157) |
+| SecVulEval | 1.3% -> 2.3% (9/387) | 3.9% -> 3.4% (13/387) | 0.0% -> 1.7% (7/418) | 1.2% -> 1.2% (5/418) |
+| LLM4Security | 5.6% -> 11.1% (2/18) | 0/18 -> 0/18 | 9.1% -> 9.1% (1/11) | 0/11 -> 0/11 |
+| SV-COMP 2026, 2,000 cases per half | 6.6% -> 10.3% (62/604) | 4.2% -> 5.8% (81/1396) | 14.6% -> 20.3% (108/533) | 5.7% -> 7.0% (102/1467) |
+| the same without `NULL_RETURNS` | 4.6% -> 8.9% (54/604) | 1.5% -> 3.1% (43/1396) | 11.6% -> 18.4% (98/533) | 1.8% -> 3.4% (50/1467) |
+| SATE6 Wireshark | 16.7% -> 23.8% (10/42) | 0/42 -> 0/42 | 3.0% -> 3.0% (1/33) | 0/33 -> 0/33 |
+| SATE6 SQLite | 7.7% -> 7.7% (1/13) | no fixed tree | 17.6% -> 17.6% (3/17) | no fixed tree |
+
+What got worse: clean hits on the Juliet holdout half and on both halves of SV-COMP.
+SQLite is now read as one unit, which it is meant to be (`prepare sate6_sqlite` builds
+`all.c`): no case parses only in part any more, before it was 21 of 30.
+
+The gain on synthetic programs did not carry over to real vulnerabilities.
+
+### SecVulEval misses, tune half
+
+Of the 387 cases, about 70% are out-of-bounds reads and writes (CWE-125: 124,
+787: 60, 119: 67, 122: 11, 120: 7). The fixes of 54 missed cases, drawn at random,
+were read and given one cause each. The judgement is by one reader from the diff,
+so the shares are rough.
+
+| cause | of 54 | example | task |
+|---|---:|---|---|
+| a parser reads before, past or without the check of the end of its buffer | 11 | tcpdump `isakmp_rfc3948_print`, radare2 `get_debug_info` | T-101 |
+| index `n - 1` with `n` possibly 0, or tested only after the access | 3 | tcpdump `get_next_file`, vim `yank_copy_line` | T-102 |
+| a range check that is always true or that overflows itself | 2 | file `do_bid_note`, krb5 `krb5_pac_parse` | T-102 |
+| a fixed array or table indexed up to a field or a byte from the input | 4 | LibRaw `identify_process_dng_fields`, FreeRDP `update_prepare_order_info` | T-103 |
+| release through a wrapper, a library function that returns null, a list walked past its end, a buffer one element short | 5 | gpac `gf_odf_vvc_cfg_read_bs`, mruby `mrb_class_real` | T-104 |
+| nothing wrong in the function: state, protocol or a caller's contract; or the change does not show the defect | 29 | mruby `mrb_remove_method`, mujs `cstm` | none |
+
+So about half of the misses are out of reach for an analyser that looks for
+mistakes in the code of a function and its callees, and recall on this suite
+cannot come near that of Juliet. The first two rows are the largest and the most
+local.
