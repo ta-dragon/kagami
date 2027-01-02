@@ -38,3 +38,17 @@ KAGAMI_REVIEW_CASES(
                     "  if (!n) abort(); n->next = h; return n; }\n"
                     "void f(void){ struct node *h = 0; h = add(h); h = add(h); h = add(h);\n"
                     "  use(h != 0); }"});
+
+#define STOP(c)                                                                                    \
+  "static void stop(int x){ ((void)sizeof(x), __extension__ ({ if (" c ") ; else abort(); })); "   \
+                                                                       "}\n"
+
+KAGAMI_REVIEW_CASES(
+    T105Noreturn,
+    // `assert(0)` as glibc spells it does not return.
+    Case{"statement_expression_aborts", "c", OVER, false,
+         DECLS STOP("0") "void f(int p){ char t[3] = {0}; if (p < 0 || p > 3) return;\n"
+                         "  if (p == 3) stop(p); use(t[p]); }"},
+    Case{"statement_expression_may_return", "c", OVER, true,
+         DECLS STOP("get()") "void f(int p){ char t[3] = {0}; if (p < 0 || p > 3) return;\n"
+                             "  if (p == 3) stop(p); use(t[p]); }"});
