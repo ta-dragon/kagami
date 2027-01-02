@@ -425,6 +425,15 @@ std::optional<bool> Engine::decide(const State& st, CmpOp op, const Value& a, co
     if ((block(a) && storage(b)) || (block(b) && storage(a)))
       return false;
     const Nullness na = nullness(st, a), nb = nullness(st, b);
+    // Two blocks that are both still allocated are not one block. Both may be
+    // null, unless one is known not to be.
+    const auto live = [&](const Value& v) {
+      const Object* o = block(v) ? st.objects.find(u_.sym(v.id).region) : nullptr;
+      return o && o->status == Object::Status::Allocated;
+    };
+    if (live(a) && live(b) && u_.sym(a.id).region != u_.sym(b.id).region &&
+        (na == Nullness::NonNull || nb == Nullness::NonNull))
+      return false;
     if (na == Nullness::Null && nb == Nullness::Null)
       return true;
     if ((na == Nullness::Null && nb == Nullness::NonNull) ||
@@ -1291,6 +1300,19 @@ int Engine::misplaced(const State& st, const Value& pointer, RegionId target) co
 /// they are stored stays written.
 void Engine::forgetRegionReferences(State& st, RegionId region) {
   forgetStrings(st, region);
+  // A block still allocated goes on to exist, with what it holds: losing track
+  // of it is our imprecision, not a leak of the program.
+  if (const Object* o = st.objects.find(region); o && o->status == Object::Status::Allocated) {
+    std::vector<RegionId> held;
+    for (const auto& [at, v] : st.store) {
+      const RegionId to = v.kind == Value::Kind::Addr ? v.id : v.isSym() ? u_.sym(v.id).region : 0;
+      if (to && u_.rootOf(at) == region && u_.rootKind(to) == RegionKind::Heap &&
+          u_.rootOf(to) != region)
+        held.push_back(u_.rootOf(to));
+    }
+    for (const RegionId r : held)
+      escapeRegion(st, r);
+  }
   st.store.eraseIf([&](const auto& item) { return u_.rootOf(item.first) == region; });
   std::vector<std::pair<RegionId, bool>> stale;
   for (const auto& [at, v] : st.store) {

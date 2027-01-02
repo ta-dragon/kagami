@@ -1,0 +1,40 @@
+// T-105: wrong reports on correct programs. Each silent case shows one cause;
+// its twin is close to it, defective, and still reported.
+#include "review/support.h"
+
+#define DECLS                                                                                      \
+  "extern void* malloc(unsigned long long); extern void free(void*); "                             \
+  "extern void abort(void); extern int get(void); extern void use(int);\n"
+#define NODE "struct node { struct node *next, *prev; };\n"
+#define NUL "FORWARD_NULL|DEREF_AFTER_NULL"
+#define OVER "FORWARD_BUFFER_OVERFLOW|OFF_BY_ONE"
+
+#define TWO                                                                                        \
+  DECLS NODE "static void drop(struct node **head){ struct node *n = (*head)->next;\n"             \
+             "  if (n == *head) { free(*head); *head = 0; }\n"                                     \
+             "  else { struct node *l = (*head)->prev; n->prev = l; l->next = n; free(*head);\n"   \
+             "    *head = n; } }\n"                                                                \
+             "static struct node *get2(void){ struct node *a = malloc(sizeof *a);\n"               \
+             "  struct node *b = malloc(sizeof *b); if (!a || !b) abort();\n"
+
+KAGAMI_REVIEW_CASES(
+    T105Blocks,
+    // Two blocks that are both allocated are two blocks: the ring of two is
+    // not taken for a ring of one.
+    Case{"ring_of_two", "c", NUL, false,
+         TWO "  a->next = b; a->prev = b; b->next = a; b->prev = a; return b; }\n"
+             "void f(void){ struct node *s = get2(); drop(&s); drop(&s); }"},
+    Case{"ring_of_one", "c", NUL, true,
+         TWO "  a->next = a; a->prev = a; free(b); return a; }\n"
+             "void f(void){ struct node *s = get2(); drop(&s); drop(&s); }"},
+    // --- more nodes from one site than are told apart: not a leak ---
+    Case{"list_freed_by_walking", "c", "LEAK", false,
+         DECLS NODE "static struct node *add(struct node *h){ struct node *n = malloc(sizeof *n);\n"
+                    "  if (!n) abort(); n->next = h; return n; }\n"
+                    "void f(void){ struct node *h = 0; h = add(h); h = add(h); h = add(h);\n"
+                    "  while (h) { struct node *t = h->next; free(h); h = t; } }"},
+    Case{"list_never_freed", "c", "LEAK", true,
+         DECLS NODE "static struct node *add(struct node *h){ struct node *n = malloc(sizeof *n);\n"
+                    "  if (!n) abort(); n->next = h; return n; }\n"
+                    "void f(void){ struct node *h = 0; h = add(h); h = add(h); h = add(h);\n"
+                    "  use(h != 0); }"});
